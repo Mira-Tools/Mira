@@ -9,6 +9,7 @@ pub mod arknights_labels;
 pub mod batch;
 pub mod batch_scan;
 mod folder;
+mod framework;
 pub mod integrated;
 pub mod local;
 pub mod plan;
@@ -17,6 +18,8 @@ pub mod stage;
 pub mod target;
 
 use crate::{mods::appearance::AppearanceTarget, prelude::*};
+
+pub use framework::Framework;
 
 pub use crate::{
     desktop::notifications::ALL_CHARACTERS,
@@ -158,6 +161,8 @@ pub struct PreparedImport {
     pub prepared: Option<PathBuf>,
     /// The Mod's name as the package gives it.
     pub name: String,
+    /// What the unpacked contents indicate, independently of a manual choice.
+    pub framework: Framework,
     pub status: PreparedStatus,
     pub error: Option<String>,
     pub integrated: Option<IntegratedCounts>,
@@ -175,6 +180,8 @@ pub struct ImportRequest {
     pub character_name: String,
     pub mod_name: String,
     pub loader: String,
+    /// Reuse the analysis when checking names after edits. Direct imports have no review.
+    pub framework: Option<Framework>,
     pub mode: ImportMode,
     pub plan_root: Option<PathBuf>,
     /// The outfit the user chose. Without one the Mod's name decides.

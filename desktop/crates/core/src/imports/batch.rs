@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{
-    ALL_CHARACTERS, INTEGRATED_NAME, ImportItem, ImportMode, ImportRequest, ImportResult, InstalledMod, PreparedImport,
+    ALL_CHARACTERS, Framework, INTEGRATED_NAME, ImportItem, ImportMode, ImportRequest, ImportResult, InstalledMod, PreparedImport,
     PreparedStatus, appearance_target, batch_scan,
     folder::Folder,
     integrated::{self, IntegratedOptions},
@@ -27,7 +27,7 @@ use crate::{
     },
     characters::directories,
     desktop::notifications::{self, ModsChanged},
-    games::{arknights, definitions::ARKNIGHTS, pak, settings},
+    games::{arknights, definitions::{ARKNIGHTS, ENDFIELD}, pak, settings},
     install::{managed, paths::InstallContentType},
     mods::{appearance, conflicts, source_links, store},
     prelude::*,
@@ -288,12 +288,14 @@ impl Analysis<'_> {
     fn describe(&self, folder: &Folder, name: Option<String>) -> PreparedImport {
         let item = self.item;
         let forced = item.mode == ImportMode::Integrated;
-        let package = integrated::inspect_folder(folder, &settings::active_game_id());
+        let game_id = settings::active_game_id();
+        let package = integrated::inspect_folder(folder, &game_id);
         let candidate = forced || item.integrated.is_some() || package.is_some();
         let ambiguous = item.integrated_ambiguous
             || package.as_ref().is_some_and(|package| batch_scan::is_ambiguous(folder, &package.mods_folder));
         PreparedImport {
             name: name.unwrap_or_else(|| item.name.clone()),
+            framework: Framework::detect(&game_id, folder),
             integrated: candidate.then(|| package.map(|package| package.counts).unwrap_or_default()),
             integrated_ambiguous: !forced && ambiguous,
             multi_mods: if candidate { Vec::new() } else { batch_scan::multi_mods(folder) },
@@ -444,7 +446,7 @@ pub fn taken_names(requests: &[ImportRequest]) -> Vec<Option<String>> {
     let game_id = settings::active_game_id();
     let mut promised = HashSet::new();
     let mut free_name = |request: &ImportRequest| -> Result<Option<String>> {
-        let route = target::resolve(&game_id, &request.loader)?;
+        let route = request_route(&game_id, request)?;
         let Some(folder) = route.preview_folder(&request.character_name)? else { return Ok(None) };
         let wanted = if request.mod_name.is_empty() { "Mod" } else { &request.mod_name };
         let wanted = local::clean_name(wanted, &game_id)?;
@@ -513,6 +515,14 @@ struct Member {
 /// Where a request reads from: the unpacked archive, or the source itself.
 fn origin(request: &ImportRequest) -> &Path {
     request.prepared.as_deref().filter(|folder| folder.exists()).unwrap_or(&request.source)
+}
+
+fn request_route(game_id: &str, request: &ImportRequest) -> Result<ImportTarget> {
+    if request.mode == ImportMode::Single && request.loader.is_empty() && game_id == ENDFIELD {
+        let framework = request.framework.unwrap_or_else(|| Framework::detect(game_id, &Folder::new(origin(request))));
+        return target::resolve(game_id, framework.single_loader()?);
+    }
+    target::resolve(game_id, &request.loader)
 }
 
 struct Batch {
@@ -621,7 +631,7 @@ impl Batch {
                 continue;
             }
             let check = || -> Result<()> {
-                let route = target::resolve(&self.game_id, &request.loader)?;
+                let route = request_route(&self.game_id, request)?;
                 shared_namespaces::assert_separate_entry(root, &request.source, &route.id)?;
                 if request.mode == ImportMode::Single {
                     route.check_members([request.source.as_path()])?;
@@ -661,7 +671,7 @@ impl Batch {
         if request.mode == ImportMode::Integrated {
             return self.install_pack(request, result, progress);
         }
-        let route = target::resolve(&game_id, &request.loader)?;
+        let route = request_route(&game_id, request)?;
         let character = directories::preview_install_target(&request.character_name, &game_id)?.character_name;
         result.character_name.clone_from(&character);
         let name = if result.mod_name.is_empty() { "Mod" } else { &result.mod_name };
@@ -669,7 +679,7 @@ impl Batch {
         if request.mode == ImportMode::Multiple {
             return self.install_several(index, request, &route, result, progress);
         }
-        if game_id == ARKNIGHTS {
+        if game_id == ARKNIGHTS || (game_id == ENDFIELD && request.loader.is_empty() && origin(request).is_file()) {
             return local::import(&LocalImport {
                 character_name: character,
                 source: origin(request).into(),
@@ -719,9 +729,7 @@ impl Batch {
     ) -> Result<ImportResult> {
         let game_id = route.game_id.as_str();
         let source = origin(request);
-        let (character, folder) = route.character(&request.character_name)?;
-        let folder = folder.filter(|_| source.is_dir());
-        let Some(folder) = folder else { bail!(t!("backend.imports.batch.multipleModSourceNotFound")) };
+        ensure!(source.is_dir(), t!("backend.imports.batch.multipleModSourceNotFound"));
         let name = result.mod_name.clone();
         let mut copied = |copy: stage::CopyProgress| {
             progress.report(0, 0, InstallProgress {
@@ -732,11 +740,11 @@ impl Batch {
             });
         };
         let mut copy = CopyOptions { progress: Some(&mut copied), cancel: self.cancel.clone() };
-        let incoming = local::install_multiple(source, &folder, route, &character, &mut copy)?;
-        let mut result = ImportResult { success: true, multiple_mods: true, character_name: character, ..result };
-        for (folder, mut entry) in incoming {
-            if entry.framework.as_deref().is_none_or(|framework| framework == route.id && !route.companion) {
-                self.note_member(index, &folder, &result.character_name, route);
+        let incoming = local::install_multiple(source, route, &result.character_name, &mut copy)?;
+        let mut result = ImportResult { success: true, multiple_mods: true, ..result };
+        for (folder, member_route, mut entry) in incoming {
+            if !member_route.companion {
+                self.note_member(index, &folder, &result.character_name, &member_route);
             }
             if entry.framework.is_some() {
                 result.installed_mods.push(entry);
@@ -760,7 +768,9 @@ impl Batch {
             }
             conflicts::clear_conflict_cache(Some(&result.character_name), game_id);
         }
-        let adopted = result.installed_mods.first().filter(|_| result.installed_mods.iter().all(|entry| entry.framework.is_some()));
+        let adopted = result.installed_mods.first().filter(|first| {
+            result.installed_mods.iter().all(|entry| entry.framework == first.framework)
+        });
         result.mod_mode =
             adopted.and_then(|entry| entry.framework.clone()).unwrap_or_else(|| local::mod_mode(game_id));
         result.skipped = game_id == ARKNIGHTS && result.installed_mods.is_empty();

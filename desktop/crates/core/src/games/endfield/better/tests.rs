@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    imports::{batch_scan, local},
+    imports::{batch::Preparation, batch_scan, local},
     support::testing,
 };
 
@@ -88,7 +88,13 @@ fn a_recognised_installation_and_bem_import_never_turn_the_loader_on() {
     assert!(prepare(&root.join("Endfield.exe")).unwrap().is_none());
     let source = root.join("夏装.bem");
     package(&source, "summer");
-    assert_eq!(batch_scan::scan_paths(std::slice::from_ref(&source)).len(), 1);
+    let items = batch_scan::scan_paths(std::slice::from_ref(&source));
+    assert_eq!(items.len(), 1);
+    let mut review = Preparation::new(items);
+    assert!(review.run().is_empty());
+    let prepared = review.finish();
+    assert_eq!(prepared[0].framework.loader(), ID);
+    crate::imports::batch::discard(prepared[0].prepared.as_slice());
     let wrong = local::LocalImport {
         character_name: "佩丽卡".into(), source: source.clone(), loader: "efmi".into(), game_id: ENDFIELD.into(),
         ..Default::default()

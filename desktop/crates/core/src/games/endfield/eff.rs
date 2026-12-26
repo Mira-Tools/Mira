@@ -55,6 +55,10 @@ const MOD_FILE: &str = "mod.ini";
 /// Its names while the Mod is off. The first one is written; EFF Mod Manager and the community use the others.
 const DISABLED_FILES: [&str; 3] = ["DISABLED_mod.ini", "mod.ini.effmm-disabled", "mod.ini.disable"];
 
+pub(crate) fn is_manifest_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(MOD_FILE) || DISABLED_FILES.iter().any(|file| name.eq_ignore_ascii_case(file))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffPaths {

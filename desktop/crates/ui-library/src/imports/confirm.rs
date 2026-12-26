@@ -1,7 +1,7 @@
 //! Under which name and for which character each Mod is filed.
 
 use gpui_kit::component::input::InputEvent;
-use qaqr_core::api::imports::ImportMode;
+use qaqr_core::{api::imports::{Framework, ImportMode}, games::definitions};
 use qaqr_ui::{label::tooltip, menu::close_popup, prelude::*};
 
 use super::{
@@ -112,6 +112,7 @@ impl ImportSheet {
             })))
             .child(self.name(index, cx))
             .children(mode)
+            .children(self.loader_button(index, cx))
             .children(place)
             .into_any_element()
     }
@@ -196,6 +197,51 @@ impl ImportSheet {
         text.update(cx, |text, cx| text.focus(window, cx));
         self.naming = Some(Naming { row, text, _events: events });
         cx.notify();
+    }
+
+    fn loader_button(&self, index: usize, cx: &Context<Self>) -> Option<Button> {
+        let library = self.library.read(cx);
+        let loaders = &library.loaders().loaders;
+        let row = &self.flow.read(cx).rows[index];
+        if row.is_managed() || loaders.is_empty() {
+            return None;
+        }
+        let auto = row.item.loader.is_empty();
+        let detected = row.item.prepared.framework;
+        let id = if auto { detected.loader() } else { &row.item.loader };
+        let label = definitions::game_loader(library.game_id(), id).map_or(id, |loader| loader.label);
+        let button = if auto && row.item.mode != ImportMode::Single {
+            Button::new("loader", t!("desktop.import.byMod"))
+        } else if auto && matches!(detected, Framework::Mixed { .. }) {
+            Button::new("loader", t!("desktop.import.mixed")).tone(Tone::Warning).tooltip(t!("desktop.import.mixedPackage"))
+        } else if id.is_empty() {
+            let primary = loaders.iter().find(|loader| loader.primary)?;
+            Button::new("loader", t!("desktop.import.defaultLoader", loader = primary.label))
+                .tooltip(t!("desktop.import.defaultLoaderHint"))
+        } else if !loaders.iter().any(|loader| loader.id == id) {
+            Button::new("loader", t!("desktop.import.missingLoader", loader = label)).tone(Tone::Warning)
+        } else if auto {
+            Button::new("loader", t!("desktop.import.autoLoader", loader = label))
+        } else {
+            Button::new("loader", label.to_owned())
+        };
+        Some(button.small().menu(view_menu(cx, move |this, _, cx| this.loader_menu(index, cx))))
+    }
+
+    fn loader_menu(&self, index: usize, cx: &Context<Self>) -> Menu {
+        let Some(row) = self.flow.read(cx).rows.get(index) else { return Menu::new() };
+        let choice = |id: String, label: String| {
+            MenuItem::choice(label, row.item.loader == id).on_click(cx.listener(move |this, _, _, cx| {
+                this.change_row(index, |row| row.item.loader.clone_from(&id), cx);
+            }))
+        };
+        let automatic = choice(String::new(), t!("downloads.reinstall.autoLoader"))
+            .description(t!("downloads.reinstall.autoLoaderHint"));
+        let loaders = &self.library.read(cx).loaders().loaders;
+        Menu::new().item(automatic).separator().items(loaders.iter().map(|loader| {
+            let entry = choice(loader.id.clone(), loader.label.clone());
+            if loader.enabled { entry } else { entry.description(t!("mods.loaders.offHint", loader = loader.label)) }
+        }))
     }
 
     /// How a source is installed, when what is in it leaves a choice.

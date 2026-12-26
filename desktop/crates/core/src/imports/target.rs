@@ -5,6 +5,7 @@
 
 use std::fs;
 
+use super::{Framework, folder::Folder};
 use crate::{
     characters::{directories, hidden},
     games::{
@@ -44,7 +45,11 @@ pub fn resolve(game_id: &str, loader: &str) -> Result<ImportTarget> {
     let other = !loader.is_empty() && current.is_none_or(|current| current.id != loader);
     let companion = other && definition.is_some_and(|definition| !definition.primary);
     if companion && !loaders::describe(game_id).iter().any(|item| item.id == loader) {
-        return Err(unavailable());
+        return Err(match loader {
+            "eff" => Error::msg(t!("backend.eff.importNeedsEff")),
+            better::ID => Error::msg(t!("desktop.better.missing")),
+            _ => unavailable(),
+        });
     }
     let mods = settings::mods_path(game_id).unwrap_or_default();
     let root = match definition {
@@ -60,6 +65,18 @@ pub fn resolve(game_id: &str, loader: &str) -> Result<ImportTarget> {
 }
 
 impl ImportTarget {
+    /// A pack can contain Mods for different loaders. Check every member before copying any.
+    pub(super) fn member(&self, folder: &Folder) -> Result<Self> {
+        let route = if self.loader.is_empty() {
+            let loader = Framework::detect(&self.game_id, folder).single_loader()?;
+            if loader.is_empty() { self.clone() } else { resolve(&self.game_id, loader)? }
+        } else {
+            self.clone()
+        };
+        route.check_members([folder.path.as_path()])?;
+        Ok(route)
+    }
+
     /// The name and folder of the character in this library. Creates the folder in the library
     /// of the loader in use.
     pub fn character(&self, name: &str) -> Result<(String, Option<PathBuf>)> {

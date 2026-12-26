@@ -20,6 +20,7 @@ use qaqr_core::{
 use serde_json::json;
 
 const EFF_MOD: &str = "[Mod]\nformat=3\nid=Demo\n";
+const EFMI_MOD: &str = "\u{feff}; EFMI\n[TextureOverrideBody]\nhash = abcdef12\n";
 const CHARACTER: &str = "Operator";
 
 /// The folders of this process. They have to be known before anything asks for a path.
@@ -119,6 +120,104 @@ fn install(requests: Vec<ImportRequest>) -> Vec<ImportResult> {
 
 fn assert_all_succeeded(results: &[ImportResult]) {
     assert!(results.iter().all(|result| result.success), "{results:#?}");
+}
+
+fn review(names: &[&str]) -> Vec<ReviewItem> {
+    let paths = names.iter().map(|name| root().join("source").join(name)).collect::<Vec<_>>();
+    let items = expand(&batch_scan_paths(&paths));
+    let mut preparation = Preparation::new(items.clone());
+    assert!(preparation.run().is_empty());
+    assert_eq!(preparation.ready(), items.len());
+    items.iter().zip(preparation.finish())
+        .map(|(item, prepared)| ReviewItem::new(item, prepared, |_| CHARACTER.into()))
+        .collect()
+}
+
+#[test]
+fn the_review_and_conflict_check_use_the_detected_library_and_allow_an_override() {
+    let fixture = Fixture::new("efmi");
+    fixture.source("Native/Core/EF-VULKAN.MOD", "entry=body.ini");
+    fixture.source("Native/Core/body.efvk", "[Present]");
+    fixture.source("Native/Core/body.ini", EFMI_MOD);
+    fixture.source("Legacy/mod.ini", EFMI_MOD);
+    fixture.source("Companion/mod.ini.disable", EFF_MOD);
+    fixture.source("Unknown/readme.ini", "[Settings]\n; [TextureOverrideBody]\n");
+    fixture.source("Manual/body.vkini", "[Present]");
+    fixture.write("data/CustomEFMI/Mods/Operator/Native/existing.ini", "");
+    fixture.write("data/CustomEFMI/Mods/Operator/Companion/existing.ini", "");
+    let mut rows = review(&["Native", "Legacy", "Companion", "Unknown", "Manual"]);
+    let detected: Vec<_> = rows.iter().map(|row| row.prepared.framework.loader()).collect();
+    assert_eq!(detected, ["efmr", "efmi", "eff", "", "efmr"]);
+    rows[4].loader = "efmi".into();
+    let requests: Vec<_> = rows.iter().map(ReviewItem::request).collect();
+    assert_eq!(batch_taken_names(&requests), vec![None; 5]);
+    assert_all_succeeded(&install(requests));
+    assert_eq!(fixture.names("efmr", CHARACTER), ["Native"]);
+    assert_eq!(fixture.names("eff", CHARACTER), ["Companion"]);
+    assert!(fixture.mods("efmi").join("Operator/Manual/body.vkini").is_file());
+    assert!(fixture.mods("efmi").join("Operator/Unknown/readme.ini").is_file());
+    assert!(fixture.mods("efmi").join("Operator/Native/existing.ini").is_file());
+}
+
+#[test]
+fn mixed_folders_and_packs_route_each_member_before_installing() {
+    let fixture = Fixture::new("efmr");
+    for (base, suffix) in [("Bundle", "A"), ("Pack/Mods/Operator", "B")] {
+        fixture.source(&format!("{base}/Classic{suffix}/body.ini"), EFMI_MOD);
+        fixture.source(&format!("{base}/Native{suffix}/main.efvk"), "");
+        fixture.source(&format!("{base}/Extra{suffix}/mod.ini"), EFF_MOD);
+    }
+    fixture.write("data/EFMR/Mods/Operator/ClassicB/existing.ini", "");
+    let rows = review(&["Bundle", "Pack"]);
+    assert_eq!(rows[0].mode, ImportMode::Multiple);
+    assert_eq!(rows[1].mode, ImportMode::Integrated);
+    let results = install(rows.iter().map(ReviewItem::request).collect());
+    assert_all_succeeded(&results);
+    assert_eq!(results[1].primary_mod_dirs.len(), 1);
+    assert_eq!(fixture.names("efmr", CHARACTER), ["ClassicB", "NativeA", "NativeB"]);
+    assert_eq!(fixture.names("efmi", CHARACTER), ["ClassicA", "ClassicB"]);
+    assert_eq!(fixture.names("eff", CHARACTER), ["ExtraA", "ExtraB"]);
+}
+
+#[test]
+fn shared_assets_keep_a_mixed_source_together_until_the_user_decides() {
+    let fixture = Fixture::new("efmi");
+    fixture.source("One-Dress/Classic/mod.ini", EFMI_MOD);
+    fixture.source("One-Dress/Native/body.efvk", "[Present]");
+    fixture.source("One-Dress/Textures/skin.dds", "data");
+    let mut rows = review(&["One-Dress"]);
+    assert_eq!(rows[0].mode, ImportMode::Single);
+    assert!(!install(vec![rows[0].request()])[0].success);
+    assert!(!fixture.mods("efmr").exists() && !fixture.mods("efmi").exists());
+    rows[0].loader = "efmr".into();
+    assert_all_succeeded(&install(vec![rows[0].request()]));
+    assert!(fixture.mods("efmr").join("Operator/One-Dress/Textures/skin.dds").is_file());
+}
+
+#[test]
+fn automatic_routes_work_without_a_review_and_missing_eff_cannot_redirect_a_mod() {
+    let fixture = Fixture::new("efmr");
+    fixture.write("data/EFMR/Mods/Operator/Classic/existing.ini", "");
+    fixture.source("Classic/model.ini", r"[Present]
+run = CommandList\EFMIv1\RegisterMod");
+    let request = fixture.request("Classic", "");
+    assert_eq!(batch_taken_names(std::slice::from_ref(&request)), [None]);
+    let imported = local::import(&LocalImport {
+        character_name: CHARACTER.into(), source: request.source, ..Default::default()
+    }).unwrap();
+    assert_eq!(imported.framework.as_deref(), Some("efmi"));
+    assert!(fixture.mods("efmi").join("Operator/Classic/model.ini").is_file());
+
+    fs::remove_file(root().join("data/EFF/eff.dll")).unwrap();
+    fixture.source("Bundle/A/body.efvk", "");
+    fixture.source("Bundle/B/mod.ini", EFF_MOD);
+    let results = install(vec![
+        fixture.request("Bundle/B", ""),
+        ImportRequest { mode: ImportMode::Multiple, ..fixture.request("Bundle", "") },
+    ]);
+    assert!(results.iter().all(|r| !r.success && r.error.as_ref().is_some_and(|e| e.contains("EFF"))), "{results:#?}");
+    assert_eq!(fixture.names("efmr", CHARACTER), ["Classic"]);
+    assert!(!fixture.mods("eff").exists());
 }
 
 #[test]

@@ -10,7 +10,7 @@ use crate::{
 
 pub use crate::{
     imports::{
-        ALL_CHARACTERS, ImportItem, ImportKind, ImportMode, ImportPlan, ImportRequest, ImportResult, IntegratedCounts,
+        ALL_CHARACTERS, Framework, ImportItem, ImportKind, ImportMode, ImportPlan, ImportRequest, ImportResult, IntegratedCounts,
         IntegratedOption, OTHER_CHARACTER, PreparedImport, PreparedStatus, SplitOption,
         batch::{
             INSTALL_PROGRESS, InstallProgress, Installation, PREPARE_PROGRESS, PasswordQuestion, Preparation, PrepareProgress,

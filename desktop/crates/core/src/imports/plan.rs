@@ -1,7 +1,7 @@
 //! The choices made in the review of an import.
 
 use super::{
-    ALL_CHARACTERS, ImportItem, ImportKind, ImportMode, ImportRequest, OTHER_CHARACTER, PreparedImport, PreparedStatus,
+    ALL_CHARACTERS, Framework, ImportItem, ImportKind, ImportMode, ImportRequest, OTHER_CHARACTER, PreparedImport, PreparedStatus,
     strip_prefix,
 };
 use crate::{archives::extract::extension, prelude::*};
@@ -150,7 +150,14 @@ impl ReviewItem {
         };
         let forced = item.mode == ImportMode::Integrated;
         let certain = row.prepared.integrated.is_some() && !row.prepared.integrated_ambiguous;
-        row.set_mode(if forced || certain { ImportMode::Integrated } else { ImportMode::Single });
+        let mixed = row.loader.is_empty() && matches!(row.prepared.framework, Framework::Mixed { separate: true });
+        row.set_mode(if forced || certain {
+            ImportMode::Integrated
+        } else if mixed && !row.prepared.multi_mods.is_empty() {
+            ImportMode::Multiple
+        } else {
+            ImportMode::Single
+        });
         row
     }
 
@@ -193,6 +200,7 @@ impl ReviewItem {
                 .clone()
                 .filter(|_| self.mode != ImportMode::Integrated),
             loader: self.loader.clone(),
+            framework: Some(self.prepared.framework),
             mode: self.mode,
             plan_root: self.plan_root.clone(),
             steps: self.steps(),

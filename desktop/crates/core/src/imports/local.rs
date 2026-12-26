@@ -1,9 +1,10 @@
 //! Importing one source as one Mod, or as one integrated pack.
 
-use std::fs;
+use std::{collections::HashMap, fs};
 
 use super::{
     ImportResult, InstalledMod, appearance_target, batch_scan,
+    folder::Folder,
     integrated::{self, IntegratedOptions},
     stage::{self, CopyOptions, PublishOptions, Stage},
     strip_prefix,
@@ -15,9 +16,9 @@ use crate::{
         extract::{self, ExtractOptions, extension},
         names::mod_archive_name,
     },
-    characters::skins,
+    characters::{directories, skins},
     desktop::notifications::{self, ModsChanged},
-    games::{arknights, definitions::ARKNIGHTS, environment, pak, settings},
+    games::{arknights, definitions::{ARKNIGHTS, ENDFIELD}, environment, pak, settings},
     mods::{
         appearance::{self, AppearanceTarget},
         conflicts, source_links,
@@ -167,42 +168,52 @@ impl Import<'_> {
         let options = self.options;
         let game_id = self.game_id.clone();
         let game_id = game_id.as_str();
-        let route = target::resolve(game_id, &options.loader)?;
+        let mut route = target::resolve(game_id, &options.loader)?;
+        let mut stage = Stage::create(&route.root)?;
+        let mut payload = stage.payload();
+        self.target = Some(payload.clone());
+        let mut copy = CopyOptions { cancel: options.cancel.clone(), progress: None };
+        let own_name = unpack(&options.source, &payload, game_id, options.disguised, &mut copy)?;
+        pak::assert_packages(game_id, &payload)?;
+        if options.integrated {
+            let character = directories::preview_install_target(&options.character_name, game_id)?.character_name;
+            if let Some(result) = self.install_pack(&payload, &character)? {
+                return Ok(result);
+            }
+            ensure!(options.loader.is_empty(), t!("backend.imports.batch.integratedStructureMissing"));
+        }
+        if game_id == ENDFIELD && options.loader.is_empty() {
+            route = route.member(&Folder::new(&payload))?;
+            // A custom EFMI library may be on another drive. Publish by rename there too.
+            if route.other {
+                let next = Stage::create(&route.root)?;
+                system::files::move_directory_with_fallback(&payload, &next.payload())?;
+                stage = next;
+                payload = stage.payload();
+                self.target = Some(payload.clone());
+            }
+        }
         let (character, folder) = route.character(&options.character_name)?;
         let Some(folder) = folder else { bail!(t!("backend.imports.local.characterFolderNotFound")) };
         let archive_name = || mod_archive_name(&options.source);
         let wanted = Some(options.mod_name.clone()).filter(|name| !name.trim().is_empty()).unwrap_or_else(archive_name);
         let name = clean_name(&wanted, game_id)?;
-        // A pack for a chosen loader does not use this name at all.
-        let used = options.loader.is_empty() || !options.integrated;
         ensure!(
-            !used || options.rename_duplicate || !stage::exists(&folder, &name),
+            options.rename_duplicate || !stage::exists(&folder, &name),
             t!("backend.imports.local.modWithThisNameAlreadyExists")
         );
         let mut available = available_name(&folder, &name)?;
         info!("Adding {name} to {character} from {}", options.source.display());
 
-        let stage = Stage::create(&route.root)?;
-        let payload = stage.payload();
-        self.target = Some(payload.clone());
-        let mut copy = CopyOptions { cancel: options.cancel.clone(), progress: None };
-        let own_name = unpack(&options.source, &payload, game_id, options.disguised, &mut copy)?;
         if let Some(own_name) = own_name.filter(|own_name| *own_name != available.name) {
             let own = available_name(&folder, &own_name)?;
             if options.rename_duplicate || own.duplicate_of.is_none() {
                 available = own;
             }
         }
-        pak::assert_packages(game_id, &payload)?;
-        if options.integrated {
-            if let Some(result) = self.install_pack(&payload, &character)? {
-                return Ok(result);
-            }
-            ensure!(options.loader.is_empty(), t!("backend.imports.batch.integratedStructureMissing"));
-        }
         system::files::assert_has_files(&payload, "Mod import")?;
         options.cancel.check()?;
-        let publish = PublishOptions { game_id, character_name: &character, loader: &options.loader };
+        let publish = PublishOptions { game_id, character_name: &character, loader: &route.loader };
         if let Some(adopted) = stage::publish(&payload, &available.path, publish)? {
             announce(&character, game_id, &adopted.mod_name);
             return Ok(ImportResult {
@@ -322,24 +333,31 @@ pub fn available_name_beside(
 
 /// Installs every folder of `source` as a Mod of the character. Returns each folder with the Mod
 /// it became.
-pub fn install_multiple(
+pub(super) fn install_multiple(
     source: &Path,
-    character_folder: &Path,
     route: &ImportTarget,
     character_name: &str,
     copy: &mut CopyOptions,
-) -> Result<Vec<(PathBuf, InstalledMod)>> {
+) -> Result<Vec<(PathBuf, ImportTarget, InstalledMod)>> {
     let folders: Vec<_> = batch_scan::multi_mod_folders(source).iter().map(|name| source.join(name)).collect();
     ensure!(!folders.is_empty(), t!("backend.imports.local.multipleModInstallRequiresAtLeastTwoNonEmptyFolders"));
     // All of them are looked at before the first one is installed.
-    route.check_members(folders.iter().map(PathBuf::as_path))?;
-    for folder in &folders {
-        pak::assert_packages(&route.game_id, folder)?;
-    }
-    let mut installed = Vec::new();
+    let mut packages = Vec::new();
     for folder in folders {
+        let route = route.member(&Folder::new(&folder))?;
+        pak::assert_packages(&route.game_id, &folder)?;
+        packages.push((folder, route));
+    }
+    let mut destinations = HashMap::new();
+    let mut installed = Vec::new();
+    for (folder, route) in packages {
+        if !destinations.contains_key(&route.root) {
+            let (_, target) = route.character(character_name)?;
+            let Some(target) = target else { bail!(t!("backend.imports.batch.modsDirectoryUnresolved")) };
+            destinations.insert(route.root.clone(), target);
+        }
         let name = folder.file_name().unwrap_or_default().to_string_lossy();
-        let available = available_name(character_folder, strip_prefix(&name, &["DISABLED_"]))?;
+        let available = available_name(&destinations[&route.root], strip_prefix(&name, &["DISABLED_"]))?;
         let publish = PublishOptions { game_id: &route.game_id, character_name, loader: &route.loader };
         let adopted = stage::copy_package(&folder, &available.path, &route.root, publish, copy)?;
         let (framework, mod_name, target_path) = match adopted {
@@ -348,7 +366,7 @@ pub fn install_multiple(
         };
         let character_name = character_name.to_owned();
         let entry = InstalledMod { character_name, mod_name, target_path, framework, appearance_section_id: None };
-        installed.push((folder, entry));
+        installed.push((folder, route, entry));
     }
     Ok(installed)
 }

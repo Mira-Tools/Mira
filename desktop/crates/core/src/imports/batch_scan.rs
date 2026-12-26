@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     archives::{disguised, extract::extension, names::mod_archive_name},
-    games::{pak::files as pak, settings},
+    games::{endfield::eff, pak::files as pak, settings},
     install::managed,
     prelude::*,
 };
@@ -198,14 +198,18 @@ pub fn large_archive_message(file: &Path) -> String {
     .join("\n")
 }
 
+fn is_entry(name: &str) -> bool {
+    is_script_entry(name) || eff::is_manifest_name(name) || pak::is_package_file(name)
+        || matches!(extension(Path::new(name)).as_str(), "bem" | "efvk")
+}
+
 /// Whether the files of the folder itself make it a Mod.
 fn is_mod_folder(folder: &Folder) -> bool {
-    let is_script = |name: &String| is_script_entry(name) || pak::is_package_file(name) || extension(Path::new(name)) == "bem";
     let is_image = |name: &String| IMAGES.contains(&extension(Path::new(name)).as_str());
     let packages = |child: &Folder| {
         matches!(child.name().to_lowercase().as_str(), "pak" | "paks") && pak::has_packages(&child.path)
     };
-    folder.files().iter().any(is_script)
+    folder.files().iter().any(|name| is_entry(name))
         || folder.folders().iter().any(packages)
         || folder.visible_folders().next().is_none() && folder.files().iter().any(is_image)
 }
@@ -229,7 +233,7 @@ pub fn multi_mod_folders(folder: &Path) -> Vec<String> {
 
 pub(super) fn multi_mods(folder: &Folder) -> Vec<String> {
     let visible = folder.files().iter().filter(|name| !name.starts_with('.'));
-    if visible.into_iter().any(|name| is_script_entry(name) || pak::is_package_file(name) || extension(Path::new(name)) == "bem") {
+    if visible.into_iter().any(|name| is_entry(name)) {
         return Vec::new();
     }
     let names: Vec<_> = folder.visible_folders().filter(|child| child.has_files()).map(Folder::name).collect();

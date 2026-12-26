@@ -1,12 +1,12 @@
 //! Packages that hold a whole `Mods` folder.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map::Entry as MapEntry};
 
 use super::{
     ALL_CHARACTERS, INTEGRATED_NAME, ImportResult, IntegratedCounts,
     folder::Folder,
     stage::{self, CopyOptions},
-    target,
+    target::{self, ImportTarget},
 };
 use crate::{
     characters::{catalog::normalize_name, directories, hidden, library::library_of, organization, shelves},
@@ -121,6 +121,7 @@ pub struct IntegratedOptions {
 
 /// A Mod or a loose file of a pack and where it goes.
 struct Entry {
+    route: ImportTarget,
     character: String,
     name: String,
     label: String,
@@ -133,21 +134,26 @@ fn strip_disabled(name: &str) -> &str {
     super::strip_prefix(name, &["DISABLED_"])
 }
 
-fn plan(library: &Path, mods: &Path, game_id: &str) -> Result<Vec<Entry>> {
+fn plan(library: &Path, route: &ImportTarget) -> Result<Vec<Entry>> {
+    let game_id = route.game_id.as_str();
     let library = Folder::new(library);
     let mut entries = Vec::new();
     for (item, folder) in items(&library) {
         let given = item.name;
         let character = directories::canonical_character_key(&given, game_id);
         let home = library_of(game_id);
-        let target = match home.incoming_root(mods, &character) {
-            Some(folder) => folder,
-            None => home.new_root(mods, &character, item.place.as_ref())?,
-        };
+        let mut targets = HashMap::new();
         let shown = if character == given { character.clone() } else { format!("{given} -> {character}") };
         // Mods of a hidden character stay off. In the other library their state is the author's.
         let disable = game_id == ARKNIGHTS || hidden::is_character_hidden(&character, game_id);
-        let mut add = |name: String, is_mod: bool| {
+        let mut add = |name: String, is_mod: bool, route: ImportTarget| -> Result<()> {
+            let target = match targets.entry(route.root.clone()) {
+                MapEntry::Occupied(entry) => entry.into_mut(),
+                MapEntry::Vacant(entry) => entry.insert(match home.incoming_root(&route.root, &character) {
+                    Some(folder) => folder,
+                    None => home.new_root(&route.root, &character, item.place.as_ref())?,
+                }),
+            };
             let disabled = strip_disabled(&name) != name;
             let target_name = if is_mod && disable && !disabled {
                 format!("DISABLED_{}", super::strip_prefix(&name, &["DISABLE_"]))
@@ -155,6 +161,7 @@ fn plan(library: &Path, mods: &Path, game_id: &str) -> Result<Vec<Entry>> {
                 name.clone()
             };
             entries.push(Entry {
+                route,
                 character: character.clone(),
                 label: format!("{shown} / {name}"),
                 source: folder.path.join(&name),
@@ -162,12 +169,14 @@ fn plan(library: &Path, mods: &Path, game_id: &str) -> Result<Vec<Entry>> {
                 name,
                 is_mod,
             });
+            Ok(())
         };
         for child in folder.visible_folders().filter(|child| child.has_files()) {
-            add(child.name(), true);
+            add(child.name(), true, route.member(child)?)?;
         }
         for file in folder.files().iter().filter(|file| !file.starts_with('.')) {
-            add(file.clone(), false);
+            route.check_members([folder.path.join(file).as_path()])?;
+            add(file.clone(), false, route.clone())?;
         }
     }
     Ok(entries)
@@ -196,15 +205,15 @@ pub fn install(
     if paths::same(&library, &route.root) {
         return Ok(Some(result));
     }
-    if !route.other {
-        system::windows::probe_writable_directory(&route.root, &t!("backend.paths.modsDirectory"))?;
-    }
-    let entries = plan(&library, &route.root, game_id)?;
+    let entries = plan(&library, &route)?;
     // Every destination is checked before the first Mod is installed. Interrupted replacements
     // of older versions can hold the only copy of edited scripts, so nothing is ever replaced.
-    route.check_members(entries.iter().map(|entry| entry.source.as_path()))?;
     let mut taken = HashSet::new();
+    let mut roots = HashSet::new();
     for entry in &entries {
+        if roots.insert(&entry.route.root) {
+            system::windows::probe_writable_directory(&entry.route.root, &t!("backend.paths.modsDirectory"))?;
+        }
         stage::check_destination(&entry.target)?;
         let name = entry.target.file_name().unwrap_or_default().to_string_lossy();
         let free = taken.insert(paths::comparable(entry.target.with_file_name(strip_disabled(&name))));
@@ -221,8 +230,8 @@ pub fn install(
         stage::copy_package(
             &entry.source,
             &entry.target,
-            &route.root,
-            stage::PublishOptions { game_id, character_name: &entry.character, loader: &options.loader },
+            &entry.route.root,
+            stage::PublishOptions { game_id, character_name: &entry.character, loader: &entry.route.loader },
             &mut CopyOptions { cancel: options.cancel.clone(), progress: None },
         )
     };
