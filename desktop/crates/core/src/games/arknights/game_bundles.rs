@@ -35,12 +35,13 @@ struct UpdateList {
 #[derive(Deserialize)]
 struct BundleInfo {
     name: String,
+    hash: Option<String>,
 }
 
 struct Listing {
     version: String,
     /// Files below the root by logical path, in the order of the list.
-    names: indexmap::IndexMap<String, String>,
+    names: indexmap::IndexMap<String, BundleInfo>,
 }
 
 /// What a root's list says. A root without a readable list holds its files under their plain
@@ -58,7 +59,7 @@ fn listing(root: &Path) -> Option<Arc<Listing>> {
     }
     let list: Option<UpdateList> = fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
     let value = list.map(|list| {
-        let names = list.ab_infos.into_iter().filter_map(|info| Some((logical_key(&info.name)?, info.name)));
+        let names = list.ab_infos.into_iter().filter_map(|info| Some((logical_key(&info.name)?, info)));
         let version = list.version_id.as_str().map_or_else(|| list.version_id.to_string(), str::to_owned);
         Arc::new(Listing { version, names: names.collect() })
     });
@@ -101,9 +102,19 @@ pub(super) fn unlisted(game: &Path, bundle: &str) -> bool {
 /// The file the game loads for a logical bundle.
 pub fn game_bundle(game: &Path, bundle: &str) -> Option<PathBuf> {
     let key = logical_key(bundle)?;
+    let mut wanted = None;
     roots(game).into_iter().find_map(|root| {
         let name = match listing(&root) {
-            Some(list) => list.names.get(&key)?.clone(),
+            Some(list) => {
+                let entry = list.names.get(&key)?;
+                // A missing download must not expose an older skin pack with the same name.
+                if let Some(hash) = entry.hash.as_ref().filter(|hash| !hash.is_empty()) {
+                    if wanted.get_or_insert_with(|| hash.clone()) != hash {
+                        return None;
+                    }
+                }
+                entry.name.clone()
+            }
             None => key.clone(),
         };
         let file = root.join(name.replace('/', "\\"));
@@ -151,6 +162,25 @@ mod tests {
         }
         let infos: Vec<_> = std::iter::once("x.idx").chain(names.iter().copied()).map(|name| json!({ "name": name })).collect();
         fs::write(folder.join(LIST), json!({ "versionId": version, "abInfos": infos }).to_string()).unwrap();
+    }
+
+    #[test]
+    fn missing_download_does_not_fall_back_to_a_superseded_skin_pack() {
+        let folder = tempfile::tempdir().unwrap();
+        let game = folder.path().join("Arknights.exe");
+        let data = folder.path().join("Arknights_Data");
+        let downloaded = data.join("PersistentData/Bundles");
+        let installed = data.join("StreamingAssets/AB/Windows");
+        let name = "skinpack/char_002_amiya.ab";
+        for (root, hash) in [(&installed, "before"), (&downloaded, "after")] {
+            fs::create_dir_all(root.join("skinpack")).unwrap();
+            let list = json!({"versionId": "26-12-23", "abInfos": [{"name": name, "hash": hash}]});
+            fs::write(root.join(LIST), list.to_string()).unwrap();
+        }
+        fs::write(installed.join(name), "old").unwrap();
+        assert_eq!(game_bundle(&game, name), None);
+        fs::write(downloaded.join(name), "new").unwrap();
+        assert_eq!(game_bundle(&game, name), Some(downloaded.join(name)));
     }
 
     #[test]
