@@ -1,10 +1,11 @@
 //! The character list: what it remembers per game, and its order.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::HashMap};
 
 use super::{categories::LibraryLayout, loaders::LoaderFilter, or_default, search::Searchable};
 use crate::{
     characters::directories::{CharacterSummary, ModCounts},
+    games::definitions::ARKNIGHTS,
     prelude::*,
     support::collate,
 };
@@ -44,18 +45,27 @@ pub struct CharacterPreferences {
     pinned: Vec<String>,
     /// How often each character was used.
     usage: Map<String, Value>,
+    /// Operator cards opened from the list or search, independent of imports and Mod switches.
+    operator_clicks: HashMap<String, u32>,
 }
 
 impl CharacterPreferences {
     pub fn load(game_id: &str) -> Self {
         let game_id = or_default(game_id).to_owned();
         let key = |name: &str| format!("charview-{name}-{game_id}");
+        let custom_order = prefs::flag(&key("custom-order"), false);
+        let sort = match prefs::get(&key("sort")) {
+            Some(id) => CharacterSort::from_id(&id),
+            None if game_id == ARKNIGHTS && !custom_order => CharacterSort::ModCount,
+            None => CharacterSort::Common,
+        };
         Self {
-            sort: CharacterSort::from_id(&prefs::get(&key("sort")).unwrap_or_default()),
+            sort,
             show_all: prefs::flag(&key("show-all-characters"), true),
-            custom_order: prefs::flag(&key("custom-order"), false),
+            custom_order,
             pinned: prefs::json(&key("pinned")).unwrap_or_default(),
             usage: prefs::json(&key("usage")).unwrap_or_default(),
+            operator_clicks: prefs::json(&key("operator-clicks")).unwrap_or_default(),
             game_id,
         }
     }
@@ -97,6 +107,11 @@ impl CharacterPreferences {
 
     fn usage(&self, name: &str) -> i64 {
         self.usage.get(name).and_then(Value::as_f64).unwrap_or(0.) as i64
+    }
+
+    pub fn record_operator_click(&mut self, name: &str) {
+        *self.operator_clicks.entry(name.to_owned()).or_default() += 1;
+        prefs::set_json(&self.key("operator-clicks"), &self.operator_clicks);
     }
 
     /// Counts a use of a character. The list takes it into account when it is next opened.
@@ -178,6 +193,15 @@ pub fn arrange(
         CharacterSort::Common => rows.sort_by_key(|row| (front(row), Reverse(options.preferences.usage(name(row))))),
         CharacterSort::Name => {
             rows.sort_by(|left, right| front(left).cmp(&front(right)).then_with(|| collate::compare(name(left), name(right))));
+        }
+        CharacterSort::ModCount if options.preferences.game_id == ARKNIGHTS => {
+            let rank = |row: &CharacterRow| {
+                let clicks = options.preferences.operator_clicks.get(name(row)).copied().unwrap_or_default();
+                (Reverse(row.counts.mod_count), Reverse(clicks), !options.preferences.is_pinned(name(row)))
+            };
+            rows.sort_by(|left, right| {
+                rank(left).cmp(&rank(right)).then_with(|| collate::compare(name(left), name(right)))
+            });
         }
         CharacterSort::ModCount => rows.sort_by(|left, right| {
             (front(left), Reverse(left.counts.mod_count))
@@ -327,6 +351,30 @@ mod tests {
             loaders: vec![half],
             search_terms: vec![format!("alias of {name}")],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn operators_and_search_results_put_more_mods_before_more_clicks() {
+        let characters = [character("A", 1, 1), character("B", 1, 0), character("C", 2, 0), character("D", 0, 0)];
+        let index = CharacterIndex::new(&characters);
+        let preferences = CharacterPreferences {
+            game_id: ARKNIGHTS.into(),
+            pinned: vec!["A".into()],
+            operator_clicks: HashMap::from([("A".into(), 1), ("B".into(), 3), ("D".into(), 10)]),
+            ..Default::default()
+        };
+        for query in ["", "alias of"] {
+            let options = CharacterListOptions {
+                preferences: &preferences,
+                sort: CharacterSort::ModCount,
+                show_empty: true,
+                loaders: &LoaderFilter::default(),
+                query,
+                filled_first: true,
+            };
+            let rows = arrange(&characters, &index, &options, |_| true);
+            assert_eq!(rows.iter().map(|row| row.index).collect::<Vec<_>>(), [2, 1, 0, 3]);
         }
     }
 

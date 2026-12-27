@@ -137,7 +137,20 @@ impl Overview {
         })
         .detach();
         let shared = library.read(cx).shared().clone();
-        cx.subscribe(&shared, |this, _, _: &LibraryEvent, cx| this.arrange(cx)).detach();
+        cx.subscribe(&shared, |this, _, event: &LibraryEvent, cx| {
+            // A click can move a tied operator. Keep keyboard focus on that operator.
+            let selected = match (event, this.tab, this.current, this.lists.first()) {
+                (LibraryEvent::Arrangement, Tab::Operators, Some(at), Some((_, Arranged { rows: Rows::Operators(rows), .. }))) => {
+                    rows.get(at).map(|row| row.index)
+                }
+                _ => None,
+            };
+            this.arrange(cx);
+            if let (Some(index), Some((_, Arranged { rows: Rows::Operators(rows), .. }))) = (selected, this.lists.first()) {
+                this.current = rows.iter().position(|row| row.index == index);
+            }
+        })
+        .detach();
         let tools = cx.new(LibraryTools::new);
         cx.observe(&tools, |this, tools, cx| {
             // The user had everything read again, or tidied.
@@ -393,6 +406,12 @@ impl Overview {
         let Some(target) = self.target(tab, &arranged.rows, at, cx) else { return };
         if let Target::Story(id) | Target::Item(id) = &target {
             items::remember(id);
+        }
+        if let Target::Operator(name) = &target {
+            let shared = self.library.read(cx).shared().clone();
+            shared.update(cx, |library, cx| {
+                library.arrange(|preferences| preferences.record_operator_click(name), cx)
+            });
         }
         self.current = Some(at);
         (self.links.open.clone())(target, None, window, cx);
