@@ -1,6 +1,67 @@
 use super::*;
 
 #[test]
+fn retry_after_saving_an_absent_option_replaces_only_the_exact_vdf() -> Result<()> {
+    use std::{mem::offset_of, os::windows::ffi::OsStrExt};
+    use windows_sys::Win32::Storage::FileSystem::FILE_RENAME_INFO;
+
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let owner = 123;
+    // Reproduce the path alignment for which the old buffer had no spare UTF-16 unit.
+    let root = (1..=4)
+        .map(|n| temp.path().join("x".repeat(n)))
+        .find(|root| {
+            let path = root.join("userdata/123/config/localconfig.vdf");
+            let name_bytes = path.as_os_str().encode_wide().count() * 2;
+            (offset_of!(FILE_RENAME_INFO, FileName) + name_bytes).is_multiple_of(size_of::<usize>())
+        })
+        .context("missing aligned fixture")?;
+    let folder = root.join("userdata/123/config");
+    fs::create_dir_all(&folder)?;
+    let file = folder.join("localconfig.vdf");
+    let backup = root.join("pending.json");
+    let exe = root.join("Mira/steam-bridge.exe");
+    let before = r#""UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "Apps" {
+        "480" { "nested" { "key" "value" } "Playtime" "4" }
+        "4732690" { "LaunchOptions" "endfield" }
+        "3513350" { "LaunchOptions" "wuwa" }
+    } } } } }"#;
+    fs::write(&file, before)?;
+    let mut pending = Installation {
+        game_id: SHARED.into(),
+        app_id: SPACEWAR,
+        steam_root: root.clone(),
+        runtime_executable: exe.clone(),
+        ..Default::default()
+    };
+    steam::prepare(&mut pending, owner)?;
+    assert_eq!(pending.original_launch_options, None);
+    save(&backup, &pending)?;
+    assert!(!steam::points_to_bridge(&pending)?);
+    steam::validate(&pending)?;
+    change(&root, owner, &exe, &backup, Some(load(&backup)?), true)?;
+    assert!(steam::points_to_bridge(&pending)?);
+    assert_eq!(fs::read_dir(&folder)?.count(), 1);
+    let mut written = steam::parse(&fs::read_to_string(&file)?)?;
+    let app = &mut written["userlocalconfigstore"]["software"]["valve"]["steam"]["apps"]["480"];
+    assert_eq!(
+        app.as_object_mut()
+            .unwrap()
+            .remove("launchoptions")
+            .unwrap(),
+        pending.managed_launch_options
+    );
+    assert_eq!(written, steam::parse(before)?);
+    change(&root, owner, &exe, &backup, Some(pending), false)?;
+    assert_eq!(fs::read_dir(&folder)?.count(), 1);
+    assert_eq!(
+        steam::parse(&fs::read_to_string(&file)?)?,
+        steam::parse(before)?
+    );
+    Ok(())
+}
+
+#[test]
 fn the_shared_entry_is_reserved_and_game_ids_never_enter_the_steam_command() -> Result<()> {
     assert!(Profile::get("silver-palace", SPACEWAR).is_err());
     let p = shared()?;

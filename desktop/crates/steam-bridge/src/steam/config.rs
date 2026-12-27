@@ -166,33 +166,64 @@ fn temporary(path: &Path, source: &File) -> Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-fn rename(file: &File, path: &Path) -> io::Result<()> {
-    let name: Vec<_> = path.as_os_str().encode_wide().collect();
-    let length = size_of_val(name.as_slice());
-    let size = (offset_of!(FILE_RENAME_INFO, FileName) + length).max(size_of::<FILE_RENAME_INFO>());
-    // FILE_RENAME_INFO ends with a variable length UTF-16 name. The backing allocation is
-    // pointer aligned and zeroed, including RootDirectory since the destination is absolute.
+fn rename_info(path: &Path) -> Vec<usize> {
+    // SetFileInformationByHandle reads FileName as a terminated Win32 path.
+    // FileNameLength counts bytes without the NUL. Alignment padding can be zero.
+    let name = crate::model::wide(path);
+    let bytes = size_of_val(name.as_slice());
+    let size = (offset_of!(FILE_RENAME_INFO, FileName) + bytes).max(size_of::<FILE_RENAME_INFO>());
     let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    let ok = unsafe {
+    // SAFETY: storage is pointer-aligned and includes the entire variable-length
+    // UTF-16 array. Zero initialization leaves RootDirectory null for the absolute path.
+    unsafe {
         (*info).Anonymous.ReplaceIfExists = true;
-        (*info).FileNameLength = length as u32;
+        (*info).FileNameLength = (bytes - size_of::<u16>()) as u32;
         ptr::copy_nonoverlapping(
             name.as_ptr(),
             ptr::addr_of_mut!((*info).FileName).cast(),
             name.len(),
         );
+    }
+    storage
+}
+
+fn rename(file: &File, path: &Path) -> io::Result<()> {
+    let mut storage = rename_info(path);
+    // SAFETY: the complete FILE_RENAME_INFO and the file handle live through the call.
+    let ok = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
             FileRenameInfo,
-            info.cast(),
-            size as u32,
+            storage.as_mut_ptr().cast(),
+            size_of_val(storage.as_slice()) as u32,
         )
     };
     if ok == 0 {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+#[test]
+fn rename_keeps_a_terminator_even_when_the_name_fills_the_last_word() {
+    for extra in 0..size_of::<usize>() / size_of::<u16>() {
+        let path = PathBuf::from(format!(r"D:\游戏{}\localconfig.vdf", "a".repeat(extra)));
+        let name = crate::model::wide(&path);
+        let storage = rename_info(&path);
+        let offset = offset_of!(FILE_RENAME_INFO, FileName);
+        assert!(size_of_val(storage.as_slice()) >= offset + name.len() * size_of::<u16>());
+        // SAFETY: the allocation size was checked above and the header is pointer-aligned.
+        unsafe {
+            let info = storage.as_ptr().cast::<FILE_RENAME_INFO>();
+            assert_eq!(
+                (*info).FileNameLength as usize,
+                (name.len() - 1) * size_of::<u16>()
+            );
+            let first = ptr::addr_of!((*info).FileName).cast::<u16>();
+            assert_eq!(std::slice::from_raw_parts(first, name.len()), name);
+        }
     }
 }
 

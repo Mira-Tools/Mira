@@ -108,9 +108,14 @@ pub fn status(req: &GameRequest) -> Result<Timing> {
         let Some(s) = read_record(&root, account.steam_id)? else {
             return Ok(status);
         };
+        let same_helper = same(&env::current_exe()?, &s.runtime_executable);
+        status.configured = same_helper && steam::points_to_bridge(&s)?;
+        // Setup saves the original option first. If the write never landed, offer
+        // setup again. A manually changed option must still go through recovery.
+        if same_helper && !status.configured && steam::validate(&s).is_ok() {
+            return Ok(status);
+        }
         status.saved = true;
-        status.configured =
-            same(&env::current_exe()?, &s.runtime_executable) && steam::points_to_bridge(&s)?;
         if !status.configured {
             status.issue =
                 Some("Spacewar 的启动选项或 Mira 所在目录已更改，请核对后恢复原设置。".into());
