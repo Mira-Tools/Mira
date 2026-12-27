@@ -1,7 +1,7 @@
 //! Messages that come by themselves: a new version of the program, and what the services have to say.
 
 use qaqr_core::{
-    api::maintenance::{self, SOFTWARE_UPDATE_CHANGED, UpdateState},
+    api::maintenance::{self, InstallPhase, SOFTWARE_UPDATE_CHANGED, UpdateState},
     task,
 };
 use qaqr_ui::prelude::*;
@@ -16,6 +16,10 @@ pub fn follow(cx: &mut App) {
         let mut state = first.ok();
         loop {
             if let Some(state) = &state {
+                if state.installer.as_ref().is_some_and(|update| update.phase == InstallPhase::Restarting) {
+                    cx.update(crate::window::quit);
+                    break;
+                }
                 cx.update(|cx| announce(state, &mut announced, cx));
             }
             state = changes.latest().await;
@@ -43,7 +47,7 @@ fn announce(state: &UpdateState, announced: &mut String, cx: &mut App) {
         .key(VERSION)
         .sticky()
         .action(t!("settings.updates.viewUpdate"), |_, cx| {
-            session::open(Route::Settings(Some("updates".into())), cx);
+            session::open(Route::Settings(Some("about".into())), cx);
         })
         .on_dismiss(move |_, _| {
             let version = dismissed.clone();

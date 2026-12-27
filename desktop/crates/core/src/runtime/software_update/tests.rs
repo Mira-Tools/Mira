@@ -444,7 +444,35 @@ fn published() -> (GithubRelease, HashMap<String, Vec<u8>>) {
 }
 
 #[test]
-fn nothing_is_replaced_before_the_manager_quits_and_every_step_can_be_taken_back() {
+fn only_a_confirmed_install_requests_a_restart() {
+    let fixture = Fixture::new();
+    let (release, files) = published();
+    let env = environment(vec![], move |request, _| Ok(respond(200, &[], files[&request.url].clone())));
+    let installer = Installer::new(fixture.root.clone(), "1.0.0".into(), env);
+    let lookup = |_: &CancelToken| Ok(Latest { status: 200, release: Some(release.clone()), ..Default::default() });
+    let offer = Offer { version: Some("1.1.0"), lookup: &lookup };
+    let version = || "1.1.0".to_owned();
+    for action in [InstallAction::Download { version: version() }, InstallAction::DryRun { version: version() }] {
+        installer.action(&action, &offer).unwrap();
+        assert_eq!(installer.state().phase, InstallPhase::Ready);
+    }
+    installer.action(&InstallAction::Install { version: version() }, &offer).unwrap();
+    assert_eq!(installer.state().phase, InstallPhase::Restarting);
+    assert_eq!(content(&fixture.root, MAIN), "1.0.0");
+    assert!(installer.action(&InstallAction::Cancel, &offer).is_err());
+
+    let restored = Fixture::new();
+    restored.install("1.0.0", "1.1.0");
+    let installer = Installer::new(restored.root, version(), environment(vec![], |_, _| unreachable!()));
+    installer.action(&InstallAction::Restore { version: "1.0.0".into() }, &offer).unwrap();
+    assert_eq!(installer.state().phase, InstallPhase::RestoreQueued);
+    installer.action(&InstallAction::Cancel, &offer).unwrap();
+    assert_eq!(installer.state().phase, InstallPhase::Idle);
+    installer.on_quit();
+}
+
+#[test]
+fn a_local_update_needs_consent_and_hands_off_on_quit() {
     let fixture = Fixture::new();
     let root = &fixture.root;
     deploy(root);
@@ -486,15 +514,13 @@ fn nothing_is_replaced_before_the_manager_quits_and_every_step_can_be_taken_back
     assert_eq!(code(run(InstallAction::Install { version: version() })), "previewChanged");
     assert_eq!(code(run(InstallAction::ConfirmLocal { version: version(), review: "x".into() })), "previewChanged");
     let review = ready.review.unwrap();
-    assert_eq!(run(InstallAction::ConfirmLocal { version: version(), review: review.clone() }).phase, InstallPhase::Queued);
-    assert!(installer.action(&InstallAction::DryRun { version: version() }, &Offer { version: Some("1.1.0"), lookup: &lookup }).is_err());
     assert_eq!(run(InstallAction::Cancel).phase, InstallPhase::Idle);
     installer.on_quit();
     assert!(launched.lock().unwrap().is_empty());
     assert_eq!(content(root, MAIN), "1.0.1");
 
     let review = run(InstallAction::Download { version: version() }).review.filter(|next| *next == review).unwrap();
-    run(InstallAction::ConfirmLocal { version: version(), review });
+    assert_eq!(run(InstallAction::ConfirmLocal { version: version(), review }).phase, InstallPhase::Restarting);
     installer.on_quit();
     let (slot, mode) = launched.lock().unwrap()[0].clone();
     assert_eq!(mode, Mode::Install);

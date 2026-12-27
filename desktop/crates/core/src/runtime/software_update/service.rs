@@ -235,7 +235,7 @@ impl Installer {
             worker::verify(&self.root, job)?;
             cancel.check()?;
             self.lock().queued = Some((Mode::Restore, job.clone()));
-            return Ok(InstallPhase::Queued);
+            return Ok(InstallPhase::RestoreQueued);
         }
         if offer.version != Some(version) || state.pending.is_some() {
             return fail("wrongVersion", "");
@@ -273,7 +273,7 @@ impl Installer {
         worker::prepare(&self.root, &job, backup_bytes, &current)?;
         cancel.check()?;
         self.lock().queued = Some((Mode::Install, job));
-        Ok(InstallPhase::Queued)
+        Ok(InstallPhase::Restarting)
     }
 
     /// Runs one action to its end. What goes wrong with the update itself is in the state.
@@ -286,7 +286,8 @@ impl Installer {
                 running.cancel();
                 return Ok(());
             }
-            if inner.running.is_some() || inner.queued.is_some() && *action != InstallAction::Cancel {
+            let cancel_restore = inner.phase == InstallPhase::RestoreQueued && *action == InstallAction::Cancel;
+            if inner.running.is_some() || inner.queued.is_some() && !cancel_restore {
                 bail!(t!("settings.updates.install.errors.busy"));
             }
             inner.running = Some(cancel.clone());

@@ -15,7 +15,8 @@ fn phase_key(update: &InstallerState) -> &'static str {
         InstallPhase::Downloading => "downloading",
         InstallPhase::Verifying => "verifying",
         InstallPhase::Ready => "ready",
-        InstallPhase::Queued => "queued",
+        InstallPhase::Restarting => "restarting",
+        InstallPhase::RestoreQueued => "queued",
     }
 }
 
@@ -50,7 +51,7 @@ impl AboutPage {
                 removed = plan.removed,
                 preserved = plan.preserved
             ),
-            (InstallPhase::Queued, ..) => t!(text("quit")),
+            (InstallPhase::RestoreQueued, ..) => t!(text("quit")),
             (InstallPhase::Idle, _, Some(release)) if release.portable => t!(text("explain")),
             (InstallPhase::Idle, _, Some(_)) => t!(text("missing")),
             _ => String::new(),
@@ -80,7 +81,7 @@ impl AboutPage {
                 }),
             ));
         }
-        if !idle {
+        if !idle && update.phase != InstallPhase::Restarting {
             row = row.control(
                 Button::new("cancel", t!("common.actions.cancel"))
                     .ghost()
@@ -94,7 +95,7 @@ impl AboutPage {
                     page.install(InstallAction::DryRun { version: again.clone() }, cx);
                 })));
             if local.is_none() {
-                row = row.control(Button::new("install", t!(text("schedule"))).primary().on_click(cx.listener(
+                row = row.control(Button::new("install", t!(text("restartNow"))).primary().on_click(cx.listener(
                     move |page, _, _, cx| page.install(InstallAction::Install { version: install.clone() }, cx),
                 )));
             }
@@ -164,7 +165,7 @@ impl AboutPage {
                             ),
                         ))
                         .child(
-                            Button::new("confirm-local", t!(text("confirmLocal")))
+                            Button::new("confirm-local", t!(text("restartNow")))
                                 .primary()
                                 .disabled(!agreed)
                                 .on_click(cx.listener(move |page, _, _, cx| {

@@ -25,8 +25,10 @@ pub enum InstallPhase {
     Verifying,
     /// Checked and previewed; the user decides.
     Ready,
-    /// Installed when the manager exits.
-    Queued,
+    /// The user requested a restart and the update helper is ready.
+    Restarting,
+    /// Restore the previous version on the next full exit.
+    RestoreQueued,
 }
 
 /// What a page asks for. The versions guard against acting on another release than the one shown.
