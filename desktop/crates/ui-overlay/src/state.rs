@@ -8,7 +8,7 @@ use qaqr_core::{
         self as api, Activity, ActivityStatus, OverlaySettings, OverlaySettingsUpdate, PauseMode, QuickOutcome,
         QuickStatus, Reload, ReloadReport,
     },
-    api::graphics,
+    api::{graphics, wuwa},
     overlay::{
         activity,
         window::{self as rules, Panel},
@@ -28,6 +28,7 @@ const POLL: Duration = Duration::from_secs(1);
 /// An action that runs. Only one does at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    ReadDots,
     PauseAll,
     Original,
     Outfit,
@@ -57,6 +58,8 @@ pub struct OverlayState {
     /// What the side panel shows while it is open.
     side: Option<Panel>,
     running: Option<Action>,
+    read_cancel: Option<task::CancelToken>,
+    read_result: Option<anyhow::Result<wuwa::ReadReport>>,
     _poll: Task<()>,
 }
 
@@ -76,6 +79,10 @@ impl OverlayState {
         let opacity = prefs::get(OPACITY_KEY).and_then(|text| text.parse().ok());
         cx.subscribe(&cx.session(), |this, _, event: &SessionEvent, cx| {
             if *event == SessionEvent::GameSwitched {
+                if let Some(token) = this.read_cancel.take() {
+                    token.cancel();
+                }
+                this.read_result = None;
                 this.activity = Activity::default();
                 this.quick = QuickStatus::default();
                 this.has_dlss = false;
@@ -93,6 +100,8 @@ impl OverlayState {
             visible: false,
             side: None,
             running: None,
+            read_cancel: None,
+            read_result: None,
             _poll: cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(POLL).await;
@@ -188,6 +197,10 @@ impl OverlayState {
 
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
+        if let Some(token) = &self.read_cancel {
+            token.cancel();
+        }
+        self.report_dots(window, cx);
         self.pinned = rules::is_pinned();
         self.read(Some(window), cx);
         cx.emit(StateEvent::Shown);
@@ -334,6 +347,49 @@ impl OverlayState {
             });
         })
         .detach();
+    }
+
+    /// Hide first so neither overlay window is in the capture or receives game input.
+    pub fn read_dots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() || !self.visible {
+            return;
+        }
+        let token = task::CancelToken::new();
+        self.running = Some(Action::ReadDots);
+        self.read_cancel = Some(token.clone());
+        cx.notify();
+        rules::hide();
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = task::attempt(move || wuwa::wuwa_read_dots(token)).await;
+            let show = this.update(cx, |state, cx| {
+                state.running = None;
+                if state.read_cancel.take().is_some() {
+                    state.read_result = Some(result);
+                }
+                cx.notify();
+                state.visible
+            });
+            if matches!(show, Ok(true)) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |state, cx| state.report_dots(window, cx));
+                });
+            }
+        }).detach();
+    }
+
+    fn report_dots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(result) = self.read_result.take() {
+            match result {
+                Ok(report) if report.left == 0 => {
+                    say::done(t!("desktop.overlay.readDots.done", count = report.opened), window, cx);
+                }
+                Ok(report) => {
+                    say::note(t!("desktop.overlay.readDots.remaining", count = report.opened, left = report.left), window, cx);
+                }
+                Err(error) => say::failed(&error, window, cx),
+            }
+        }
     }
 
     /// Hides every Mod of the game to see the original, or shows them again.

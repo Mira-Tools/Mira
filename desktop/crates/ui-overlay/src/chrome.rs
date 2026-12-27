@@ -25,10 +25,21 @@ pub fn window_controls(state: &Entity<OverlayState>, cx: &App) -> impl IntoEleme
             .size(BUTTON)
             .on_click(move |_, window, cx| state.update(cx, |state, cx| act(state, window, cx)))
     };
+    let wuwa = cx.session().read(cx).game().is_some_and(|game| game.id == qaqr_core::games::wuwa::GAME_ID);
     div()
         .flex()
         .flex_none()
         .items_center()
+        .when(wuwa, |controls| {
+            let state = state.clone();
+            controls.child(
+                Button::new("wuwa-read-dots", t!("desktop.overlay.readDots.title"))
+                    .small()
+                    .tooltip(t!("desktop.overlay.readDots.hint"))
+                    .loading(shared.is_running(Action::ReadDots))
+                    .on_click(move |_, window, cx| state.update(cx, |state, cx| state.read_dots(window, cx))),
+            )
+        })
         .child(
             button("reload", Lucide::RefreshCw, t!("desktop.overlay.reload.title"), OverlayState::reload)
                 .loading(shared.is_running(Action::Reload)),

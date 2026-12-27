@@ -4,6 +4,7 @@ pub mod dx12;
 pub use dx12::components as dx12_components;
 pub mod gacha;
 pub mod gacha_service;
+pub(crate) mod read_dots;
 pub mod service;
 pub mod tuning;
 

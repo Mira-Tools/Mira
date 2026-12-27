@@ -1,6 +1,7 @@
 //! Wuthering Waves' engine tuning, DX12 add-on and wish history.
 
 pub use crate::games::wuwa::{
+    read_dots::ReadReport,
     dx12::{Dx12Channel, Dx12ChannelState, Dx12Check, Dx12Paths, Dx12Status, ForkBuild, ForkUpdate},
     dx12::components::{Dx12Component, Dx12Source, Dx12Update, Dx12Updates, Origin},
     gacha::{FailedPool, FiveStar, POOL_IDS, PoolSummary, Record, Region, Snapshot, Summary, pool_name},
@@ -11,6 +12,10 @@ use crate::{
     games::wuwa::{dx12, gacha_service, service},
     prelude::*,
 };
+
+pub fn wuwa_read_dots(cancel: CancelToken) -> Result<ReadReport> {
+    operation_log::run("wuwa:read-dots", (), || crate::games::wuwa::read_dots::read(cancel))
+}
 
 pub fn wuwa_get_tuning() -> Result<Tuning> {
     operation_log::run("wuwa:get-tuning", (), service::tuning)
