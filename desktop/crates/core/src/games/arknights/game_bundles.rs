@@ -32,10 +32,23 @@ struct UpdateList {
     ab_infos: Vec<BundleInfo>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct BundleInfo {
     name: String,
     hash: Option<String>,
+    md5: Option<String>,
+    ab_size: Option<u64>,
+}
+
+impl BundleInfo {
+    /// A new distribution hash can still describe the very same installed AB.
+    /// Compare the unpacked file size, not the download's totalSize.
+    fn same_file(&self, other: &Self) -> bool {
+        self.ab_size.is_some_and(|size| size > 0)
+            && self.ab_size == other.ab_size
+            && self.md5.as_deref().zip(other.md5.as_deref()).is_some_and(|(a, b)| !a.is_empty() && a.eq_ignore_ascii_case(b))
+    }
 }
 
 struct Listing {
@@ -102,14 +115,15 @@ pub(super) fn unlisted(game: &Path, bundle: &str) -> bool {
 /// The file the game loads for a logical bundle.
 pub fn game_bundle(game: &Path, bundle: &str) -> Option<PathBuf> {
     let key = logical_key(bundle)?;
-    let mut wanted = None;
+    let mut wanted: Option<BundleInfo> = None;
     roots(game).into_iter().find_map(|root| {
         let name = match listing(&root) {
             Some(list) => {
                 let entry = list.names.get(&key)?;
                 // A missing download must not expose an older skin pack with the same name.
-                if let Some(hash) = entry.hash.as_ref().filter(|hash| !hash.is_empty()) {
-                    if wanted.get_or_insert_with(|| hash.clone()) != hash {
+                if entry.hash.as_ref().is_some_and(|hash| !hash.is_empty()) {
+                    let current = wanted.get_or_insert_with(|| entry.clone());
+                    if entry.hash != current.hash && !entry.same_file(current) {
                         return None;
                     }
                 }
@@ -181,6 +195,31 @@ mod tests {
         assert_eq!(game_bundle(&game, name), None);
         fs::write(downloaded.join(name), "new").unwrap();
         assert_eq!(game_bundle(&game, name), Some(downloaded.join(name)));
+    }
+
+    #[test]
+    fn a_new_distribution_hash_can_reuse_identical_installed_bytes() {
+        let folder = tempfile::tempdir().unwrap();
+        let game = folder.path().join("Arknights.exe");
+        let data = folder.path().join("Arknights_Data");
+        let installed = data.join("StreamingAssets/AB/Windows");
+        let downloaded = data.join("PersistentData/Bundles");
+        let names = ["chararts/one.ab", "chararts/two.ab", "chararts/three.ab"];
+        for (root, hash) in [(&installed, "old"), (&downloaded, "new")] {
+            fs::create_dir_all(root.join("chararts")).unwrap();
+            let list = json!({"versionId": "26-12-23", "abInfos": [
+                {"name": names[0], "hash": hash, "md5": "abcd", "abSize": 4},
+                {"name": names[1], "hash": hash, "md5": hash, "abSize": 4},
+                {"name": names[2], "hash": hash, "md5": "abcd", "abSize": if hash == "new" { 5 } else { 4 }},
+            ]});
+            fs::write(root.join(LIST), list.to_string()).unwrap();
+        }
+        for name in names {
+            fs::write(installed.join(name), "data").unwrap();
+        }
+        assert_eq!(game_bundle(&game, names[0]), Some(installed.join(names[0])));
+        assert_eq!(game_bundle(&game, names[1]), None);
+        assert_eq!(game_bundle(&game, names[2]), None);
     }
 
     #[test]

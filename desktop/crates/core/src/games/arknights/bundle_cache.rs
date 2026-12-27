@@ -30,6 +30,8 @@ pub struct BuildState {
     pub game_version: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub partial_bindings: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub matching_bundle_files: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,6 +52,8 @@ pub struct Target {
     pub game_version: String,
     /// The tools let a Mod do without the effect textures an update took out of its bundle.
     pub partial_bindings: bool,
+    /// A changed distribution hash can still use an identical installed file.
+    pub matching_bundle_files: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,8 +99,10 @@ pub fn evaluate(state: Option<&BuildState>, target: &Target) -> Verdict {
         || ((V3.is_match(next) || V4.is_match(next)) && (previous == V2 || V3.is_match(previous)))
         || (V4.is_match(next) && V4.is_match(previous));
     let complete = state.skipped_mods.as_ref().is_none_or(Vec::is_empty);
+    let same_bindings = state.partial_bindings == target.partial_bindings
+        && state.matching_bundle_files == target.matching_bundle_files;
     let settled = state.game_version.as_deref().unwrap_or_default() == target.game_version
-        && (complete || (!target.game_version.is_empty() && state.partial_bindings == target.partial_bindings));
+        && (complete || (!target.game_version.is_empty() && same_bindings));
     let unchanged = same
         && settled
         && state.game_path == target.game_path
@@ -113,6 +119,7 @@ pub fn record(target: &Target, bundles: usize, resources: usize, skipped: Vec<Sk
         game_path: target.game_path.clone(),
         game_version: Some(target.game_version.clone()),
         partial_bindings: target.partial_bindings,
+        matching_bundle_files: target.matching_bundle_files,
         bundle_count: Some(bundles),
         resource_count: Some(resources),
         skipped_mods: Some(skipped),
@@ -239,10 +246,14 @@ mod tests {
         let partial = Target { partial_bindings: true, ..game("26-11-22") };
         assert_eq!(verdict(&state, &partial), (true, false));
         assert_eq!(verdict(&record(&partial, 1, 1, skipped()), &partial), (true, true));
+        let matching = Target { matching_bundle_files: true, ..partial.clone() };
+        assert_eq!(verdict(&record(&partial, 1, 1, skipped()), &matching), (true, false));
+        assert_eq!(verdict(&record(&matching, 1, 1, skipped()), &matching), (true, true));
         // A game update is built for even when no Mod was left out.
         let complete = record(&game("26-11-22"), 1, 1, Vec::new());
         assert_eq!(verdict(&complete, &game("26-12-05")), (true, false));
         assert_eq!(verdict(&complete, &partial), (true, true));
+        assert_eq!(verdict(&complete, &matching), (true, true));
     }
 
     #[test]

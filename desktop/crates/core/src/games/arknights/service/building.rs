@@ -211,6 +211,8 @@ fn partial_bindings() -> bool {
     component::supports("partial-bindings-v1")
 }
 
+const MATCHING_FILES: &str = "matching-bundle-files-v1";
+
 /// Says which Mods a build left out because the game has no unambiguous place for them.
 fn skipped_notice(skipped: &[SkippedMod], checked: bool, entries: Option<&[ModEntry]>) -> Option<String> {
     if skipped.is_empty() {
@@ -296,6 +298,9 @@ fn binding_signature(game: &Path) -> Result<String> {
     let mut parts = vec![text(game).to_lowercase(), game_version(game), build_generation()?];
     if partial_bindings() {
         parts.push("partial".into());
+    }
+    if component::supports(MATCHING_FILES) {
+        parts.push(MATCHING_FILES.into());
     }
     Ok(store::digest(js::stringify(&parts).as_bytes()))
 }
@@ -417,6 +422,7 @@ fn prepare(start: Option<Start<'_>>) -> Result<(PreparedLoader, Option<Value>)> 
         game_path: text(game),
         game_version: game_version(game),
         partial_bindings: partial_bindings(),
+        matching_bundle_files: component::supports(MATCHING_FILES),
         resource_fingerprint: String::new(),
     };
     let previous = places.root.join("PC-Bundles.previous");
