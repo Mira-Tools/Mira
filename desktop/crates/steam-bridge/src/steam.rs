@@ -12,6 +12,7 @@ use crate::model::{Account, Installation, Profile, same};
 
 mod appinfo;
 mod config;
+pub mod discovery;
 mod vdf;
 
 pub use appinfo::{find_metadata, metadata};
@@ -143,6 +144,12 @@ pub fn prepare(state: &mut Installation, owner: u64) -> Result<()> {
     let path = config::path(&state.steam_root, owner);
     let config = Config::open(&state.steam_root, owner, &path)?;
     let original = OptionField::locate(&config.text, profile.app_id)?.value;
+    ensure!(
+        !original
+            .as_deref()
+            .is_some_and(|v| v.contains(" --bridge ") && v.contains("%command%")),
+        "这个 Steam 条目已有桥接，请先在原游戏里恢复 Steam 设置。"
+    );
     state.managed_launch_options = command(state, profile)?;
     state.original_launch_options = original;
     state.steam_id = owner;

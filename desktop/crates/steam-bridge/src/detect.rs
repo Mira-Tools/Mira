@@ -1,6 +1,6 @@
 //! Resolve the saved edition, client and launcher without modifying Steam.
 use crate::{model::*, steam};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use std::{
     fs,
@@ -128,10 +128,11 @@ pub fn client_status(profile: Profile, c: &RuntimeConfig) -> Result<()> {
         ensure!(
             launcher.is_absolute()
                 && launcher.is_file()
-                && profile
-                    .launcher_files
-                    .iter()
-                    .any(|name| named(launcher, name)),
+                && (profile.generic() && executable(launcher) && !same(game, launcher)
+                    || profile
+                        .launcher_files
+                        .iter()
+                        .any(|name| named(launcher, name))),
             "请选择{}的官方启动器",
             profile.name
         );
@@ -175,33 +176,101 @@ pub fn client_status(profile: Profile, c: &RuntimeConfig) -> Result<()> {
         }
         "zzz" => named(game, "ZenlessZoneZero.exe") && root.join("ZenlessZoneZero_Data").is_dir(),
         "neverness-to-everness" => profile.launcher_files.iter().any(|name| named(game, name)),
-        _ => false,
+        _ => profile.generic() && executable(game) && executable(&c.image(profile)?),
     };
     ensure!(
-        valid && is_x64(&profile.game_image(game)?),
+        valid && (profile.generic() || is_x64(&profile.game_image(game)?)),
         "请检查{}的游戏路径和客户端文件",
         profile.name
     );
     Ok(())
 }
+fn executable(file: &Path) -> bool {
+    file.is_absolute()
+        && file.is_file()
+        && file
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        && ![
+            "Mira.exe",
+            "QAQ-Revival.exe",
+            "steam.exe",
+            "steam-bridge.exe",
+        ]
+        .iter()
+        .any(|name| named(file, name))
+}
+fn unique(mut files: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let first = files.next()?;
+    files.all(|p| same(&p, &first)).then_some(first)
+}
+
+// Only inspect the install folder and common relative locations. A publisher may
+// keep several games under its own launcher, so do not search the whole library.
+fn find_game(dir: &Path, names: &[String]) -> Option<PathBuf> {
+    unique(
+        names
+            .iter()
+            .filter(|s| Path::new(s).file_name() == Some(s.as_ref()))
+            .flat_map(|name| {
+                ["", "Game", "Client", r"bin\Win64", "bin"].map(|d| dir.join(d).join(name))
+            })
+            .filter(|p| executable(p)),
+    )
+}
+
+fn shipping_client(dir: &Path) -> Option<PathBuf> {
+    if !dir.join("Engine").is_dir() {
+        return None;
+    }
+    unique(
+        dir.read_dir()
+            .ok()?
+            .flatten()
+            .filter(|e| {
+                e.file_type().is_ok_and(|t| t.is_dir())
+                    && !e.file_name().eq_ignore_ascii_case("Engine")
+            })
+            .filter_map(|e| e.path().join(r"Binaries\Win64").read_dir().ok())
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .ends_with("-win64-shipping.exe")
+                    && e.file_type().is_ok_and(|t| t.is_file())
+            })
+            .map(|e| e.path()),
+    )
+}
+
 fn inferred_client(p: Profile, launcher: &Path) -> Option<PathBuf> {
     let dir = launcher.parent()?;
     let found = match p.id {
         "endfield" => dir.join(r"games\Arknights Endfield\Endfield.exe"),
         "wuthering-waves" => dir.join(r"Wuthering Waves Game\Wuthering Waves.exe"),
         "neverness-to-everness" => launcher.to_owned(),
-        _ => {
+        "zzz" => {
             return ["ZenlessZoneZero Game", "ZenlessZoneZero"]
                 .map(|d| dir.join("games").join(d).join(p.games[0]))
                 .into_iter()
                 .find(|p| p.is_file());
         }
+        _ => return None,
     };
     found.is_file().then_some(found)
 }
 
-pub fn scan(req: &GameRequest) -> Result<Scan> {
-    let base = Profile::get(&req.game_id, 0)?;
+pub fn scan<'a>(req: &'a GameRequest, catalog: &steam::discovery::Catalog) -> Result<Scan<'a>> {
+    scan_for(Profile::get(&req.game_id, 0)?, req, catalog)
+}
+
+pub fn scan_for<'a>(
+    base: Profile<'a>,
+    req: &GameRequest,
+    catalog: &steam::discovery::Catalog,
+) -> Result<Scan<'a>> {
     let installation = base
         .state_path()
         .try_exists()?
@@ -217,20 +286,56 @@ pub fn scan(req: &GameRequest) -> Result<Scan> {
             ..Default::default()
         }
     };
-    let saved = installation.as_ref().map_or(0, |s| s.app_id);
-    let mut profile = Profile::get(base.id, if saved == 0 { c.app_id } else { saved })?;
     let steam = steam_root()?;
-    let mut account = steam::account(&steam, profile);
-    if profile == PROFILES[3]
-        && installation.is_none()
-        && let Ok(a) = &account
-        && let Ok(tw) = steam::account(&steam, NTE_TW)
-        && tw.owned
-        && (!a.owned || tw.installed && !a.installed)
-    {
-        profile = NTE_TW;
-        account = Ok(tw);
+    let pinned = installation
+        .as_ref()
+        .map(|s| if s.app_id == 0 { c.app_id } else { s.app_id })
+        .filter(|id| *id != 0);
+    ensure!(
+        pinned.zip(req.app_id).is_none_or(|(a, b)| a == b),
+        "请先恢复原来的 Steam 设置，再更换条目"
+    );
+    let selected = pinned.or(req.app_id).filter(|id| *id != 0);
+    let mut candidates = Vec::new();
+    let mut choice_required = false;
+    let mut profile = Profile::get(base.id, selected.unwrap_or_default())?;
+    if base.generic() && installation.is_none() {
+        candidates = catalog.candidates(&steam, req);
+        if selected.is_none() {
+            if let Some(id) = steam::discovery::select(&candidates) {
+                profile = Profile::get(base.id, id)?;
+            } else {
+                choice_required = !candidates.is_empty();
+            }
+        }
+    } else if base.id == NTE_TW.id && installation.is_none() {
+        for p in [PROFILES[3], NTE_TW] {
+            candidates.push(Candidate {
+                app_id: p.app_id,
+                name: if p == NTE_TW {
+                    "异环 · 台港澳版"
+                } else {
+                    "异环 · 国际版"
+                }
+                .into(),
+                ..Default::default()
+            });
+        }
+        if selected.is_none()
+            && let (Ok(a), Ok(tw)) = (
+                steam::account(&steam, PROFILES[3]),
+                steam::account(&steam, NTE_TW),
+            )
+        {
+            if tw.owned && (!a.owned || tw.installed && !a.installed) {
+                profile = NTE_TW;
+            }
+            choice_required = a.owned && tw.owned && a.installed == tw.installed;
+        }
     }
+    let account = (profile.app_id != 0)
+        .then(|| steam::account(&steam, profile))
+        .transpose();
     c.game_id = profile.id.into();
     c.app_id = profile.app_id;
     c.steam_root = steam;
@@ -265,6 +370,17 @@ pub fn scan(req: &GameRequest) -> Result<Scan> {
     if profile.id == "neverness-to-everness" && req.launcher.is_none() {
         c.launcher = c.game.clone()
     }
+    if profile.generic() {
+        if let Some(client) = req.client.as_ref() {
+            c.client = (!client.as_os_str().is_empty()).then(|| client.clone());
+        }
+        if c.game.as_os_str().is_empty()
+            && let Some(client) = &c.client
+            && executable(client)
+        {
+            c.game = client.clone();
+        }
+    }
     c.channel_id = if profile.id == "endfield" {
         req.channel_id
             .clone()
@@ -283,13 +399,67 @@ pub fn scan(req: &GameRequest) -> Result<Scan> {
         matches!(c.channel_id.as_str(), "official" | "bilibili"),
         "不支持的服务器"
     );
-    let metadata = steam::metadata(&c.steam_root, profile);
+    let metadata = if profile.app_id == 0 {
+        Ok(None)
+    } else {
+        steam::metadata(&c.steam_root, profile).map(Some)
+    };
+    let native = if let Ok(Some(meta)) = &metadata {
+        let native = steam::discovery::native_folder(&c.steam_root, profile, &meta.executable)?;
+        if profile.generic() {
+            let starter = Path::new(&meta.executable);
+            let file = starter.file_name().context("缺少启动程序")?;
+            let filename = file.to_string_lossy().to_lowercase();
+            let is_launcher = filename.contains("launcher")
+                || matches!(
+                    filename.as_str(),
+                    "start.exe" | "launch.exe" | "bootstrap.exe"
+                );
+            if let Some(dir) = &native {
+                let actual = dir.join(starter);
+                if c.game.as_os_str().is_empty() {
+                    if !is_launcher {
+                        c.game = actual.clone()
+                    } else if let Some(client) = find_game(dir, &req.executables) {
+                        c.game = client
+                    }
+                }
+                if c.launcher.as_os_str().is_empty() && is_launcher {
+                    c.launcher = actual
+                }
+            }
+            if c.launcher.as_os_str().is_empty()
+                && is_launcher
+                && let Some(root) = c.game.parent()
+            {
+                let choices: Vec<_> = root
+                    .ancestors()
+                    .take(3)
+                    .map(|p| p.join(file))
+                    .filter(|f| executable(f) && !same(f, &c.game))
+                    .collect();
+                if choices.len() == 1 {
+                    c.launcher = choices[0].clone()
+                }
+            }
+        }
+        native
+    } else {
+        None
+    };
+    if profile.generic()
+        && c.client.is_none()
+        && req.client.is_none()
+        && let Some(dir) = c.game.parent().filter(|p| p.is_absolute())
+    {
+        c.client = shipping_client(dir);
+    }
     let status = client_status(profile, &c).and_then(|_| {
-        if let Ok(meta) = &metadata {
+        if let Ok(Some(meta)) = &metadata
+            && native.is_none()
+        {
             ensure!(
-                profile
-                    .launch_source(&meta.executable, &c.launcher, &c.game)?
-                    .is_file(),
+                c.source(profile, &meta.executable)?.is_file(),
                 "Steam 需要真实启动文件，请检查官方启动器和游戏路径"
             );
         }
@@ -297,12 +467,14 @@ pub fn scan(req: &GameRequest) -> Result<Scan> {
     });
     Ok(Scan {
         profile,
+        candidates,
+        choice_required,
         config: c,
         installation,
         metadata_error: metadata.as_ref().err().map(|e| e.to_string()),
-        metadata: metadata.ok(),
+        metadata: metadata.ok().flatten(),
         account_error: account.as_ref().err().map(|e| e.to_string()),
-        account: account.ok(),
+        account: account.ok().flatten(),
         client_ready: status.is_ok(),
         game_status: status.err().map(|e| e.to_string()).unwrap_or_default(),
     })

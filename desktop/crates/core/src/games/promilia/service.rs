@@ -196,6 +196,7 @@ impl Service {
         self.loader.launch(
             TEXTS,
             &StartRequest {
+                game_id: AZUR_PROMILIA.into(),
                 root: self.folder.root.clone(),
                 program: client.executable,
                 args: game_arguments(args),

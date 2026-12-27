@@ -56,6 +56,12 @@ struct Start {
 }
 
 impl Start {
+    fn reports_result(&self) -> bool {
+        self.game_id == "arknights"
+            && named(&self.program, "ArkLoader.exe")
+            && matches!(self.arguments.as_slice(),[launch,manifest,_,..] if launch=="--launch" && manifest=="--manifest")
+    }
+
     fn eligible(&self, p: Profile, c: &RuntimeConfig) -> Result<bool> {
         let program = &self.program;
         let args = &self.arguments;
@@ -68,7 +74,7 @@ impl Start {
         {
             return Ok(false);
         }
-        let image = p.game_image(&c.game)?;
+        let image = c.image(p)?;
         let game_matches = |path: &Path| {
             same(path, &c.game)
                 || same(path, &image)
@@ -80,6 +86,9 @@ impl Start {
             return Ok(false);
         }
         if game_matches(program) {
+            return Ok(true);
+        }
+        if self.reports_result() {
             return Ok(true);
         }
         // Keep a waiting companion, a manual launch and unrelated helpers outside Steam.
@@ -95,7 +104,7 @@ impl Start {
                 .windows(2)
                 .any(|pair| pair[0] == "--game" && game_matches(Path::new(&pair[1]))));
         }
-        Ok(p.id == "neverness-to-everness"
+        Ok((p.id == "neverness-to-everness" || p.generic())
             && named(program, "Aurora.exe")
             && args == &["--quick-start"])
     }
@@ -107,7 +116,11 @@ impl Start {
             .current_dir(&self.folder)
             .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(if self.reports_result() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::null())
             .spawn()
             .with_context(|| format!("无法从 Steam 启动 {}", self.program.display()))
@@ -242,19 +255,19 @@ fn prepare(start: &Start) -> Result<Route> {
     Ok(Route::Steam(pipe))
 }
 
-pub fn start_game() -> Result<&'static str> {
+pub fn start_game() -> Result<String> {
     let mut payload = Vec::new();
     io::stdin().take(LIMIT + 1).read_to_end(&mut payload)?;
     ensure!(payload.len() <= LIMIT as usize, "启动请求过长");
     let request: Start = serde_json::from_slice(&payload)?;
     let mut pipe = match prepare(&request) {
-        Ok(Route::Local) => return Ok("local"),
-        Ok(Route::Track) => return Ok("track"),
+        Ok(Route::Local) => return Ok("local".into()),
+        Ok(Route::Track) => return Ok("track".into()),
         Ok(Route::Steam(pipe)) => pipe,
         Err(e) => {
             // No command was sent. Dropping the pipe also cancels any late Steam callback.
             eprintln!("Steam 未接手，本次由 Mira 启动：{e:#}");
-            return Ok("local");
+            return Ok("local".into());
         }
     };
     // Once sent, a missing response cannot be distinguished from an already running game.
@@ -264,13 +277,19 @@ pub fn start_game() -> Result<&'static str> {
     if !response.is_empty() {
         bail!("{}", String::from_utf8_lossy(&response))
     }
-    Ok("started")
+    if request.reports_result() {
+        return Ok(format!(
+            "report:{}",
+            String::from_utf8(read_message(&mut pipe)?)?
+        ));
+    }
+    Ok("started".into())
 }
 
 fn start_from_pipe(pipe: &mut File, p: Profile, c: &RuntimeConfig) -> Result<Child> {
     let request: Start = serde_json::from_slice(&read_message(pipe)?)?;
     ensure!(request.eligible(p, c)?, "游戏路径与 Steam 桥接设置不符");
-    ensure!(!process::running(&p.game_image(&c.game)?), "游戏已在运行");
+    ensure!(!process::running(&c.image(p)?), "游戏已在运行");
     request.spawn()
 }
 
@@ -290,12 +309,17 @@ pub(super) fn receive(p: Profile, c: &RuntimeConfig, ticket: &Ticket) -> Result<
         }
     };
     write_message(&mut pipe, &[])?;
+    if let Some(output) = child.stdout.take() {
+        let mut bytes = Vec::new();
+        output.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        write_message(&mut pipe, &bytes)?;
+    }
     drop(pipe);
     log(
         p,
         &format!("Steam 已启动本次游戏程序，PID={}。", child.id()),
     );
-    let image = p.game_image(&c.game)?;
+    let image = c.image(p)?;
     let start = Instant::now();
     while !process::running(&image) {
         if start.elapsed() >= Duration::from_secs(120)

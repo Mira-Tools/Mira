@@ -74,16 +74,56 @@ fn table(reader: &mut impl BufRead, size: u64, count: u32) -> Result<Vec<String>
         .collect()
 }
 
-fn record(data: &mut impl BufRead, keys: Option<&[String]>, profile: Profile) -> Result<Metadata> {
-    let root = data.object(keys, 0)?;
-    let info = &root["appinfo"];
+/// A store search can also return a demo, tool or DLC. Only a Windows game with a
+/// launchable program can be a new binding. Use Steam's first Windows launch option.
+pub(super) fn game(info: &Value) -> Option<(&str, &str)> {
+    let common = &info["common"];
+    let name = common["name"].as_str()?.trim();
+    if name.is_empty()
+        || !common["type"].as_str()?.eq_ignore_ascii_case("game")
+        || common["oslist"].as_str().is_some_and(|os| {
+            !os.split(',')
+                .any(|s| s.trim().eq_ignore_ascii_case("windows"))
+        })
+        || common["parent"].as_str().is_some_and(|id| id != "0")
+        || common["releasestate"]
+            .as_str()
+            .is_some_and(|s| !s.eq_ignore_ascii_case("released"))
+    {
+        return None;
+    }
+    let exe = info["config"]["launch"]
+        .as_object()?
+        .iter()
+        .filter_map(|(key, entry)| {
+            let file = entry["executable"].as_str()?;
+            let os = entry["config"]["oslist"].as_str().unwrap_or("windows");
+            (file.to_ascii_lowercase().ends_with(".exe")
+                && os
+                    .split(',')
+                    .any(|s| s.trim().eq_ignore_ascii_case("windows")))
+            .then_some((key.parse::<u32>().ok()?, file))
+        })
+        .min_by_key(|e| e.0)?
+        .1;
+    Some((name, exe))
+}
+
+fn record(info: &Value, profile: Profile) -> Result<Metadata> {
     let depots = &info["depots"];
     let build = depots["branches"]["public"]["buildid"]
         .as_str()
         .unwrap_or_default();
-    let exe = info["config"]["launch"]["0"]["executable"]
-        .as_str()
-        .unwrap_or_default();
+    let (name, exe) = if profile.generic() {
+        game(info).context("此条目不是已发布的 Windows 游戏本体")?
+    } else {
+        (
+            profile.steam_name,
+            info["config"]["launch"]["0"]["executable"]
+                .as_str()
+                .unwrap_or_default(),
+        )
+    };
     ensure!(
         build.parse::<u32>().is_ok_and(|number| number > 0) && !exe.is_empty(),
         "Steam 缓存缺少游戏启动或版本信息，请打开游戏库页面后重试。"
@@ -102,6 +142,7 @@ fn record(data: &mut impl BufRead, keys: Option<&[String]>, profile: Profile) ->
         "Steam 缓存缺少公开版本的游戏文件信息。"
     );
     Ok(Metadata {
+        name: name.to_owned(),
         build: build.to_owned(),
         executable: profile.validate_executable(exe)?,
         depots: packages,
@@ -115,7 +156,13 @@ fn shard(id: u32) -> u32 {
     (hash ^ (hash >> 16)) & 255
 }
 
-fn sharded(mut reader: BufReader<File>, length: u64, profile: Profile) -> Result<Option<Metadata>> {
+fn sharded(
+    mut reader: BufReader<File>,
+    length: u64,
+    index_expected: u32,
+    wanted: Option<u32>,
+    visit: &mut impl FnMut(u32, &Value),
+) -> Result<()> {
     let index = reader.word()?;
     let shards = reader.word()?;
     let count = reader.word()?;
@@ -127,9 +174,10 @@ fn sharded(mut reader: BufReader<File>, length: u64, profile: Profile) -> Result
     let keys_start = reader.stream_position()? + index_size;
     let data_start = keys_start + key_size;
     ensure!(
-        index == shard(profile.app_id) && shards == 256 && data_start + data_size <= length,
+        index == index_expected && shards == 256 && data_start + data_size <= length,
         "Steam 缓存分片头无效。"
     );
+    let mut records = Vec::new();
     for _ in 0..count {
         ensure!(
             reader.stream_position()? + 16 <= keys_start,
@@ -143,28 +191,58 @@ fn sharded(mut reader: BufReader<File>, length: u64, profile: Profile) -> Result
             reader.stream_position()? + extra <= keys_start,
             "Steam 缓存分片索引无效。"
         );
-        if id == profile.app_id {
+        if wanted.is_none_or(|app| app == id) {
             ensure!(
                 size > 20 && offset + size <= data_size,
                 "Steam 缓存分片记录无效。"
             );
-            reader.seek(SeekFrom::Start(keys_start))?;
-            let keys = table(&mut reader, key_size, key_count)?;
-            // The record starts with a 20-byte digest.
-            reader.seek(SeekFrom::Start(data_start + offset + 20))?;
-            return record(&mut reader.take(size - 20), Some(&keys), profile).map(Some);
+            records.push((id, offset, size));
+            if wanted.is_some() {
+                break;
+            }
         }
         reader.seek_relative(extra as i64)?;
     }
-    Ok(None)
+    if !records.is_empty() {
+        reader.seek(SeekFrom::Start(keys_start))?;
+        let keys = table(&mut reader, key_size, key_count)?;
+        for (id, offset, size) in records {
+            reader.seek(SeekFrom::Start(data_start + offset + 20))?;
+            visit_record(
+                &mut (&mut reader).take(size - 20),
+                Some(&keys),
+                id,
+                wanted,
+                visit,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_record(
+    data: &mut impl BufRead,
+    keys: Option<&[String]>,
+    id: u32,
+    wanted: Option<u32>,
+    visit: &mut impl FnMut(u32, &Value),
+) -> Result<()> {
+    match data.object(keys, 0) {
+        Ok(root) => visit(id, &root["appinfo"]),
+        Err(error) if wanted.is_some() => return Err(error),
+        // Unrelated entries can use a different format. Their sizes delimit the next record.
+        Err(_) => {}
+    }
+    Ok(())
 }
 
 fn legacy(
     mut reader: BufReader<File>,
     length: u64,
-    profile: Profile,
+    wanted: Option<u32>,
     magic: u32,
-) -> Result<Option<Metadata>> {
+    visit: &mut impl FnMut(u32, &Value),
+) -> Result<()> {
     let mut limit = length;
     let keys = if magic == 0x07564429 {
         limit = reader.wide()?;
@@ -191,13 +269,69 @@ fn legacy(
             size >= header && reader.stream_position()? + size <= limit,
             "Steam 缓存记录无效。"
         );
-        if id == profile.app_id {
+        if wanted.is_none_or(|app| app == id) {
+            let end = reader.stream_position()? + size;
             reader.seek_relative(header as i64)?;
-            return record(&mut reader.take(size - header), keys.as_deref(), profile).map(Some);
+            visit_record(
+                &mut (&mut reader).take(size - header),
+                keys.as_deref(),
+                id,
+                wanted,
+                visit,
+            )?;
+            if wanted.is_some() {
+                break;
+            }
+            reader.seek(SeekFrom::Start(end))?;
+        } else {
+            reader.seek_relative(size as i64)?;
         }
-        reader.seek_relative(size as i64)?;
     }
-    Ok(None)
+    Ok(())
+}
+
+fn visit_file(
+    file: File,
+    index: u32,
+    wanted: Option<u32>,
+    visit: &mut impl FnMut(u32, &Value),
+) -> Result<()> {
+    let length = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    let magic = reader.word()?;
+    reader.word()?;
+    match magic {
+        0x0756442a => sharded(reader, length, index, wanted, visit),
+        0x07564427..=0x07564429 => legacy(reader, length, wanted, magic, visit),
+        _ => bail!("暂不支持此 Steam 缓存格式，请更新 Mira。"),
+    }
+}
+
+/// Discovery runs only on the settings page. Normal launches and sync use the indexed lookup.
+pub(super) fn visit_games(steam: &Path, mut visit: impl FnMut(u32, &Value)) -> Result<()> {
+    let cache = steam.join("appcache");
+    let mut shards = false;
+    if let Ok(entries) = cache.join("appinfo").read_dir() {
+        for file in entries.flatten() {
+            let name = file.file_name();
+            let Some(index) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("appinfo_"))
+                .and_then(|n| n.strip_suffix(".vdf"))
+                .and_then(|n| u8::from_str_radix(n, 16).ok())
+            else {
+                continue;
+            };
+            shards = true;
+            if let Ok(file) = File::open(file.path()) {
+                let _ = visit_file(file, index.into(), None, &mut visit);
+            }
+        }
+    }
+    if !shards && let Ok(file) = File::open(cache.join("appinfo.vdf")) {
+        visit_file(file, 0, None, &mut visit)?;
+    }
+    Ok(())
 }
 
 /// Steam can temporarily remove its cache during a rebuild. A corrupt shard must not
@@ -220,15 +354,14 @@ pub fn find_metadata(steam: &Path, profile: Profile) -> Result<Option<Metadata>>
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
-    let length = file.metadata()?.len();
-    let mut reader = BufReader::new(file);
-    let magic = reader.word()?;
-    reader.word()?;
-    match magic {
-        0x0756442a => sharded(reader, length, profile),
-        0x07564427..=0x07564429 => legacy(reader, length, profile, magic),
-        _ => bail!("暂不支持此 Steam 缓存格式，请更新 Mira。"),
-    }
+    let mut found = None;
+    visit_file(
+        file,
+        shard(profile.app_id),
+        Some(profile.app_id),
+        &mut |_, info| found = Some(record(info, profile)),
+    )?;
+    found.transpose()
 }
 
 pub fn metadata(steam: &Path, profile: Profile) -> Result<Metadata> {

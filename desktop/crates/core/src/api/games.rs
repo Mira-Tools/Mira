@@ -25,7 +25,7 @@ pub use crate::games::{
     settings::{GAMES_CHANGED, GameInfo, GamesChanged, ModLoaderInfo, ModsFolder},
     steam::{
         ChannelId, LaunchMethod, SteamAutomation, SteamBridgeChange, SteamBridgeOptions, SteamBridgeStatus,
-        SteamGameStatus,
+        SteamGameStatus, SteamCandidate, parse_app_id as steam_app_id,
     },
 };
 
@@ -522,6 +522,21 @@ pub fn steam_bridge_restore(game_id: &str) -> Result<Option<SteamBridgeChange>> 
 pub fn steam_bridge_select_launcher(game_id: &str) -> Result<Option<String>> {
     operation_log::run("steam-bridge:select-launcher", json!({ "gameId": game_id }), || {
         bridge::select_launcher(game_id)
+    })
+}
+
+pub fn steam_bridge_select_client(game_id: &str) -> Result<Option<String>> {
+    operation_log::run("steam-bridge:select-client", json!({ "gameId": game_id }), || bridge::select_client(game_id))
+}
+
+pub fn steam_bridge_open_store(game_id: &str, app_id: Option<u32>) -> Result<()> {
+    operation_log::run("steam-bridge:open-store", json!({ "appId": app_id }), || {
+        if let Some(id) = app_id.filter(|id| *id > 0) {
+            return system::files::open_url(&format!("https://store.steampowered.com/app/{id}/"));
+        }
+        let mut url = crate::net::Url::parse("https://store.steampowered.com/search/")?;
+        url.query_pairs_mut().append_pair("term", &settings::settings_game(Some(game_id))?.text("name"));
+        system::files::open_url(url.as_str())
     })
 }
 

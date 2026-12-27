@@ -36,7 +36,7 @@ pub(crate) fn log(profile: Profile, message: &str) {
     }
 }
 
-fn configured(profile: Profile) -> Result<(Profile, RuntimeConfig)> {
+fn configured(profile: Profile<'_>) -> Result<(Profile<'_>, RuntimeConfig)> {
     let mut config: RuntimeConfig = load(&profile.config_path())?;
     // The first Endfield-only installations predate both settings.
     if config.game_id.is_empty() {
@@ -50,7 +50,8 @@ fn configured(profile: Profile) -> Result<(Profile, RuntimeConfig)> {
     }
     let profile = Profile::get(profile.id, config.app_id)?;
     ensure!(
-        Profile::get(&config.game_id, config.app_id)?.app_id == profile.app_id
+        config.game_id == profile.id
+            && profile.app_id != 0
             && config.task_name == profile.task_name()?,
         "桥接配置与游戏或当前用户不匹配，请重新应用此游戏的桥接设置。"
     );
@@ -84,7 +85,7 @@ pub fn run(profile: Profile) -> Result<()> {
         return Ok(());
     }
     client_status(profile, &config)?;
-    let game = profile.game_image(&config.game)?;
+    let game = config.image(profile)?;
     ensure!(
         !process::running(&game),
         "游戏已在运行。请先退出游戏，再从 Steam 启动。"

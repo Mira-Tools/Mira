@@ -148,7 +148,7 @@ pub(super) fn run_native_with_cancel(
     package.file(RUNTIME)?;
     // The loader reads every bundle a build added before it starts the game.
     let slow = matches!(arguments.first(), Some(&"--check" | &"--launch"));
-    let answer = worker::run(Run {
+    let direct = || worker::run(Run {
         program: &program,
         measure: match arguments.first() {
             Some(&"--check") => Some("verify"),
@@ -162,7 +162,28 @@ pub(super) fn run_native_with_cancel(
         max_output: 1 << 20,
         cancel,
         on_line: None,
-    })?;
+    });
+    let answer = if arguments.first() == Some(&"--launch")
+        && let Some(game) = crate::games::settings::game_paths(super::GAME).game
+    {
+        use crate::games::steam::bridge::{self, Route};
+        let args: Vec<_> = arguments.iter().map(|a| a.to_string()).collect();
+        let folder = program.parent().unwrap_or(&program);
+        match bridge::dispatch(super::GAME, &game, &program, folder, &args, Duration::from_secs(635))? {
+            Route::Report(output) => worker::Answer { code: Some(0), output, errors: String::new() },
+            Route::Local => direct()?,
+            Route::Track => {
+                let result = direct()?;
+                if result.code == Some(0) {
+                    bridge::notify_launch(super::GAME, &game);
+                }
+                result
+            }
+            Route::Started => bail!(t!("arknights.errors.workerFailed")),
+        }
+    } else {
+        direct()?
+    };
     let result: Value = serde_json::from_slice(&answer.output).with_context(|| t!("arknights.errors.workerFailed"))?;
     if answer.code == Some(0) && result["success"] == true {
         return Ok(result);

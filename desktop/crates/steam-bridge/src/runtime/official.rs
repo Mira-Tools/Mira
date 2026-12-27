@@ -19,7 +19,8 @@ use crate::{
 };
 
 struct Session<'a> {
-    profile: Profile,
+    profile: Profile<'a>,
+    config: &'a RuntimeConfig,
     launcher_root: &'a Path,
     game_root: PathBuf,
     owned: HashMap<u32, (PathBuf, i64)>,
@@ -30,7 +31,7 @@ fn under(path: &Path, root: &Path) -> bool {
 }
 
 impl<'a> Session<'a> {
-    fn new(profile: Profile, config: &'a RuntimeConfig, pid: u32, ticks: i64) -> Result<Self> {
+    fn new(profile: Profile<'a>, config: &'a RuntimeConfig, pid: u32, ticks: i64) -> Result<Self> {
         let launcher_root = config.launcher.parent().context("官方启动器路径无效。")?;
         let game_root = profile.game_root(&config.game)?;
         ensure!(
@@ -39,6 +40,7 @@ impl<'a> Session<'a> {
         );
         Ok(Self {
             profile,
+            config,
             launcher_root,
             game_root,
             owned: HashMap::from([(pid, (config.launcher.clone(), ticks))]),
@@ -47,6 +49,15 @@ impl<'a> Session<'a> {
 
     fn accepts(&self, path: &Path) -> bool {
         let profile = self.profile;
+        if profile.generic() {
+            return same(path, &self.config.launcher)
+                || same(path, &self.config.game)
+                || self
+                    .config
+                    .client
+                    .as_deref()
+                    .is_some_and(|client| same(path, client));
+        }
         profile
             .launchers
             .iter()
@@ -87,6 +98,9 @@ impl<'a> Session<'a> {
     }
 
     fn launcher(&self, path: &Path) -> bool {
+        if self.profile.generic() {
+            return same(path, &self.config.launcher);
+        }
         self.profile.launchers.iter().any(|name| named(path, name))
             && under(path, self.launcher_root)
     }
@@ -176,7 +190,7 @@ pub(super) fn launch(profile: Profile, config: &RuntimeConfig, game: &Path) -> R
     let launcher = &config.launcher;
     let folder = launcher.parent().context("请设置官方启动器。")?;
     ensure!(
-        !launcher_running(profile, folder, &process::processes()?),
+        !process::running(launcher) && !launcher_running(profile, folder, &process::processes()?),
         "请先完全退出官方启动器（包括托盘），再从 Steam 开始游戏。"
     );
     let mut request = Request::new(config)?;

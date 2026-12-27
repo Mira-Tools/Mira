@@ -35,18 +35,22 @@ fn closed(profile: Profile, method: &str, bridge_pid: u32) -> Result<()> {
     Ok(())
 }
 
-struct Plan {
-    profile: Profile,
+struct Plan<'a> {
+    profile: Profile<'a>,
     state: Installation,
     source: PathBuf,
     metadata: Metadata,
 }
 
-impl Plan {
-    fn check(scan: &Scan) -> Result<Self> {
+impl<'a> Plan<'a> {
+    fn check(scan: &Scan<'a>) -> Result<Self> {
         let profile = scan.profile;
         let config = &scan.config;
         let steam = &config.steam_root;
+        ensure!(
+            profile.app_id != 0 && !scan.choice_required,
+            "请先选择对应的 Steam 游戏"
+        );
         let account = steam::account(steam, profile)?;
         ensure!(
             account.owned,
@@ -65,7 +69,12 @@ impl Plan {
                 .clone()
                 .unwrap_or_else(|| "请先打开一次 Steam 游戏库，再重新检测。".into())
         })?;
-        let source = profile.launch_source(&metadata.executable, &config.launcher, &config.game)?;
+        let native = steam::discovery::native_folder(steam, profile, &metadata.executable)?;
+        let source = if let Some(folder) = &native {
+            folder.join(&metadata.executable)
+        } else {
+            config.source(profile, &metadata.executable)?
+        };
         ensure!(
             source.is_file(),
             "找不到 Steam 要使用的启动文件，请检查官方启动器和游戏路径。"
@@ -75,6 +84,11 @@ impl Plan {
         let task = profile.task_name()?;
         let state = if profile.state_path().try_exists()? {
             let state: Installation = load(&profile.state_path())?;
+            ensure!(
+                state.native_folder.is_some() == native.is_some()
+                    && (state.app_id == 0 || state.app_id == profile.app_id),
+                "已绑定的 Steam 版本或安装位置有变化，请先恢复原设置"
+            );
             ensure!(
                 state.task_name == task
                     && same(steam, &state.steam_root)
@@ -106,7 +120,7 @@ impl Plan {
                     .eq_ignore_ascii_case(&state.steam_executable),
                 "Steam 的游戏启动路径已变化，请先撤回桥接再设置。"
             );
-            if state.manifest_path.is_file() {
+            if state.native_folder.is_none() && state.manifest_path.is_file() {
                 manifest::managed(profile, &manifest::read(&state.manifest_path)?)?;
             }
             steam::validate(&state)?;
@@ -184,10 +198,15 @@ impl Plan {
 
 pub fn apply(scans: &[Scan]) -> Result<()> {
     let mut ids = HashSet::new();
+    let mut apps = HashSet::new();
     let mut plans = Vec::new();
     let mut owner = None;
     // Check the whole selection before changing any entry.
     for scan in scans {
+        ensure!(
+            apps.insert(scan.profile.app_id),
+            "多款游戏匹配到相同的 Steam 条目，请逐一确认。"
+        );
         ensure!(
             ids.insert(scan.profile.id)
                 && same(&scans[0].config.steam_root, &scan.config.steam_root),
@@ -200,6 +219,13 @@ pub fn apply(scans: &[Scan]) -> Result<()> {
             "Steam 账号已变化，请重新检测。"
         );
         closed(scan.profile, &scan.config.launch_method, 0)?;
+        if scan.profile.generic() {
+            ensure!(
+                !process::running(&scan.config.image(scan.profile)?)
+                    && !process::running(&scan.config.game),
+                "请先退出这款游戏再应用设置。"
+            );
+        }
         plans.push(plan);
     }
     let mut completed = Vec::new();

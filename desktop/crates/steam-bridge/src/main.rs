@@ -31,31 +31,46 @@ struct Request {
     games: Vec<GameRequest>,
 }
 
-fn describe(req: &GameRequest) -> Value {
-    let scan = match detect::scan(req) {
+fn describe(req: &GameRequest, catalog: &steam::discovery::Catalog) -> Value {
+    let scan = match detect::scan(req, catalog) {
         Ok(s) => s,
-        Err(e) => return json!({"gameId":req.game_id,"error":format!("{e:#}")}),
+        Err(e) => {
+            // Keep the override field usable if a pasted AppID was invalid or the cache is missing.
+            let profile = Profile::get(&req.game_id, 0).ok();
+            return json!({"gameId":req.game_id,"error":format!("{e:#}"),
+                "generic":profile.is_some_and(|p|p.generic()),
+                "installed":profile.is_some_and(|p|p.state_path().is_file()),
+                "options":{"appId":req.app_id}});
+        }
     };
     let c = scan.config;
     let error = scan
         .installation
         .as_ref()
         .and_then(|s| tracking::route_error(scan.profile, s));
+    let app_id = (c.app_id != 0 && !scan.choice_required).then_some(c.app_id);
+    let name = scan
+        .metadata
+        .as_ref()
+        .map(|m| m.name.as_str())
+        .or_else(|| (!scan.profile.generic()).then_some(scan.profile.steam_name));
     json!({
         "error":error,
-        "gameId":c.game_id,"appId":c.app_id,"gamePath":c.game,"steamRoot":c.steam_root,
+        "gameId":c.game_id,"appId":app_id,"gamePath":c.game,"steamRoot":c.steam_root,
+        "generic":scan.profile.generic(),"candidates":scan.candidates,"steamName":name,"choiceRequired":scan.choice_required,
+        "steamExecutable":scan.metadata.as_ref().map(|m|&m.executable),
         "installed":scan.installation.is_some(),"phase":scan.installation.as_ref().map(|s|&s.phase),
         "accountKnown":scan.account.is_some(),"owned":scan.account.is_some_and(|a|a.owned),
         "accountError":scan.account_error,"clientReady":scan.client_ready,"clientStatus":scan.game_status,
         "metadataReady":scan.metadata.is_some(),"metadataError":scan.metadata_error,
-        "options":{"launchMethod":c.launch_method,"channelId":c.channel_id,"launcher":c.launcher,
+        "options":{"appId":req.app_id,"client":c.client,"launchMethod":c.launch_method,"channelId":c.channel_id,"launcher":c.launcher,
             "qaqrSteamManaged":c.qaqr_steam_managed,"autoSync":c.auto_sync},
     })
 }
 fn execute(Request { action, games }: Request) -> Result<Value> {
     let mut seen = HashSet::new();
     ensure!(
-        (1..=PROFILES.len()).contains(&games.len())
+        !games.is_empty()
             && games.iter().all(|g| seen.insert(&g.game_id))
             && (!matches!(action, Action::Restore | Action::Notify) || games.len() == 1),
         "Steam 桥接请求无效"
@@ -64,10 +79,11 @@ fn execute(Request { action, games }: Request) -> Result<Value> {
         .iter()
         .map(|g| Profile::get(&g.game_id, 0))
         .collect::<Result<Vec<_>>>()?;
+    let catalog = steam::discovery::Catalog::default();
     match action {
         Action::Status => {
             return Ok(
-                json!({"success":true,"games":games.iter().map(describe).collect::<Vec<_>>()}),
+                json!({"success":true,"games":games.iter().map(|g|describe(g,&catalog)).collect::<Vec<_>>()}),
             );
         }
         Action::Notify => {
@@ -83,7 +99,10 @@ fn execute(Request { action, games }: Request) -> Result<Value> {
     };
     let message = match action {
         Action::Apply => {
-            let scans = games.iter().map(detect::scan).collect::<Result<Vec<_>>>()?;
+            let scans = games
+                .iter()
+                .map(|g| detect::scan(g, &catalog))
+                .collect::<Result<Vec<_>>>()?;
             install::apply(&scans)?;
             "已应用 Steam 设置。下次打开 Steam 时生效。"
         }
@@ -114,7 +133,7 @@ fn execute(Request { action, games }: Request) -> Result<Value> {
 }
 fn api(input: &Path, output: &Path) -> Result<()> {
     let result = (|| {
-        ensure!(input.metadata()?.len() <= 65536, "Steam 桥接请求过大");
+        ensure!(input.metadata()?.len() <= 1024 * 1024, "Steam 桥接请求过大");
         execute(load(input)?)
     })();
     match result {

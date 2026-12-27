@@ -2,8 +2,7 @@
 
 use qaqr_core::{
     api::games::{
-        self, ChannelId, GameInfo, LaunchMethod, SteamBridgeChange, SteamBridgeOptions, SteamBridgeStatus,
-        SteamGameStatus,
+        self, ChannelId, GameInfo, LaunchMethod, SteamBridgeChange, SteamBridgeOptions, SteamBridgeStatus, SteamGameStatus,
     },
     error::Result,
     task,
@@ -146,7 +145,10 @@ impl SteamPage {
     }
 
     fn apply(&mut self, all: bool, cx: &mut Context<Self>) {
-        let options = self.options(cx);
+        let mut options = self.options(cx);
+        if let Some(id) = self.status.read(cx).value().and_then(|s| s.game.app_id) {
+            options.app_id = Some(id);
+        }
         let id = if all { "apply-all" } else { "apply" };
         self.change(id, move |game| games::steam_bridge_apply(game, &options, all), cx);
     }
@@ -157,15 +159,48 @@ impl SteamPage {
         let done = |page: &mut Self, launcher: Option<String>, cx: &mut Context<Self>| {
             if launcher.is_some() {
                 page.edit(|options| options.launcher = launcher, cx);
+                page.detect(cx);
             }
         };
         act(self, "launcher", work, done, cx);
     }
 
+    fn choose_client(&mut self, cx: &mut Context<Self>) {
+        let game_id = self.game_id.clone();
+        let work = task::attempt(move || games::steam_bridge_select_client(&game_id));
+        act(
+            self,
+            "client",
+            work,
+            |page, client, cx| {
+                if client.is_some() {
+                    page.edit(|o| o.client = client, cx);
+                    page.detect(cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn select_app(&mut self, app: Option<u32>, cx: &mut Context<Self>) {
+        if self.acting.is_busy() {
+            return;
+        }
+        self.edit(|o| o.app_id = app, cx);
+        self.detect(cx);
+    }
+
     fn open_library(&mut self, cx: &mut Context<Self>) {
         let game_id = self.game_id.clone();
         let app_id = self.status.read(cx).value().and_then(|status| status.game.app_id);
-        let work = task::attempt(move || games::steam_bridge_open_library(&game_id, app_id));
+        let owned = self.status.read(cx).value().is_some_and(|s| s.game.owned);
+        let work = task::attempt(move || {
+            if owned && app_id.is_some() {
+                games::steam_bridge_open_library(&game_id, app_id)
+            } else {
+                games::steam_bridge_open_store(&game_id, app_id)
+            }
+        });
         act(self, "library", work, |_, (), _| {}, cx);
     }
 
@@ -176,19 +211,80 @@ impl SteamPage {
             (true, _) => t!("settings.steam.incompleteHint"),
             (false, _) => t!("settings.steam.title"),
         };
-        let list = requirements.into_iter().fold(CheckList::new(), |list, (ok, name, detail)| {
-            list.item(ok, format!("{name}：{detail}"))
-        });
-        SettingGroup::new(title)
-            .action(
-                Button::new("detect", t!("settings.steam.detectAgain"))
-                    .ghost()
-                    .small()
-                    .loading(self.acting.is("detect"))
-                    .disabled(self.acting.is_busy())
-                    .on_click(cx.listener(|page, _, _, cx| page.detect(cx))),
-            )
-            .child(div().py(px(10.)).child(list))
+        let list = requirements
+            .into_iter()
+            .fold(CheckList::new(), |list, (ok, name, detail)| list.item(ok, format!("{name}：{detail}")));
+        let mut group = SettingGroup::new(title).action(
+            Button::new("detect", t!("settings.steam.detectAgain"))
+                .ghost()
+                .small()
+                .loading(self.acting.is("detect"))
+                .disabled(self.acting.is_busy())
+                .on_click(cx.listener(|page, _, _, cx| page.detect(cx))),
+        );
+        let busy = self.acting.is_busy();
+        if !game.installed
+            && (game.candidates.len() > 1 || game.choice_required)
+            && game.app_id.is_none_or(|id| game.candidates.iter().any(|c| c.app_id == id))
+        {
+            let mut select = Select::new("steam-edition", game.app_id)
+                .width(px(300.))
+                .locked(busy)
+                .placeholder(t!("settings.steam.selectGame"));
+            for item in &game.candidates {
+                select = select.option(Some(item.app_id), format!("{} · {}", item.name, item.app_id));
+                if !item.executable.is_empty() {
+                    select = select.description(item.executable.clone());
+                }
+            }
+            group = group.child(
+                SettingRow::new("edition", t!("settings.steam.matchedGame"))
+                    .description(t!("settings.steam.chooseEdition"))
+                    .control(select.on_change(cx.listener(|page, id: &Option<u32>, _, cx| page.select_app(*id, cx)))),
+            );
+        } else if let Some(id) = game.app_id {
+            let label =
+                game.steam_name.as_deref().map(|n| format!("{n} · {id}")).unwrap_or_else(|| format!("Steam App ID · {id}"));
+            let mut row = SettingRow::new("match", label);
+            if let Some(exe) = &game.steam_executable {
+                row = row.description(t!("settings.steam.steamProgram", file = exe));
+            }
+            group = group.child(row);
+        }
+        if game.generic && !game.installed {
+            let value = self.options(cx).app_id.map(|id| id.to_string()).unwrap_or_default();
+            let hint = if game.store_unavailable {
+                "storeUnavailable"
+            } else if game.app_id.is_none() && game.candidates.is_empty() {
+                "noMatch"
+            } else {
+                "overrideHint"
+            };
+            group = group.child(
+                SettingRow::new("manual", t!("settings.steam.storeEntry"))
+                    .description(t!(format!("settings.steam.{hint}")))
+                    .control(
+                        TextField::new("steam-entry", value)
+                            .width(px(300.))
+                            .disabled(busy)
+                            .placeholder(t!("settings.steam.storePlaceholder"))
+                            .on_commit(cx.listener(|page, text: &SharedString, _, cx| {
+                                if text.trim().is_empty() {
+                                    page.select_app(None, cx);
+                                } else if let Some(id) = games::steam_app_id(text) {
+                                    page.select_app(Some(id), cx);
+                                } else {
+                                    page.acting.fail(t!("settings.steam.invalidAppId"));
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+        if game.app_id.is_some() {
+            group = group.child(div().py(px(10.)).child(list));
+        }
+        group
     }
 
     fn choices(&self, game: &SteamGameStatus, cx: &mut Context<Self>) -> SettingGroup {
@@ -202,17 +298,16 @@ impl SteamPage {
         let launcher = options.launcher.clone().unwrap_or_default();
         let not_found = || t!("settings.steam.notDetected");
         let mut group = SettingGroup::new(t!("settings.steam.options")).child(
-            SettingRow::new("method", t!("settings.steam.launchMode"))
-                .description(hint)
-                .control(
-                    Segmented::new("method", action)
-                        .option(LibraryAction::Mira, t!("settings.steam.currentManager"))
-                        .option(LibraryAction::Overlay, t!("settings.steam.managedSession"))
-                        .option(LibraryAction::Official, t!("settings.steam.officialLauncher"))
-                        .on_change(cx.listener(|page, selected: &LibraryAction, _, cx| {
-                            page.edit(|options| selected.choose(options), cx);
-                        })),
-                ),
+            SettingRow::new("method", t!("settings.steam.launchMode")).description(hint).control(
+                Segmented::new("method", action)
+                    .option(LibraryAction::Mira, t!("settings.steam.currentManager"))
+                    .option(LibraryAction::Overlay, t!("settings.steam.managedSession"))
+                    .option(LibraryAction::Official, t!("settings.steam.officialLauncher"))
+                    .on_change(cx.listener(|page, selected: &LibraryAction, _, cx| {
+                        page.edit(|options| selected.choose(options), cx);
+                        page.detect(cx);
+                    })),
+            ),
         );
         if self.game_id == "endfield" {
             group = group.child(
@@ -222,17 +317,36 @@ impl SteamPage {
                         .option(ChannelId::Bilibili, t!("settings.steam.bilibiliServer"))
                         .on_change(cx.listener(|page, channel: &ChannelId, _, cx| {
                             page.edit(|options| options.channel_id = Some(*channel), cx);
+                            page.detect(cx);
                         })),
                 ),
             );
+        }
+        if game.generic {
+            let mut client = PathRow::new(
+                "actual-client",
+                t!("settings.steam.clientPath"),
+                options.client.as_ref().filter(|v| !v.is_empty()).map(|s| s.as_ref()),
+            )
+            .description(t!("settings.steam.clientHint"))
+            .placeholder(t!("settings.steam.useGamePath"))
+            .busy(self.acting.is("client"))
+            .on_choose(handler(cx, |page, _, cx| page.choose_client(cx)));
+            if options.client.as_ref().is_some_and(|s| !s.is_empty()) {
+                client = client.on_clear(handler(cx, |page, _, cx| {
+                    page.edit(|o| o.client = Some(String::new()), cx);
+                    page.detect(cx);
+                }));
+            }
+            group = group.child(client);
         }
         group
             .child(
                 SettingRow::new("sync", t!("settings.steam.autoSync"))
                     .description(t!("settings.steam.autoSyncHint"))
-                    .control(Switch::new("sync", options.auto_sync != Some(false)).on_change(cx.listener(
-                        |page, on: &bool, _, cx| page.edit(|options| options.auto_sync = Some(*on), cx),
-                    ))),
+                    .control(Switch::new("sync", options.auto_sync != Some(false)).on_change(
+                        cx.listener(|page, on: &bool, _, cx| page.edit(|options| options.auto_sync = Some(*on), cx)),
+                    )),
             )
             .child(
                 PathRow::new("launcher", t!("settings.steam.officialLauncher"), Some(launcher.as_ref()))
@@ -259,7 +373,7 @@ impl SteamPage {
                 Button::new("apply", t!("settings.steam.applyCurrent"))
                     .primary()
                     .loading(self.acting.is("apply"))
-                    .disabled(busy)
+                    .disabled(busy || !game.ready())
                     .on_click(cx.listener(|page, _, _, cx| page.apply(false, cx))),
             )
             .child(
@@ -283,8 +397,15 @@ impl SteamPage {
 
 impl SettingsPart for SteamPage {
     fn head(&mut self, head: Head, _: &mut Window, cx: &mut Context<Self>) -> Head {
-        head.description(t!("settings.steam.description")).action(
-            Button::new("library", t!("settings.steam.openLibrary"))
+        let label = match self.status.read(cx).value().map(|s| &s.game) {
+            Some(g) if g.app_id.is_some() && g.owned => "openLibrary",
+            Some(g) if g.app_id.is_some() => "openStore",
+            _ => "searchStore",
+        };
+        let description =
+            if label == "searchStore" { t!("settings.steam.discoverHint") } else { t!("settings.steam.description") };
+        head.description(description).action(
+            Button::new("library", t!(format!("settings.steam.{label}")))
                 .icon(Lucide::ExternalLink)
                 .loading(self.acting.is("library"))
                 .on_click(cx.listener(|page, _, _, cx| page.open_library(cx))),
@@ -313,7 +434,7 @@ impl Render for SteamPage {
             .children(warnings.map(|text| Notice::new(Tone::Warning, text)))
             .children(message)
             .child(self.state(game, cx))
-            .child(self.choices(game, cx))
+            .when(game.app_id.is_some(), |page| page.child(self.choices(game, cx)))
             .child(self.actions(game, cx))
     }
 }

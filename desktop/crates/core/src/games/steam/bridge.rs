@@ -14,8 +14,8 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use crate::{
     dialogs::{self, Message, MessageKind},
     games::{
-        definitions::{ENDFIELD, NEVERNESS, WUTHERING_WAVES, ZENLESS_ZONE_ZERO},
-        neverness, official_launcher, settings,
+        definitions::{self, ENDFIELD, SILVER_PALACE},
+        detection, official_launcher, settings, silver_palace,
     },
     json_store,
     prelude::*,
@@ -23,16 +23,15 @@ use crate::{
     system::launch,
 };
 
-/// The games the bridge knows: name and app of Steam.
-const GAMES: &[(&str, &str, u32)] = &[
-    (ENDFIELD, "终末地", 4732690),
-    (WUTHERING_WAVES, "鸣潮", 3513350),
-    (ZENLESS_ZONE_ZERO, "绝区零", 4162040),
-    (NEVERNESS, "异环", neverness::paths::STEAM_APPS[0]),
-];
-
+/// The ID becomes a scheduled-task suffix and one argument in the Steam launch options.
 pub fn supports(game_id: &str) -> bool {
-    GAMES.iter().any(|game| game.0 == game_id)
+    (1..=80).contains(&game_id.len())
+        && game_id.as_bytes()[0].is_ascii_alphanumeric()
+        && game_id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+fn configured_games() -> Vec<String> {
+    config::read(|c| c.games().iter().map(GameConfig::id).filter(|id| supports(id)).collect())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,11 +54,21 @@ pub enum ChannelId {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SteamBridgeOptions {
+    pub app_id: Option<u32>,
+    pub client: Option<String>,
     pub launch_method: Option<LaunchMethod>,
     pub channel_id: Option<ChannelId>,
     pub launcher: Option<String>,
     pub qaqr_steam_managed: Option<bool>,
     pub auto_sync: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SteamCandidate {
+    pub app_id: u32,
+    pub name: String,
+    pub executable: String,
 }
 
 /// One game as the program reports it.
@@ -68,6 +77,12 @@ pub struct SteamBridgeOptions {
 pub struct SteamGameStatus {
     pub game_id: String,
     pub app_id: Option<u32>,
+    pub generic: bool,
+    pub steam_name: Option<String>,
+    pub steam_executable: Option<String>,
+    pub candidates: Vec<SteamCandidate>,
+    pub choice_required: bool,
+    pub store_unavailable: bool,
     pub game_path: Option<String>,
     /// Empty when Steam was not found.
     pub steam_root: Option<String>,
@@ -90,8 +105,10 @@ impl SteamGameStatus {
         self.steam_root.as_deref().is_some_and(|root| !root.trim().is_empty())
     }
 
-    fn ready(&self) -> bool {
-        self.steam_installed()
+    pub fn ready(&self) -> bool {
+        self.app_id.is_some_and(|id| id > 0)
+            && !self.choice_required
+            && self.steam_installed()
             && self.account_known
             && self.owned
             && self.client_ready
@@ -131,8 +148,17 @@ fn failure(key: &str) -> Error {
     Error::msg(t!(format!("backend.steamBridge.{key}")))
 }
 
-fn game_info(game_id: &str) -> Result<&'static (&'static str, &'static str, u32)> {
-    GAMES.iter().find(|game| game.0 == game_id).ok_or_else(|| failure("unsupportedGame"))
+fn check_game(game_id: &str) -> Result<()> {
+    ensure!(supports(game_id), failure("unsupportedGame"));
+    Ok(())
+}
+
+fn game_name(id: &str) -> String {
+    definitions::builtin_game(id)
+        .map(|g| g.short_name.to_owned())
+        .or_else(|| settings::game(id).map(|g| g.text("name")))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| id.to_owned())
 }
 
 fn check_launcher(launcher: &str) -> Result<()> {
@@ -157,6 +183,14 @@ enum Action {
 #[serde(rename_all = "PascalCase")]
 struct GameRequest<'a> {
     game_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    names: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    executables: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     game: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,10 +239,38 @@ fn request<'a>(game_id: &'a str, options: &'a SteamBridgeOptions) -> Result<Game
     let launcher = options.launcher.as_deref().unwrap_or_default();
     check_launcher(launcher)?;
     let config = settings::settings_game(Some(game_id))?;
-    let game = settings::game_paths(game_id).game;
+    let game = settings::game_paths(game_id).game.or_else(|| {
+        let mut found = detection::game_path_candidates(game_id)?.into_iter().filter(|p| p.is_file());
+        let first = found.next()?;
+        found.all(|p| paths::same(&p, &first)).then_some(first)
+    });
     let suggested_launcher = official_launcher::official_launcher(&config, game.as_deref());
+    let mut names = vec![config.text("name"), config.text("shortName")];
+    let mut executables = Vec::new();
+    if let Some(def) = definitions::builtin_game(game_id) {
+        names.extend([def.name.to_owned(), def.short_name.to_owned(), def.id.replace('-', " ")]);
+        executables.extend(def.executable_hint.split('/').map(|e| e.trim().to_owned()));
+    }
+    names.retain(|n| !n.trim().is_empty());
+    names.sort();
+    names.dedup();
+    let mut client = options.client.as_ref().map(PathBuf::from);
+    if let Some(s) = &options.client {
+        check_launcher(s)?;
+    }
+    if client.is_none()
+        && game_id == SILVER_PALACE
+        && let Some(path) = game.as_deref().and_then(silver_palace::paths::describe)
+    {
+        let image = path.root.join(r"SilverPalace\Binaries\Win64").join(silver_palace::paths::PROCESS);
+        client = image.is_file().then_some(image);
+    }
     Ok(GameRequest {
         game_id,
+        app_id: options.app_id,
+        names,
+        executables,
+        client,
         game,
         suggested_launcher,
         // The name shortcuts know, not a random copy this process may run as.
@@ -283,24 +345,65 @@ fn automation() -> MutexGuard<'static, Option<SteamAutomation>> {
 
 /// The state of a game. `options` are choices not applied yet.
 pub fn status(game_id: &str, options: &SteamBridgeOptions) -> Result<SteamBridgeStatus> {
-    game_info(game_id)?;
+    check_game(game_id)?;
     ensure!(!CHANGING.is_busy(), failure("checkInProgress"));
     let request = Request { action: Action::Status, games: vec![request(game_id, options)?] };
     let answer = run(&program(), &request)?.accepted()?;
-    let game = answer.games.into_iter().next().ok_or_else(|| failure("resultMissing"))?;
+    let mut game = answer.games.into_iter().next().ok_or_else(|| failure("resultMissing"))?;
+    if game.generic && !game.installed && game.error.is_none() {
+        super::store::suggest(&mut game, options != &SteamBridgeOptions::default());
+    }
     Ok(SteamBridgeStatus { game, automation: automation().clone() })
 }
 
 fn change(action: Action, mut games: Vec<GameRequest>, only_ready: bool) -> Result<Option<SteamBridgeChange>> {
     let _changing = CHANGING.begin().ok_or_else(|| failure("operationInProgress"))?;
-    if only_ready {
+    let mut entries = Vec::new();
+    let mut detected = Vec::new();
+    if action == Action::Apply {
         let check = Request { action: Action::Status, games };
         let statuses = run(&program(), &check)?.accepted()?.games;
         games = check.games;
-        games.retain(|game| statuses.iter().any(|state| state.game_id == game.game_id && state.ready()));
+        if !only_ready
+            && let Some(status) = statuses.first()
+            && !status.ready()
+        {
+            bail!(
+                status
+                    .error
+                    .clone()
+                    .or_else(|| status.account_error.clone())
+                    .or_else(|| status.metadata_error.clone())
+                    .or_else(|| status.client_status.clone().filter(|s| !s.is_empty()))
+                    .unwrap_or_else(|| t!("backend.steamBridge.noneReady"))
+            );
+        }
+        games.retain_mut(|game| {
+            let Some(state) = statuses.iter().find(|s| s.game_id == game.game_id && s.ready()) else { return false };
+            game.app_id = state.app_id;
+            game.game = state.game_path.as_ref().map(PathBuf::from);
+            entries.push(format!(
+                "{} → {} ({})",
+                game_name(game.game_id),
+                state.steam_name.as_deref().unwrap_or(game.game_id),
+                state.app_id.unwrap_or_default()
+            ));
+            if let Some(path) = &state.game_path
+                && !path.is_empty()
+                && settings::game_paths(game.game_id).game.is_none()
+            {
+                entries.push(t!("settings.steam.saveDetected", path = path));
+                detected.push((game.game_id.to_owned(), path.clone()));
+            }
+            true
+        });
         ensure!(!games.is_empty(), failure("noneReady"));
     }
-    let names: Vec<&str> = games.iter().filter_map(|game| Some(game_info(game.game_id).ok()?.1)).collect();
+    let names: Vec<_> = games.iter().map(|game| game_name(game.game_id)).collect();
+    let mut detail = t!("backend.steamBridge.confirmationDetail");
+    if !entries.is_empty() {
+        detail = format!("{}\n\n{detail}", entries.join("\n"));
+    }
     let label = if action == Action::Restore { "restoreAction" } else { "applyAction" };
     let answer = dialogs::show(Message {
         kind: MessageKind::Question,
@@ -310,7 +413,7 @@ fn change(action: Action, mut games: Vec<GameRequest>, only_ready: bool) -> Resu
             label = t!(format!("backend.steamBridge.{label}")),
             path = names.join("、")
         ),
-        detail: t!("backend.steamBridge.confirmationDetail"),
+        detail,
         buttons: vec![t!("common.actions.cancel"), t!("backend.steamBridge.continue")],
         default_id: 0,
         cancel_id: 0,
@@ -319,17 +422,28 @@ fn change(action: Action, mut games: Vec<GameRequest>, only_ready: bool) -> Resu
         return Ok(None);
     }
     let answer = run(&program(), &Request { action, games })?.accepted()?;
-    Ok(Some(SteamBridgeChange { message: answer.message, warnings: answer.warnings.unwrap_or_default() }))
+    let mut warnings = answer.warnings.unwrap_or_default();
+    for (id, path) in detected {
+        if let Err(error) = settings::update_game(&id, |game| {
+            if game.text("gamePath").trim().is_empty() {
+                game.set("gamePath", path);
+            }
+        }) {
+            warnings.push(format!("{error:#}"))
+        }
+    }
+    Ok(Some(SteamBridgeChange { message: answer.message, warnings }))
 }
 
 /// Asks, then sets the bridge up for a game, or for all of them with what is known of the others.
 pub fn apply(game_id: &str, options: &SteamBridgeOptions, all: bool) -> Result<Option<SteamBridgeChange>> {
-    game_info(game_id)?;
+    check_game(game_id)?;
     let unchosen = SteamBridgeOptions::default();
+    let ids = configured_games();
     let mut games = vec![request(game_id, options)?];
     if all {
-        for &(id, _, _) in GAMES {
-            if id != game_id && settings::game(id).is_some() {
+        for id in &ids {
+            if id != game_id {
                 games.push(request(id, &unchosen)?);
             }
         }
@@ -339,15 +453,23 @@ pub fn apply(game_id: &str, options: &SteamBridgeOptions, all: bool) -> Result<O
 
 /// Asks, then removes the bridge of a game.
 pub fn restore(game_id: &str) -> Result<Option<SteamBridgeChange>> {
-    game_info(game_id)?;
+    check_game(game_id)?;
     change(Action::Restore, vec![GameRequest { game_id, ..Default::default() }], false)
 }
 
 /// Lets the user pick the publisher's launcher. Nothing when canceled.
 pub fn select_launcher(game_id: &str) -> Result<Option<String>> {
-    game_info(game_id)?;
+    select_executable(game_id, t!("backend.steamBridge.chooseOfficialLauncher"))
+}
+
+pub fn select_client(game_id: &str) -> Result<Option<String>> {
+    select_executable(game_id, t!("settings.steam.clientPath"))
+}
+
+fn select_executable(game_id: &str, title: String) -> Result<Option<String>> {
+    check_game(game_id)?;
     let picked = dialogs::pick_file(&dialogs::PickOptions {
-        title: t!("backend.steamBridge.chooseOfficialLauncher"),
+        title,
         filters: vec![dialogs::FileFilter {
             name: t!("backend.steamBridge.launcherFilter"),
             extensions: vec!["exe".into()],
@@ -363,9 +485,8 @@ pub fn select_launcher(game_id: &str) -> Result<Option<String>> {
 
 /// The page of a game in the Steam library.
 pub fn library_url(game_id: &str, detected: Option<u32>) -> Result<String> {
-    let app = detected
-        .filter(|id| game_id == NEVERNESS && neverness::paths::STEAM_APPS.contains(id))
-        .unwrap_or(game_info(game_id)?.2);
+    check_game(game_id)?;
+    let app = detected.filter(|id| *id > 0).ok_or_else(|| failure("unsupportedGame"))?;
     Ok(format!("steam://nav/games/details/{app}"))
 }
 
@@ -373,7 +494,9 @@ pub fn library_url(game_id: &str, detected: Option<u32>) -> Result<String> {
 /// Only the executable that actually starts the client belongs in Steam's process tree.
 pub(crate) fn start_elevated(game_id: &str, exe: &Path, folder: &Path, args: &[String]) -> Result<()> {
     let direct = || launch::start_elevated(exe, folder, args);
-    if supports(game_id) && let Some(game) = settings::game_paths(game_id).game {
+    if supports(game_id)
+        && let Some(game) = settings::game_paths(game_id).game
+    {
         return start(game_id, &game, exe, folder, args, direct);
     }
     direct()
@@ -400,16 +523,44 @@ pub(crate) fn start(
     args: &[String],
     direct: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    match dispatch(game_id, game, exe, folder, args, Duration::from_secs(35))? {
+        Route::Started => Ok(()),
+        Route::Local => direct(),
+        Route::Track => {
+            direct()?;
+            notify_launch(game_id, game);
+            Ok(())
+        }
+        Route::Report(_) => Err(failure("resultMissing")),
+    }
+}
+
+pub(crate) enum Route {
+    Local,
+    Track,
+    Started,
+    /// A launcher such as ArkLoader sends a structured result on stdout.
+    Report(Vec<u8>),
+}
+
+pub(crate) fn dispatch(
+    game_id: &str,
+    game: &Path,
+    exe: &Path,
+    folder: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> Result<Route> {
     let helper = program();
     if !supports(game_id) || !helper.is_file() {
-        return direct();
+        return Ok(Route::Local);
     }
     let start = Start { game_id, game, user_data: paths::profile_dir(), program: exe, folder, arguments: args };
     // Keep program arguments off disk. This worker ends as soon as Steam's bridge starts the loader.
     let result = launch::Program::new(helper)
         .arg("--start-game")
         .input(serde_json::to_vec(&start)?)
-        .timeout(Duration::from_secs(35))
+        .timeout(timeout)
         .outlives_manager()
         .run()?;
     if !result.error_text().trim().is_empty() {
@@ -418,14 +569,11 @@ pub(crate) fn start(
     match result.checked()?.text().trim() {
         "started" => {
             info!("Steam started the game program for {game_id}");
-            Ok(())
+            Ok(Route::Started)
         }
-        "track" => {
-            direct()?;
-            notify_launch(game_id, game);
-            Ok(())
-        }
-        "local" => direct(),
+        "track" => Ok(Route::Track),
+        "local" => Ok(Route::Local),
+        report if report.starts_with("report:") => Ok(Route::Report(report["report:".len()..].as_bytes().to_vec())),
         _ => Err(failure("resultMissing")),
     }
 }
@@ -437,12 +585,8 @@ pub(crate) fn notify_launch(game_id: &str, game: &Path) {
     }
     let (id, game) = (game_id.to_owned(), game.to_owned());
     crate::support::task::detach("steam-notify", move || {
-        let launch = GameRequest {
-            game_id: &id,
-            game: Some(game),
-            qaqr_user_data: Some(paths::profile_dir()),
-            ..Default::default()
-        };
+        let launch =
+            GameRequest { game_id: &id, game: Some(game), qaqr_user_data: Some(paths::profile_dir()), ..Default::default() };
         let request = Request { action: Action::Notify, games: vec![launch] };
         match run(&program(), &request).and_then(Answer::accepted) {
             Ok(answer) if answer.changed => info!("Steam: requested game tracking for {id}"),
@@ -456,8 +600,12 @@ pub(crate) fn notify_launch(game_id: &str, game: &Path) {
 fn auto_sync() -> Option<Duration> {
     const LATER: Duration = Duration::from_secs(300);
     let _changing = CHANGING.begin()?;
-    let games = GAMES.iter().map(|game| GameRequest {
-        game_id: game.0,
+    let ids = configured_games();
+    if ids.is_empty() {
+        return None;
+    }
+    let games = ids.iter().map(|game| GameRequest {
+        game_id: game,
         qaqr_user_data: Some(paths::profile_dir()),
         ..Default::default()
     });
@@ -512,18 +660,19 @@ mod tests {
 
     #[test]
     fn library_links_follow_the_detected_edition_of_the_game() {
-        for (game, app) in
-            [(ENDFIELD, 4732690), (WUTHERING_WAVES, 3513350), (ZENLESS_ZONE_ZERO, 4162040), (NEVERNESS, 4508340)]
-        {
-            assert_eq!(library_url(game, Some(1)).unwrap(), format!("steam://nav/games/details/{app}"));
+        for game in &definitions::BUILTIN_GAMES {
+            assert!(supports(game.id));
         }
-        assert_eq!(library_url(NEVERNESS, Some(4706890)).unwrap(), "steam://nav/games/details/4706890");
+        assert_eq!(library_url("new-game", Some(123)).unwrap(), "steam://nav/games/details/123");
+        assert_eq!(library_url("neverness-to-everness", Some(4706890)).unwrap(), "steam://nav/games/details/4706890");
+        assert!(library_url("../invalid", Some(1)).is_err());
         assert!(library_url("arknights", None).is_err());
     }
 
     #[test]
     fn batch_requires_a_real_steam_root_and_a_ready_game() {
         let mut status = SteamGameStatus {
+            app_id: Some(123),
             steam_root: Some(String::new()),
             account_known: true,
             owned: true,

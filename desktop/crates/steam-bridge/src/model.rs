@@ -25,11 +25,11 @@ use windows_sys::Win32::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Profile {
-    pub id: &'static str,
-    pub name: &'static str,
+pub struct Profile<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
     pub app_id: u32,
-    pub steam_name: &'static str,
+    pub steam_name: &'a str,
     pub bridge_folder: &'static str,
     pub launchers: &'static [&'static str],
     pub games: &'static [&'static str],
@@ -37,7 +37,8 @@ pub struct Profile {
     pub launcher_files: &'static [&'static str],
 }
 const UNREAL: &[&str] = &["UnrealCEFSubProcess.exe", "CrashReportClient.exe"];
-pub const PROFILES: [Profile; 4] = [
+/// Existing installations retain their original AppIDs, folder names and client-specific checks.
+pub const PROFILES: [Profile<'static>; 4] = [
     Profile {
         id: "endfield",
         name: "终末地",
@@ -106,24 +107,62 @@ pub const PROFILES: [Profile; 4] = [
         ],
     },
 ];
-pub const NTE_TW: Profile = Profile {
+pub const NTE_TW: Profile<'static> = Profile {
     app_id: 4706890,
     steam_name: "Neverness to Everness",
     ..PROFILES[3]
 };
 
-impl Profile {
-    pub fn get(id: &str, app_id: u32) -> Result<Self> {
-        PROFILES
-            .into_iter()
-            .chain([NTE_TW])
+impl<'a> Profile<'a> {
+    pub fn get(id: &'a str, app_id: u32) -> Result<Self> {
+        let mut fixed = PROFILES.into_iter().chain([NTE_TW]);
+        if let Some(profile) = fixed
+            .clone()
             .find(|p| p.id == id && (app_id == 0 || app_id == p.app_id))
-            .context("不支持的游戏或 Steam 条目")
+        {
+            return Ok(profile);
+        }
+        ensure!(
+            !fixed.any(|p| p.id == id || p.app_id == app_id),
+            "此 Steam 条目属于另一款游戏"
+        );
+        // IDs appear in a directory name, a scheduled task and Steam's launch options.
+        ensure!(
+            (1..=80).contains(&id.len())
+                && id.as_bytes()[0].is_ascii_alphanumeric()
+                && id.bytes().all(|b| b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b'-' | b'_')),
+            "游戏标识无效"
+        );
+        Ok(Self {
+            id,
+            name: "这款游戏",
+            app_id,
+            steam_name: "这款游戏",
+            bridge_folder: "",
+            launchers: &[],
+            games: &[],
+            helpers: &[],
+            launcher_files: &[],
+        })
+    }
+    pub fn generic(self) -> bool {
+        self.bridge_folder.is_empty()
+    }
+    pub fn directory(self) -> String {
+        if self.generic() {
+            format!("Mira Steam Bridge {}", self.app_id)
+        } else {
+            self.bridge_folder.to_owned()
+        }
     }
     pub fn home(self) -> PathBuf {
         let root = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
             .join("EndfieldSteamBridge");
-        if self.id == "endfield" {
+        if self.generic() {
+            root.join("games").join(format!("game-{}", self.id))
+        } else if self.id == "endfield" {
             root
         } else {
             root.join(self.id)
@@ -203,7 +242,11 @@ impl Profile {
                 || p.chars().any(char::is_control)),
             "Steam 启动路径无效"
         );
-        let allowed = if self.id == "endfield" {
+        let allowed = if self.generic() {
+            path.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+                && path.file_stem().is_some_and(|s| !s.is_empty())
+        } else if self.id == "endfield" {
             file.eq_ignore_ascii_case("Endfield.exe")
         } else {
             self.launcher_files
@@ -253,6 +296,10 @@ pub fn same(a: &Path, b: &Path) -> bool {
 #[serde(default, rename_all = "PascalCase")]
 pub struct GameRequest {
     pub game_id: String,
+    pub app_id: Option<u32>,
+    pub names: Vec<String>,
+    pub executables: Vec<String>,
+    pub client: Option<PathBuf>,
     pub game: Option<PathBuf>,
     pub suggested_launcher: Option<PathBuf>,
     pub qaqr_path: Option<PathBuf>,
@@ -267,6 +314,8 @@ impl From<&RuntimeConfig> for GameRequest {
     fn from(c: &RuntimeConfig) -> Self {
         Self {
             game_id: c.game_id.clone(),
+            app_id: Some(c.app_id).filter(|id| *id > 0),
+            client: c.client.clone(),
             game: Some(c.game.clone()),
             suggested_launcher: None,
             qaqr_path: Some(c.qaqr_path.clone()),
@@ -276,6 +325,7 @@ impl From<&RuntimeConfig> for GameRequest {
             launcher: Some(c.launcher.clone()),
             qaqr_steam_managed: Some(c.qaqr_steam_managed),
             auto_sync: Some(c.auto_sync),
+            ..Default::default()
         }
     }
 }
@@ -293,6 +343,8 @@ fn auto<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 #[serde(default, rename_all = "PascalCase")]
 pub struct RuntimeConfig {
     pub app_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<PathBuf>,
     #[serde(deserialize_with = "nullable")]
     pub launch_method: String,
     #[serde(deserialize_with = "nullable")]
@@ -318,6 +370,11 @@ pub struct RuntimeConfig {
 #[serde(default, rename_all = "PascalCase")]
 pub struct Installation {
     pub app_id: u32,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub steam_name: String,
+    /// A real Steam installation needs only the launch option. Its manifest stays with Steam.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_folder: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub launch_method: String,
     #[serde(deserialize_with = "nullable")]
@@ -354,6 +411,7 @@ pub struct Installation {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Metadata {
+    pub name: String,
     pub build: String,
     pub executable: String,
     pub depots: BTreeMap<String, String>,
@@ -365,8 +423,10 @@ pub struct Account {
     pub installed: bool,
 }
 #[derive(Clone, Debug)]
-pub struct Scan {
-    pub profile: Profile,
+pub struct Scan<'a> {
+    pub profile: Profile<'a>,
+    pub candidates: Vec<Candidate>,
+    pub choice_required: bool,
     pub config: RuntimeConfig,
     pub installation: Option<Installation>,
     pub metadata: Option<Metadata>,
@@ -375,6 +435,51 @@ pub struct Scan {
     pub account_error: Option<String>,
     pub client_ready: bool,
     pub game_status: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Candidate {
+    pub app_id: u32,
+    pub name: String,
+    pub executable: String,
+    #[serde(skip)]
+    pub exact: bool,
+}
+
+impl RuntimeConfig {
+    pub fn image(&self, p: Profile) -> Result<PathBuf> {
+        if p.generic()
+            && let Some(client) = &self.client
+        {
+            return Ok(client.clone());
+        }
+        p.game_image(&self.game)
+    }
+
+    pub fn source(&self, p: Profile, executable: &str) -> Result<PathBuf> {
+        if !p.generic() {
+            return p.launch_source(executable, &self.launcher, &self.game);
+        }
+        let file = p.validate_executable(executable)?;
+        let name = Path::new(&file)
+            .file_name()
+            .context("缺少 Steam 启动程序")?;
+        [
+            &self.game,
+            &self.launcher,
+            self.client.as_ref().unwrap_or(&self.game),
+        ]
+        .into_iter()
+        .find(|f| f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)) && f.is_file())
+        .cloned()
+        .with_context(|| {
+            format!(
+                "Steam 需要 {}，请确认游戏程序或选择对应启动器",
+                name.to_string_lossy()
+            )
+        })
+    }
 }
 
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {

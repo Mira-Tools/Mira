@@ -254,11 +254,7 @@ mod tests {
     #[test]
     fn games_have_the_pages_that_fit_them() {
         for id in GAMES {
-            assert_eq!(
-                ids(&of_game(id)).contains(&"steam-bridge"),
-                matches!(id, "endfield" | "wuthering-waves" | "zzz" | "neverness-to-everness"),
-                "{id}"
-            );
+            assert!(ids(&of_game(id)).contains(&"steam-bridge"), "{id}");
         }
         assert_eq!(
             ids(&of_game("endfield")),
@@ -284,10 +280,10 @@ mod tests {
         );
         assert_eq!(
             ids(&of_game("arknights")),
-            ["game-paths", "arknights-quality", "loader-overview", "arknights-input"]
+            ["game-paths", "steam-bridge", "arknights-quality", "loader-overview", "arknights-input"]
         );
-        assert_eq!(ids(&of_game("silver-palace")), ["game-paths", "enhance", "pak"]);
-        assert_eq!(ids(&of_game("azur-promilia")), ["game-paths", "texture-memory", "apmi", "loader-hotkeys"]);
+        assert_eq!(ids(&of_game("silver-palace")), ["game-paths", "steam-bridge", "enhance", "pak"]);
+        assert_eq!(ids(&of_game("azur-promilia")), ["game-paths", "steam-bridge", "texture-memory", "apmi", "loader-hotkeys"]);
         for old in ["efmi-vulkan", "efmi-native", "eff-components", "game-updates"] {
             assert!(ids(&of_game("endfield")).contains(&resolve(old)));
         }

@@ -22,7 +22,10 @@ pub struct SyncResult {
 }
 
 fn needs_sync(profile: Profile, state: &Installation, metadata: &Metadata) -> Result<bool> {
-    if state.phase != "enabled" || state.executable != manifest::BRIDGE {
+    if state.native_folder.is_some()
+        || state.phase != "enabled"
+        || state.executable != manifest::BRIDGE
+    {
         return Ok(false);
     }
     ensure!(
@@ -168,7 +171,7 @@ fn busy(plans: &[Plan], own_app: u32, bridge_pid: u32) -> Result<Option<&'static
     Ok(None)
 }
 
-fn candidate(game: Profile, user_data: Option<&Path>) -> Result<Option<Plan>> {
+fn candidate<'a>(game: Profile<'a>, user_data: Option<&Path>) -> Result<Option<Plan<'a>>> {
     if !game.state_path().try_exists()? || !game.config_path().try_exists()? {
         return Ok(None);
     }
@@ -183,7 +186,7 @@ fn candidate(game: Profile, user_data: Option<&Path>) -> Result<Option<Plan>> {
         return Ok(None);
     }
     // Re-check the original Steam account and the saved choices, never the settings page's draft.
-    let scan = detect::scan(&GameRequest::from(&config))?;
+    let scan = detect::scan_for(game, &GameRequest::from(&config), &Default::default())?;
     ensure!(
         scan.profile == profile && same(&scan.config.steam_root, &config.steam_root),
         "Steam 安装位置或游戏版本已更改，请检查桥接设置。"

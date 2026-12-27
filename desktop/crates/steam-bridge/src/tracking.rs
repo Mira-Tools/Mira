@@ -65,14 +65,20 @@ fn routed(p: Profile, s: &Installation) -> Result<bool> {
     if !path.is_file() || !same(&path, &s.manifest_path) {
         return Ok(false);
     }
+    if s.native_folder.is_some() {
+        return Ok(
+            steam::discovery::native_folder(&root, p, &s.steam_executable)?
+                .is_some_and(|dir| same(&dir, &s.bridge_directory)),
+        );
+    }
     let manifest = steam::parse(&fs::read_to_string(&path)?)?;
     let dir = path
         .parent()
         .context("Steam 安装位置无效")?
         .join("common")
-        .join(p.bridge_folder);
+        .join(p.directory());
     Ok(manifest["appstate"]["appid"] == p.app_id.to_string()
-        && manifest["appstate"]["installdir"] == p.bridge_folder
+        && manifest["appstate"]["installdir"] == p.directory()
         && same(&dir, &s.bridge_directory)
         && !s.token.is_empty()
         && fs::read_to_string(dir.join(".endfield-steam-bridge"))? == s.token
@@ -95,11 +101,19 @@ pub fn route_error(p: Profile, s: &Installation) -> Option<String> {
 
 // Steam and Task Scheduler both keep the original absolute path. Updating only the bundled
 // helper would leave those entries pointing at a host which cannot consume a tracking ticket.
+fn upgradable(saved: &str) -> bool {
+    let parse = |v: &str| -> Option<[u32; 3]> {
+        v.split('.')
+            .map(|part| part.parse().ok())
+            .collect::<Option<Vec<_>>>()?
+            .try_into()
+            .ok()
+    };
+    matches!((parse(saved),parse(VERSION)),(Some(old),Some(new)) if old>=[0,3,0] && old<new)
+}
+
 pub fn upgrade(p: Profile, c: &RuntimeConfig, s: &mut Installation, user: &Path) -> Result<()> {
-    if !(s.version.starts_with("0.3.") || s.version == "0.4.0")
-        || !enabled(p, c, s, user)?
-        || process::running(&p.runtime_exe())
-    {
+    if !upgradable(&s.version) || !enabled(p, c, s, user)? || process::running(&p.runtime_exe()) {
         return Ok(());
     }
     let exe = p.runtime_exe();
@@ -147,14 +161,14 @@ fn client(image: &Path) -> Option<(u32, i64)> {
         same(&file, image).then_some((pr.pid, started))
     })
 }
-struct Session {
-    profile: Profile,
+struct Session<'a> {
+    profile: Profile<'a>,
     config: RuntimeConfig,
     image: PathBuf,
     steam: u32,
 }
 
-fn session(game_id: &str, game: &Path, user: &Path) -> Result<Option<Session>> {
+fn session<'a>(game_id: &'a str, game: &Path, user: &Path) -> Result<Option<Session<'a>>> {
     let base = Profile::get(game_id, 0)?;
     if !base.config_path().is_file() || !base.state_path().is_file() {
         return Ok(None);
@@ -168,8 +182,8 @@ fn session(game_id: &str, game: &Path, user: &Path) -> Result<Option<Session>> {
     if !enabled(p, &c, &s, user)? || env::var("SteamAppId").ok() == Some(p.app_id.to_string()) {
         return Ok(None);
     }
-    let image = p.game_image(game)?;
-    if !same(&image, &p.game_image(&c.game)?) {
+    let image = c.image(p)?;
+    if !same(game, &c.game) && !same(&image, &p.game_image(game)?) {
         return Ok(None);
     }
     Ok(Some(Session {
@@ -297,7 +311,7 @@ fn follow(p: Profile, c: &RuntimeConfig, path: &Path) -> Result<bool> {
         }
         return Ok(true);
     }
-    let image = p.game_image(&c.game)?;
+    let image = c.image(p)?;
     if !process::instance(t.pid)
         .is_some_and(|(f, started)| started == t.started && same(&f, &image))
     {
