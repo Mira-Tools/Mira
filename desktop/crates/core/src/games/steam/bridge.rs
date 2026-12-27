@@ -631,6 +631,7 @@ struct Start<'a> {
     controller: controllers::Routing,
     client: Option<PathBuf>,
     record_time: Option<bool>,
+    watch_exit: bool,
 }
 
 /// A local start is safe only before the Steam copy received the order. If the acknowledgement
@@ -677,20 +678,27 @@ pub(crate) fn dispatch(
     }
     let controller = controllers::routing(game_id);
     let client = (controller == controllers::Routing::Steam).then(|| client_image(game_id, Some(game))).flatten();
+    let watch_exit = game_id == SILVER_PALACE && client.is_some();
     let start = Start {
         game_id, game, user_data: paths::profile_dir(), program: exe, folder, arguments: args, controller, client, record_time: record_time(game_id),
+        watch_exit,
     };
-    // Keep program arguments off disk. This worker ends as soon as Steam's bridge starts the loader.
-    let result = launch::Program::new(helper)
+    // Keep program arguments off disk. Only the Silver Palace sender can stay
+    // alive outside Steam's process tree to supervise the end of this launch.
+    let program = launch::Program::new(helper)
         .arg("--start-game")
         .input(serde_json::to_vec(&start)?)
         .timeout(timeout)
-        .outlives_manager()
-        .run()?;
-    if !result.error_text().trim().is_empty() {
-        warn!("Steam ({game_id}): {}", result.error_text().trim());
-    }
-    let reply = result.checked()?.text();
+        .outlives_manager();
+    let reply = if watch_exit {
+        launch_reply(&program)?
+    } else {
+        let result = program.run()?;
+        if !result.error_text().trim().is_empty() {
+            warn!("Steam ({game_id}): {}", result.error_text().trim());
+        }
+        result.checked()?.text()
+    };
     let reply = reply.trim();
     if controller == controllers::Routing::Steam {
         *INPUT_HANDOFF.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -706,6 +714,23 @@ pub(crate) fn dispatch(
         report if report.starts_with("report:") => Ok(Route::Report(report["report:".len()..].as_bytes().to_vec())),
         _ => Err(failure("resultMissing")),
     }
+}
+
+/// One complete line acknowledges launch. The helper can then follow the game
+/// without holding up Mira or depending on either Mira or Steam staying open.
+fn launch_reply(program: &launch::Program) -> Result<String> {
+    let worker = program.start()?;
+    let mut error = None;
+    while let Some((stream, line)) = worker.next()? {
+        match stream {
+            launch::Stream::Out => return Ok(line),
+            launch::Stream::Error => {
+                warn!("Steam ({SILVER_PALACE}): {line}");
+                error = Some(line);
+            }
+        }
+    }
+    Err(error.map(Error::msg).unwrap_or_else(|| failure("resultMissing")))
 }
 
 /// A non-elevated Steam client can still track play time for an elevated game.
@@ -793,6 +818,14 @@ pub fn initialize() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervised_launch_accepts_the_first_reply_and_preserves_errors() {
+        let helper = |command| launch::Program::system("cmd.exe")
+            .args(["/d", "/c", command]).timeout(Duration::from_secs(3)).outlives_manager();
+        assert_eq!(launch_reply(&helper("echo started&echo extra")).unwrap(), "started");
+        assert_eq!(launch_reply(&helper("echo rejected 1>&2&exit 1")).unwrap_err().to_string().trim(), "rejected");
+    }
 
     #[test]
     fn library_links_follow_the_detected_edition_of_the_game() {

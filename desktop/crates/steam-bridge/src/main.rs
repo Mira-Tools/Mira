@@ -163,10 +163,7 @@ fn main() -> ExitCode {
         && mode == "--start-game"
     {
         return match tracking::start_game() {
-            Ok(route) => {
-                println!("{route}");
-                ExitCode::SUCCESS
-            }
+            Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error:#}");
                 ExitCode::FAILURE

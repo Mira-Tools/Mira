@@ -309,7 +309,11 @@ fn follow(Pending { game_id, ticket }: Pending) -> Result<()> {
     } else if let Some((image, start)) = process::instance(ticket.pid)
         && start == ticket.started
     {
-        follow_client(&image);
+        if p.id == "silver-palace" {
+            super::silver::time_only(ticket.pid, start, &image);
+        } else {
+            follow_client(&image);
+        }
     }
     Ok(())
 }

@@ -31,7 +31,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{Ticket, bundled, follow_client, send, session};
+use super::{Ticket, bundled, follow_client, send, session, silver};
 use crate::{
     model::{Profile, RuntimeConfig, SPACEWAR, named, same, wide},
     process,
@@ -66,6 +66,9 @@ struct Start {
     controller: Controller,
     client: Option<PathBuf>,
     record_time: Option<bool>,
+    // Older Mira versions wait for the sender to exit before acknowledging launch.
+    #[serde(default)]
+    watch_exit: bool,
 }
 
 impl Start {
@@ -79,15 +82,11 @@ impl Start {
             "Steam 手柄请求与游戏不符"
         );
         if let Some(client) = &self.client {
+            let expected = self.game.parent().map(|root| {
+                root.join(r"SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe")
+            });
             ensure!(
-                p.id == "silver-palace" && self.game.parent().is_some_and(|root| {
-                    same(
-                        client,
-                        &root.join(
-                            r"SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe",
-                        ),
-                    )
-                }),
+                p.id == "silver-palace" && expected.is_some_and(|path| same(client, &path)),
                 "白银之城客户端路径不符"
             );
         }
@@ -360,42 +359,61 @@ fn prepare(start: &Start) -> Result<Route> {
     Ok(Route::Steam(pipe))
 }
 
-pub fn start_game() -> Result<String> {
+pub fn start_game() -> Result<()> {
     let mut payload = Vec::new();
     io::stdin().take(LIMIT + 1).read_to_end(&mut payload)?;
     ensure!(payload.len() <= LIMIT as usize, "启动请求过长");
     let request: Start = serde_json::from_slice(&payload)?;
     let mut pipe = match prepare(&request) {
-        Ok(Route::Local) => return Ok("local".into()),
-        Ok(Route::Track) => return Ok("track".into()),
+        Ok(Route::Local) => return reply("local"),
+        Ok(Route::Track) => return reply("track"),
         Ok(Route::Steam(pipe)) => pipe,
         Err(e) => {
             // No command was sent. Dropping the pipe also cancels any late Steam callback.
             eprintln!("Steam 未接手，本次由 Mira 启动：{e:#}");
-            return Ok("local".into());
+            return reply("local");
         }
     };
     // Once sent, a missing response cannot be distinguished from an already running game.
+    let trace = request.watch_exit.then(silver::Trace::begin).flatten();
     write_message(&mut pipe, &payload)?;
     let response =
         read_message(&mut pipe).context("未收到 Steam 桥接的启动结果，请检查游戏是否已在运行")?;
     if !response.is_empty() {
+        if request.watch_exit
+            && request.game_id == "silver-palace"
+            && let Some(image) = &request.client
+            && let Ok(receipt) = serde_json::from_slice::<silver::Receipt>(&response)
+        {
+            drop(pipe);
+            // Even if the manager closed during the handoff, the launcher is
+            // running. Keep following it independently of the Steam host.
+            let _ = reply("started");
+            receipt.follow(&request.game, image, &request.program, trace);
+            return Ok(());
+        }
         bail!("{}", String::from_utf8_lossy(&response))
     }
     if request.reports_result() {
-        return Ok(format!(
+        return reply(&format!(
             "report:{}",
             String::from_utf8(read_message(&mut pipe)?)?
         ));
     }
-    Ok("started".into())
+    reply("started")
+}
+
+fn reply(text: &str) -> Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{text}")?;
+    Ok(out.flush()?)
 }
 
 fn start_from_pipe(
     pipe: &mut File,
     p: Profile,
     config: Option<&RuntimeConfig>,
-) -> Result<(Child, PathBuf)> {
+) -> Result<(Child, PathBuf, Option<silver::Receipt>)> {
     let request: Start = serde_json::from_slice(&read_message(pipe)?)?;
     let shared;
     let c = match config {
@@ -408,7 +426,17 @@ fn start_from_pipe(
     ensure!(request.eligible(p, c)?, "游戏路径与 Steam 桥接设置不符");
     let image = c.image(p)?;
     ensure!(!process::running(&image), "游戏已在运行");
-    Ok((request.spawn()?, image))
+    let child = request.spawn()?;
+    let receipt = if config.is_none()
+        && request.watch_exit
+        && p.id == "silver-palace"
+        && request.client.is_some()
+    {
+        silver::Receipt::new(child.id())
+    } else {
+        None
+    };
+    Ok((child, image, receipt))
 }
 
 pub(super) fn receive(p: Profile, c: &RuntimeConfig, ticket: &Ticket) -> Result<()> {
@@ -422,14 +450,19 @@ pub(super) fn receive(p: Profile, c: &RuntimeConfig, ticket: &Ticket) -> Result<
 }
 
 fn run_request(mut pipe: File, p: Profile, config: Option<&RuntimeConfig>) -> Result<()> {
-    let (mut child, image) = match start_from_pipe(&mut pipe, p, config) {
+    let (mut child, image, receipt) = match start_from_pipe(&mut pipe, p, config) {
         Ok(started) => started,
         Err(error) => {
             write_message(&mut pipe, format!("{error:#}").as_bytes())?;
             return Err(error);
         }
     };
-    write_message(&mut pipe, &[])?;
+    let ack = receipt
+        .as_ref()
+        .map(serde_json::to_vec)
+        .transpose()?
+        .unwrap_or_default();
+    write_message(&mut pipe, &ack)?;
     if let Some(output) = child.stdout.take() {
         let mut bytes = Vec::new();
         output.take(LIMIT + 1).read_to_end(&mut bytes)?;

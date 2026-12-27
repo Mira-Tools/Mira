@@ -17,7 +17,8 @@ use windows_sys::{
     Win32::{
         Foundation::{
             ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, FILETIME, GetLastError,
-            HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
+            HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, UNICODE_STRING, WAIT_OBJECT_0,
+            WAIT_TIMEOUT,
         },
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
@@ -26,11 +27,14 @@ use windows_sys::{
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                CreateMutexW, GetProcessTimes, OpenMutexW, OpenProcess, OpenProcessToken,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-                QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess,
-                WaitForSingleObject,
+                CreateMutexW, GetProcessIoCounters, GetProcessTimes, IO_COUNTERS, OpenMutexW,
+                OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+                SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess, WaitForSingleObject,
             },
+        },
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
         },
     },
 };
@@ -138,14 +142,70 @@ pub fn running(path: &Path) -> bool {
 }
 
 /// The task's request uses .NET ticks (100 ns since year 1), FILETIME starts in 1601.
+pub const FILETIME_EPOCH: i64 = 504_911_232_000_000_000;
+
+fn time(value: FILETIME) -> i64 {
+    (i64::from(value.dwHighDateTime) << 32) | i64::from(value.dwLowDateTime)
+}
+
 fn ticks(handle: HANDLE) -> Option<i64> {
     let [mut start, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
     // SAFETY: all four outputs stay valid during the call.
     let ok = unsafe { GetProcessTimes(handle, &mut start, &mut exit, &mut kernel, &mut user) };
-    (ok != 0).then(|| {
-        let time = (i64::from(start.dwHighDateTime) << 32) | i64::from(start.dwLowDateTime);
-        time + 504_911_232_000_000_000
-    })
+    (ok != 0).then(|| time(start) + FILETIME_EPOCH)
+}
+
+/// A sample from one process instance. A failed read is never evidence of inactivity.
+pub fn activity(pid: u32, started: i64) -> Option<(i64, u64, u64)> {
+    let handle = open(pid, 0)?;
+    let h = handle.as_raw_handle();
+    let [mut start, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    let mut io = IO_COUNTERS::default();
+    // SAFETY: the owned handle stays open across both queries, with writable output buffers.
+    unsafe {
+        if GetProcessTimes(h, &mut start, &mut exit, &mut kernel, &mut user) == 0
+            || time(start) + FILETIME_EPOCH != started
+            || GetProcessIoCounters(h, &mut io) == 0
+        {
+            return None;
+        }
+    }
+    Some((
+        time(kernel) + time(user),
+        io.ReadOperationCount,
+        io.WriteOperationCount,
+    ))
+}
+
+/// Minimized windows still have WS_VISIBLE. Keep a hidden Unreal game window
+/// protected too, including during display mode changes.
+pub fn has_window(pid: u32) -> Option<bool> {
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+        // SAFETY: EnumWindows runs synchronously with the caller's live tuple.
+        unsafe {
+            let (target, found) = &mut *(data as *mut (u32, bool));
+            let mut owner = 0;
+            GetWindowThreadProcessId(window, &mut owner);
+            if owner == *target {
+                let mut name = [0u16; 64];
+                let n = GetClassNameW(window, name.as_mut_ptr(), name.len() as i32);
+                if IsWindowVisible(window) != 0
+                    || name[..n as usize]
+                        .iter()
+                        .copied()
+                        .eq("UnrealWindow".encode_utf16())
+                {
+                    *found = true;
+                    return 0;
+                }
+            }
+            1
+        }
+    }
+    let mut state = (pid, false);
+    // SAFETY: visit borrows state only for this synchronous enumeration.
+    let ok = unsafe { EnumWindows(Some(visit), (&raw mut state) as LPARAM) };
+    (ok != 0 || state.1).then_some(state.1)
 }
 
 pub fn start_ticks(pid: u32) -> Option<i64> {

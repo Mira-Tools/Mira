@@ -28,6 +28,7 @@ fn a_prepared_loader_must_belong_to_the_selected_game() -> Result<()> {
     };
     let mut request = Start {
         controller: Controller::Default,
+        watch_exit: false,
         client: None,
         record_time: None,
         game_id: p.id.into(),
@@ -80,6 +81,7 @@ fn spacewar_only_launches_the_selected_game_and_tracks_the_shipping_client() -> 
         game_id: p.id.into(),
         game: game.clone(),
         client: Some(client.clone()),
+        watch_exit: true,
         record_time: None,
         program: loader,
         folder: root.into(),
@@ -99,6 +101,41 @@ fn spacewar_only_launches_the_selected_game_and_tracks_the_shipping_client() -> 
     start.controller = Controller::Steam;
     start.client = Some(root.join("other.exe"));
     assert!(start.shared_config(p).is_err());
+    Ok(())
+}
+
+#[test]
+fn silver_receipts_are_opt_in_and_identify_the_program_that_was_started() -> Result<()> {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let root = temp.path();
+    let p = Profile::get("silver-palace", 0)?;
+    let game = root.join("SilverPalaceClient.exe");
+    fs::copy(system_program("sort.exe"), &game)?;
+    fs::write(root.join("input.txt"), "b\r\na\r\n")?;
+    let mut request = serde_json::json!({
+        "gameId": p.id, "game": game, "program": game, "userData": root, "folder": root,
+        "controller": "steam", "arguments": ["input.txt"],
+        "client": root.join(r"SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe")
+    });
+    let mut ticket = order(p);
+    ticket.app = SPACEWAR;
+    let mut sender = listen(&ticket)?;
+    let mut host = connect(&ticket)?;
+    accept(&sender, Duration::from_secs(2))?;
+    for watch in [false, true] {
+        if watch {
+            request["watchExit"] = true.into();
+        }
+        write_message(&mut sender, &serde_json::to_vec(&request)?)?;
+        let (mut child, _, receipt) = start_from_pipe(&mut host, p, None)?;
+        assert_eq!(receipt.is_some(), watch);
+        if let Some(receipt) = receipt {
+            let ack = serde_json::to_value(receipt)?;
+            assert_eq!(ack["pid"], child.id());
+            assert_eq!(ack["started"].as_i64(), process::start_ticks(child.id()));
+        }
+        assert!(child.wait()?.success());
+    }
     Ok(())
 }
 
@@ -125,6 +162,7 @@ fn handoff(shared: bool) -> Result<()> {
         ..Default::default()
     };
     let request = Start {
+        watch_exit: false,
         controller: if shared {
             Controller::Steam
         } else {
@@ -149,7 +187,8 @@ fn handoff(shared: bool) -> Result<()> {
         // Steam takes time to prepare the launch after Mira starts listening.
         thread::sleep(Duration::from_millis(80));
         let mut pipe = connect(&ticket)?;
-        let (mut child, _) = start_from_pipe(&mut pipe, p, (!shared).then_some(&config))?;
+        let (mut child, _, receipt) = start_from_pipe(&mut pipe, p, (!shared).then_some(&config))?;
+        assert!(receipt.is_none());
         write_message(&mut pipe, &[])?;
         assert!(child.wait()?.success());
         Ok(())

@@ -31,6 +31,10 @@ An existing binding always wins, including when the account, installation or lau
 
 Start each shared game in Mira. The first request opens a Spacewar session and later games join the same session, including while Steam is opening it. Each launch uses its own pipe and follows its own client. The session ends after the last game exits. Steam uses one layout and counts overlapping time once.
 
+Silver Palace can leave its client stalled during shutdown and its publisher's launcher in the tray. Steam continues tracking both after the bridge exits. For a shared Steam Input launch the bridge returns the new process ID and creation time on the private pipe. Mira's sender acknowledges launch immediately and stays outside Steam's tree. It follows the matching client, bootstrap and newly started launcher. After the client exits it checks for a restart before closing hidden remnants of that launch. An existing launcher or a visible window is left alone.
+
+A stalled client needs all of the following evidence before cleanup. Its window was present and is now gone, its own CEF shutdown record and the network shutdown record are fresh and close together, and CPU and file activity have stopped for 20 seconds. Timing-only sessions use the same evidence to stop counting without closing processes.
+
 The batch button previews the games with working clients before saving. It keeps installed bindings, sends only new unambiguous library matches to the installer, and enables shared timing for the remaining clients. An existing damaged binding requires individual review. The shared launch option is set up once per Steam account and reused. Timing changes leave controller choices alone.
 
 The game controller page stores `steamController` and `steamInput`. Only Silver Palace accepts `dualSenseXInput` and `dualSenseEdgeXInput`. When Endfield uses EFMR the common controls are locked and the EFMR controller page edits `efmr-options.ini`. The two sets of choices stay independent. The native runtime owns input in that case, including the original DualSense Edge fix.

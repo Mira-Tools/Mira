@@ -1,6 +1,7 @@
 //! The same Steam entry can wake Mira, start a prepared game, or just follow an elevated game
 //! that Steam cannot start. Only the library button has no pending ticket.
 mod handoff;
+mod silver;
 pub mod spacewar;
 use crate::{detect, model::*, process, steam};
 use anyhow::{Context, Result, ensure};
