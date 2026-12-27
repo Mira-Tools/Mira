@@ -1,6 +1,8 @@
 //! One real Steam installation of Spacewar (480) can serve games without a binding.
 //! Only its per-account launch option changes. The original game stays playable.
 
+mod session;
+
 use std::{
     env,
     ffi::OsString,
@@ -20,7 +22,6 @@ use super::{Ticket, client, enabled, follow_client, handoff, open_entry, route_e
 use crate::{detect, model::*, process, steam};
 
 const PROGRAM: &str = "SteamWorksExample.exe";
-const PLAYING: &str = r"Local\Mira-Spacewar-Playing";
 const MANAGER: &str = r"Local\EndfieldSteamBridgeManager";
 
 fn shared() -> Result<Profile<'static>> {
@@ -206,21 +207,10 @@ struct Pending {
     ticket: Ticket,
 }
 
-fn pending(owner: u64) -> Result<PathBuf> {
-    Ok(shared()?.home().join(format!("playing-{owner}.json")))
-}
-
-fn playing() -> bool {
-    process::locked(PLAYING) || reg_dword(r"Software\Valve\Steam\Apps\480", "Running") == Some(1)
-}
-
-/// A single shared AppID can only own one live session. Do not displace a running client.
+/// Only the first game wakes Steam. Further starts go to the same account's active session.
 pub(super) fn send(p: Profile, ticket: Ticket) -> Result<()> {
-    let _lock = process::lock(MANAGER)?.context("Steam 设置正在更新。")?;
-    ensure!(
-        !p.state_path().try_exists()? && !playing(),
-        "已有游戏使用 Spacewar，或已单独绑定 Steam。"
-    );
+    let lock = session::acquire(MANAGER)?;
+    ensure!(!p.state_path().try_exists()?, "这款游戏已单独绑定 Steam。");
     let root = detect::steam_root()?;
     let owner = steam::account(&root, shared()?)?.steam_id;
     let state = read_record(&root, owner)?.context("请先在 Steam 页设置 Spacewar。")?;
@@ -235,36 +225,22 @@ pub(super) fn send(p: Profile, ticket: Ticket) -> Result<()> {
             && steam::points_to_bridge(&state)?,
         "请核对 Spacewar 的启动设置。"
     );
-    let path = pending(owner)?;
-    if let Ok(old) = load::<Pending>(&path) {
-        ensure!(
-            !old.ticket.fresh(shared()?)
-                || process::start_ticks(old.ticket.pid) != Some(old.ticket.started),
-            "Spacewar 正在处理另一次启动。"
-        );
-    }
-    ensure!(
-        process::start_ticks(ticket.pid) == Some(ticket.started),
-        "本次启动已结束。"
-    );
-    save(
-        &path,
-        &Pending {
-            game_id: p.id.into(),
-            ticket,
-        },
-    )?;
-    if let Err(error) = open_entry(&format!("steam://run/{SPACEWAR}")) {
-        let _ = fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(())
+    drop(lock);
+    let request = Pending {
+        game_id: p.id.into(),
+        ticket,
+    };
+    session::Inbox::for_account(owner)?.send(
+        request,
+        || reg_dword(r"Software\Valve\Steam\Apps\480", "Running") == Some(1),
+        || open_entry(&format!("steam://run/{SPACEWAR}")),
+    )
 }
 
 /// Timer only. Start counting once the actual client exists, never just for the launcher.
 pub(super) fn track(req: &GameRequest, game: &Path) -> Result<bool> {
     let p = Profile::get(&req.game_id, 0)?;
-    if p.state_path().try_exists()? || !status(req)?.ready || playing() {
+    if p.state_path().try_exists()? || !status(req)?.ready {
         return Ok(false);
     }
     let Some(_watch) = process::lock(&format!(r"Local\Mira-Spacewar-Wait-{}", p.id))? else {
@@ -301,13 +277,9 @@ pub fn receive(arguments: &[OsString]) -> Result<()> {
         env::var("SteamAppId").as_deref() == Ok("480"),
         "请从 Steam 启动 Spacewar。"
     );
-    let Some(_active) = process::lock(PLAYING)? else {
-        return Ok(());
-    };
     let root = detect::steam_root()?;
     let owner = steam::account(&root, shared()?)?.steam_id;
-    let path = pending(owner)?;
-    if !path.try_exists()? {
+    if !session::Inbox::for_account(owner)?.serve(follow)? {
         // A normal library click, with no live Mira request, still starts Valve's example.
         let program = original(&root)?.context("Spacewar 尚未安装。")?;
         let [separator, exe, args @ ..] = arguments else {
@@ -322,20 +294,18 @@ pub fn receive(arguments: &[OsString]) -> Result<()> {
             .current_dir(program.parent().context("缺少游戏目录")?)
             .creation_flags(CREATE_NO_WINDOW)
             .status()?;
-        return Ok(());
     }
-    let request = load::<Pending>(&path);
-    fs::remove_file(path)?;
-    let Pending { game_id, ticket } = request?;
+    Ok(())
+}
+
+fn follow(Pending { game_id, ticket }: Pending) -> Result<()> {
     let p = Profile::get(&game_id, 0)?;
-    if !ticket.fresh(shared()?) || p.state_path().try_exists()? {
+    if p.id == SHARED || !ticket.fresh(shared()?) || p.state_path().try_exists()? {
         return Ok(());
     }
     if ticket.launch {
         // A timed-out sender might already have launched locally. No retries or manual fallback.
-        if let Err(error) = handoff::receive_shared(p, &ticket) {
-            crate::runtime::log(shared()?, &format!("Spacewar 启动请求已结束：{error:#}"));
-        }
+        handoff::receive_shared(p, &ticket)?;
     } else if let Some((image, start)) = process::instance(ticket.pid)
         && start == ticket.started
     {
