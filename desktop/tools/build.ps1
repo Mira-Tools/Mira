@@ -7,6 +7,8 @@ if (-not $SkipBuild) {
     try {
         cargo build --locked --release -p qaqr --features installed
         if ($LASTEXITCODE -ne 0) { throw 'The build failed' }
+        cargo build --locked --release -p steam-bridge
+        if ($LASTEXITCODE -ne 0) { throw 'The Steam bridge build failed' }
     } finally { Pop-Location }
 }
 & (Join-Path $PSScriptRoot 'licenses.ps1') -Output (Join-Path $desktop 'target\release\LICENSES.txt')

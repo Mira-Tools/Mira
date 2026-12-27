@@ -1,7 +1,3 @@
-[submodule "native/steam-bridge"]
-	path = native/steam-bridge
-	url = https://github.com/Mira-Tools/Steam-Bridge.git
-	branch = main
 [submodule "bridges/mega"]
 	path = bridges/mega
 	url = https://github.com/Mira-Tools/MEGA-Worker.git

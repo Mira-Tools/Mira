@@ -149,6 +149,7 @@ enum Action {
     Apply,
     Restore,
     AutoSync,
+    Notify,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -204,10 +205,7 @@ fn request<'a>(game_id: &'a str, options: &'a SteamBridgeOptions) -> Result<Game
     check_launcher(launcher)?;
     let config = settings::settings_game(Some(game_id))?;
     let game = settings::game_paths(game_id).game;
-    let suggested_launcher = match game_id {
-        ZENLESS_ZONE_ZERO | NEVERNESS => official_launcher::official_launcher(&config, game.as_deref()),
-        _ => None,
-    };
+    let suggested_launcher = official_launcher::official_launcher(&config, game.as_deref());
     Ok(GameRequest {
         game_id,
         game,
@@ -225,7 +223,7 @@ fn request<'a>(game_id: &'a str, options: &'a SteamBridgeOptions) -> Result<Game
 
 fn program() -> PathBuf {
     match paths::repository() {
-        Some(repository) => repository.join(r"build\helpers\steam-bridge\steam-bridge.exe"),
+        Some(_) => paths::install_dir().join("steam-bridge.exe"),
         None => paths::helper_program(r"steam-bridge\steam-bridge.exe"),
     }
 }
@@ -368,6 +366,29 @@ pub fn library_url(game_id: &str, detected: Option<u32>) -> Result<String> {
         .filter(|id| game_id == NEVERNESS && neverness::paths::STEAM_APPS.contains(id))
         .unwrap_or(game_info(game_id)?.2);
     Ok(format!("steam://nav/games/details/{app}"))
+}
+
+/// A loader may return before the client appears. The bridge waits away from the launch button,
+/// using the game and profile of this launch even if the player switches games in Mira.
+pub(crate) fn notify_launch(game_id: &str, game: &Path) {
+    if !supports(game_id) {
+        return;
+    }
+    let (id, game) = (game_id.to_owned(), game.to_owned());
+    crate::support::task::detach("steam-notify", move || {
+        let launch = GameRequest {
+            game_id: &id,
+            game: Some(game),
+            qaqr_user_data: Some(paths::profile_dir()),
+            ..Default::default()
+        };
+        let request = Request { action: Action::Notify, games: vec![launch] };
+        match run(&program(), &request).and_then(Answer::accepted) {
+            Ok(answer) if answer.changed => info!("Steam: requested game tracking for {id}"),
+            Ok(_) => {}
+            Err(error) => warn!("Steam: could not notify for {id}: {error:#}"),
+        }
+    });
 }
 
 /// Brings installed bridges up to date. Returns how long to leave the program alone afterwards.

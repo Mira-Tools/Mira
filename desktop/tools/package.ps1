@@ -1,5 +1,5 @@
 # Builds the release program and lays out a portable folder: the program, its resources and the loader packages.
-# -Program names the folder containing qaqr.exe, mira-shortcut.exe and LICENSES.txt from build.ps1.
+# -Program names the folder containing qaqr.exe, mira-shortcut.exe, steam-bridge.exe and LICENSES.txt from build.ps1.
 # -Assets names the checkout whose built helper programs and local-components are taken; the default is this one.
 param(
     [string]$Output = (Join-Path $PSScriptRoot '..\..\build\Mira-portable'),
@@ -48,7 +48,10 @@ Copy-Tree (Join-Path $repository 'runtime-resources') $resources @('press_f10.ps
 # Where Electron managers have their helper programs: their updater accepts files in no other place, and shortcuts in
 # Steam name the bridge there.
 $helpers = Join-Path $resources 'app\resources'
-foreach ($name in 'mega-worker', 'steam-bridge') { Copy-Tree (Join-Path $Assets "build\helpers\$name") (Join-Path $helpers $name) }
+Copy-Tree (Join-Path $Assets 'build\helpers\mega-worker') (Join-Path $helpers 'mega-worker')
+$bridge = New-Item -ItemType Directory -Force (Join-Path $helpers 'steam-bridge')
+Copy-Item (Join-Path $Program 'steam-bridge.exe') $bridge.FullName
+Copy-Item (Join-Path $desktop 'crates\steam-bridge\LICENSE') $bridge.FullName
 Copy-Item (Join-Path $Assets 'node_modules\7zip-bin\win\x64\7za.exe') $helpers
 Copy-Item (Join-Path $Program 'LICENSES.txt') $helpers
 Copy-Tree (Join-Path $Assets 'local-components') (Join-Path $Output 'local-components') @('arknights', 'arknights-cursor', 'xxmi-installer', 'd3d11-*.dll')

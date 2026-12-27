@@ -115,10 +115,18 @@ fn launch_active(request: LaunchRequest, game_id: Option<&str>) -> Result<Option
     if request == LaunchRequest::Official {
         return open_official_launcher(&game).map(|()| None);
     }
+    let notice = launch_client(request, &game)?;
+    if let Some(program) = &game.program {
+        super::steam::bridge::notify_launch(&game.id, program);
+    }
+    Ok(notice)
+}
+
+fn launch_client(request: LaunchRequest, game: &Game) -> Result<Option<String>> {
     if !loaders::primary_enabled(&game.id) {
         // The loader of the game's own launch mode is off, so its bridges and its HDR add-on stay out and keep their
         // settings. The game starts by itself with the loaders that are on.
-        start_without_primary_loader(&game)?;
+        start_without_primary_loader(game)?;
         return Ok(game.hdr_notice(hdr::Launcher::Other));
     }
     let mode = mode_of(request, &game.config)?;
@@ -143,7 +151,7 @@ fn launch_active(request: LaunchRequest, game_id: Option<&str>) -> Result<Option
             let launched = wuwa::dx12::launch(&game.args())?;
             Ok(notices([Some(launched.notice), enhanced.notice]))
         }
-        LaunchMode::Efmr => launch_efmr(&game),
+        LaunchMode::Efmr => launch_efmr(game),
         LaunchMode::Pak => pak::launch(&game.id),
         LaunchMode::Apmi => {
             // Installed first: the bridges below write into its folder and need its d3dx.ini.
@@ -155,10 +163,10 @@ fn launch_active(request: LaunchRequest, game_id: Option<&str>) -> Result<Option
         }
         LaunchMode::Vanilla => {
             keypress::ensure_bridge_for_active_game()?;
-            start_without_primary_loader(&game).map(|()| None)
+            start_without_primary_loader(game).map(|()| None)
         }
         LaunchMode::Gimi | LaunchMode::Efmi | LaunchMode::Zzmi | LaunchMode::Wwmi | LaunchMode::Srmi => {
-            launch_importer(&game)
+            launch_importer(game)
         }
     }
 }

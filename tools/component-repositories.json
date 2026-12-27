@@ -42,27 +42,6 @@
       }
     }
   },
-  "steam-bridge": {
-    "source": "native/steam-bridge",
-    "repository": "Mira-Tools/Steam-Bridge",
-    "branch": "main",
-    "build": "build-qaqr.cjs",
-    "exports": [
-      "src",
-      "qaqr",
-      "tests/CoreTests.cs",
-      "build-qaqr.cjs",
-      "LICENSE",
-      "SOURCES.txt",
-      ".github"
-    ],
-    "targets": {
-      "steam-bridge": {
-        "output": "build/helpers/steam-bridge",
-        "testOutput": "build/steam-bridge-tests"
-      }
-    }
-  },
   "mega-worker": {
     "source": "bridges/mega",
     "repository": "Mira-Tools/MEGA-Worker",

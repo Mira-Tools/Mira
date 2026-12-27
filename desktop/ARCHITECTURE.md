@@ -11,6 +11,11 @@ The manager is a Rust application. The desktop crates ship together. Node.js is 
 | `qaqr-ui-*` | One area of pages each: library, arknights, downloads, settings, overlay, … |
 | `qaqr-site-browser` | The WebView2 window for signing in to GameBanana, started with `--helper site-browser`. |
 | `qaqr` | Windows, navigation, tray, helper modes, start and exit. |
+| `steam-bridge` | Steam library settings, backup and restore, game tracking and launch tasks. |
+
+Steam and Task Scheduler keep per-game copies of `steam-bridge.exe` in the existing `%LOCALAPPDATA%\EndfieldSteamBridge` layout. The installed manager ships the Rust helper at `resources/app/resources/steam-bridge/steam-bridge.exe`. Build the helper with `cargo build -p steam-bridge` when trying Steam settings from a development build.
+
+Direct launches wait for the configured client and use the signed-in account's existing Steam launch options. A short-lived ticket binds the request to the actual game process. The Steam-launched bridge follows the game until exit. A library click without a ticket wakes an independent Mira through the scheduled task and returns. The optional overlay mode still lets Steam start a fresh manager and track its whole process tree.
 
 `vendor/` has GPUI itself with a backdrop blur and a hook for Direct3D painting; see `vendor/README.md`.
 

@@ -13,7 +13,7 @@
     "test": "npm run test:tools && cargo test --manifest-path desktop/Cargo.toml --workspace --locked",
     "test:tools": "node --test tests/*.test.cjs",
     "test:mega": "node tools/build-mega.cjs --test && node --test tests/mega-worker.cjs",
-    "test:steam-bridge": "node tools/build-steam-bridge.cjs --test"
+    "test:steam-bridge": "cargo test --locked --manifest-path desktop/Cargo.toml -p steam-bridge"
   },
   "productName": "QAQ-Revival",
   "engines": {

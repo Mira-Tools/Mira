@@ -16,6 +16,7 @@ foreach ($node in $metadata.resolve.nodes) { $nodes[$node.id] = $node }
 $seen = [System.Collections.Generic.HashSet[string]]::new()
 $waiting = [System.Collections.Generic.Stack[string]]::new()
 $waiting.Push(($metadata.packages | Where-Object name -EQ 'qaqr').id)
+$waiting.Push(($metadata.packages | Where-Object name -EQ 'steam-bridge').id)
 while ($waiting.Count) {
     $id = $waiting.Pop()
     if (-not $seen.Add($id)) { continue }

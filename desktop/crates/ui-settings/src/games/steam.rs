@@ -24,6 +24,29 @@ pub struct SteamPage {
     acting: Acting,
 }
 
+/// Steam's library button has three outcomes. Existing bridges store them as two fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryAction {
+    Mira,
+    Overlay,
+    Official,
+}
+
+impl LibraryAction {
+    fn selected(options: &SteamBridgeOptions) -> Self {
+        match options.launch_method.unwrap_or_default() {
+            LaunchMethod::Official => Self::Official,
+            LaunchMethod::Qaqr if options.qaqr_steam_managed == Some(true) => Self::Overlay,
+            LaunchMethod::Qaqr => Self::Mira,
+        }
+    }
+
+    fn choose(self, options: &mut SteamBridgeOptions) {
+        options.launch_method = Some(if self == Self::Official { LaunchMethod::Official } else { LaunchMethod::Qaqr });
+        options.qaqr_steam_managed = Some(self == Self::Overlay);
+    }
+}
+
 impl Acts for SteamPage {
     fn acting(&mut self) -> &mut Acting {
         &mut self.acting
@@ -170,21 +193,24 @@ impl SteamPage {
 
     fn choices(&self, game: &SteamGameStatus, cx: &mut Context<Self>) -> SettingGroup {
         let options = self.options(cx);
-        let method = options.launch_method.unwrap_or_default();
-        let managed = options.qaqr_steam_managed.unwrap_or(false);
+        let action = LibraryAction::selected(&options);
+        let hint = match action {
+            LibraryAction::Mira => t!("settings.steam.independentSessionHint"),
+            LibraryAction::Overlay => t!("settings.steam.managedSessionHint"),
+            LibraryAction::Official => t!("settings.steam.officialLauncherHint"),
+        };
         let launcher = options.launcher.clone().unwrap_or_default();
         let not_found = || t!("settings.steam.notDetected");
         let mut group = SettingGroup::new(t!("settings.steam.options")).child(
             SettingRow::new("method", t!("settings.steam.launchMode"))
-                .description(t!("settings.steam.launchDescription"))
+                .description(hint)
                 .control(
-                    Segmented::new("method", method)
-                        .option(LaunchMethod::Qaqr, qaqr_core::APP_NAME)
-                        .hint(t!("settings.steam.currentManager"))
-                        .option(LaunchMethod::Official, t!("settings.steam.officialLauncher"))
-                        .hint(t!("settings.steam.officialLauncherHint"))
-                        .on_change(cx.listener(|page, method: &LaunchMethod, _, cx| {
-                            page.edit(|options| options.launch_method = Some(*method), cx);
+                    Segmented::new("method", action)
+                        .option(LibraryAction::Mira, t!("settings.steam.currentManager"))
+                        .option(LibraryAction::Overlay, t!("settings.steam.managedSession"))
+                        .option(LibraryAction::Official, t!("settings.steam.officialLauncher"))
+                        .on_change(cx.listener(|page, selected: &LibraryAction, _, cx| {
+                            page.edit(|options| selected.choose(options), cx);
                         })),
                 ),
         );
@@ -198,16 +224,6 @@ impl SteamPage {
                             page.edit(|options| options.channel_id = Some(*channel), cx);
                         })),
                 ),
-            );
-        }
-        if method == LaunchMethod::Qaqr {
-            let hint = if managed { "managedSessionHint" } else { "independentSessionHint" };
-            group = group.child(
-                SettingRow::new("managed", t!("settings.steam.managedSession"))
-                    .description(t!(format!("settings.steam.{hint}")))
-                    .control(Switch::new("managed", managed).on_change(cx.listener(|page, on: &bool, _, cx| {
-                        page.edit(|options| options.qaqr_steam_managed = Some(*on), cx);
-                    }))),
             );
         }
         group

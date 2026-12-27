@@ -65,6 +65,7 @@ jobs:
           path: |
             desktop/target/release/qaqr.exe
             desktop/target/release/mira-shortcut.exe
+            desktop/target/release/steam-bridge.exe
             desktop/target/release/LICENSES.txt
           if-no-files-found: error
           overwrite: true

@@ -158,15 +158,23 @@
       }
     },
     "steam": {
-      "description": "从 Steam 启动游戏并记录游玩时长。可在 Steam 关闭时设置，变更在下次打开 Steam 时生效",
-      "launchDescription": "选择从 Steam 启动游戏时打开的程序",
-      "currentManager": "使用 Mira 的启动设置",
-      "detectLauncherHint": "自动检测有误时，请手动选择启动器程序",
-      "gameExecutableHint": "优先使用已设置的游戏路径，否则自动检测",
-      "managedSession": "由 Steam 管理 Mira",
-      "managedSessionHint": "先退出 Mira，再以管理员身份启动 Steam。退出 Steam 时，Mira 和游戏也会关闭",
-      "independentSessionHint": "游戏退出时停止计时，Mira 可继续运行。不支持 Steam 叠加层",
-      "autoSyncHint": "沿用上次的桥接设置，游戏运行或下载时暂缓同步"
+      "description": "登录 Steam 后，直接从 Mira 启动游戏，Steam 就会显示「游戏中」并记录游玩时长。",
+      "title": "连接前检查",
+      "configured": "已连接 Steam",
+      "options": "启动设置",
+      "launchMode": "在 Steam 游戏库点「开始」时",
+      "currentManager": "只打开 Mira",
+      "managedSession": "Mira + 叠加层",
+      "independentSessionHint": "游戏启动后才计时，退出游戏就停止。Mira 可以一直开着，游戏内没有 Steam 叠加层。",
+      "managedSessionHint": "先退出 Mira，以管理员身份打开 Steam。Mira 也会显示叠加层并计时，点「停止」会关闭 Mira 和游戏。",
+      "officialLauncherHint": "从官方启动器手动开始游戏，不加载 Mira 的 Mod。启动器打开后就开始计时。",
+      "detectLauncherHint": "自动检测有误时，手动选择启动器程序",
+      "gameExecutableHint": "在游戏设置里更改游戏路径",
+      "autoSync": "自动更新 Steam 库里的游戏版本记录",
+      "autoSyncHint": "沿用已保存的设置。游戏运行或 Steam 下载时暂缓更新。",
+      "applyCurrent": "应用到此游戏",
+      "applyReady": "设置所有已就绪的游戏",
+      "restoreCurrent": "恢复 Steam 原设置"
     },
     "wuwaDx12": {
       "dx11Hint": "使用 WWMI 加载 DX11 模式下的 Mod",
