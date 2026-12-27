@@ -20,6 +20,7 @@ use crate::{
     json_store,
     prelude::*,
     support::task::{Solo, Timer},
+    system::launch,
 };
 
 /// The games the bridge knows: name and app of Steam.
@@ -368,8 +369,68 @@ pub fn library_url(game_id: &str, detected: Option<u32>) -> Result<String> {
     Ok(format!("steam://nav/games/details/{app}"))
 }
 
-/// A loader may return before the client appears. The bridge waits away from the launch button,
-/// using the game and profile of this launch even if the player switches games in Mira.
+/// The last step of starting a game. Preparations and the loader's result check stay in Mira.
+/// Only the executable that actually starts the client belongs in Steam's process tree.
+pub(crate) fn start_elevated(game_id: &str, exe: &Path, folder: &Path, args: &[String]) -> Result<()> {
+    let direct = || launch::start_elevated(exe, folder, args);
+    if supports(game_id) && let Some(game) = settings::game_paths(game_id).game {
+        return start(game_id, &game, exe, folder, args, direct);
+    }
+    direct()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Start<'a> {
+    game_id: &'a str,
+    game: &'a Path,
+    user_data: &'a Path,
+    program: &'a Path,
+    folder: &'a Path,
+    arguments: &'a [String],
+}
+
+/// A local start is safe only before the Steam copy received the order. If the acknowledgement
+/// is lost, starting the same loader again could open a duplicate or overwrite its status file.
+pub(crate) fn start(
+    game_id: &str,
+    game: &Path,
+    exe: &Path,
+    folder: &Path,
+    args: &[String],
+    direct: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let helper = program();
+    if !supports(game_id) || !helper.is_file() {
+        return direct();
+    }
+    let start = Start { game_id, game, user_data: paths::profile_dir(), program: exe, folder, arguments: args };
+    // Keep program arguments off disk. This worker ends as soon as Steam's bridge starts the loader.
+    let result = launch::Program::new(helper)
+        .arg("--start-game")
+        .input(serde_json::to_vec(&start)?)
+        .timeout(Duration::from_secs(35))
+        .outlives_manager()
+        .run()?;
+    if !result.error_text().trim().is_empty() {
+        warn!("Steam ({game_id}): {}", result.error_text().trim());
+    }
+    match result.checked()?.text().trim() {
+        "started" => {
+            info!("Steam started the game program for {game_id}");
+            Ok(())
+        }
+        "track" => {
+            direct()?;
+            notify_launch(game_id, game);
+            Ok(())
+        }
+        "local" => direct(),
+        _ => Err(failure("resultMissing")),
+    }
+}
+
+/// A non-elevated Steam client can still track play time for an elevated game.
 pub(crate) fn notify_launch(game_id: &str, game: &Path) {
     if !supports(game_id) {
         return;

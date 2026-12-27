@@ -111,7 +111,7 @@ impl Host {
             resource_tier: &tier,
         });
         let start = start.ok_or_else(|| failure("gameRequired"))?;
-        let mut request = StartRequest { root, ..start.request };
+        let mut request = StartRequest { game_id: id.clone(), root, ..start.request };
         request.hook = options.hook.unwrap_or(request.hook);
         if options.manual {
             request.start = Some(StartWay::Manual);

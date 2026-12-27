@@ -15,7 +15,9 @@ The manager is a Rust application. The desktop crates ship together. Node.js is 
 
 Steam and Task Scheduler keep per-game copies of `steam-bridge.exe` in the existing `%LOCALAPPDATA%\EndfieldSteamBridge` layout. The installed manager ships the Rust helper at `resources/app/resources/steam-bridge/steam-bridge.exe`. Build the helper with `cargo build -p steam-bridge` when trying Steam settings from a development build.
 
-Direct launches wait for the configured client and use the signed-in account's existing Steam launch options. A short-lived ticket binds the request to the actual game process. The Steam-launched bridge follows the game until exit. A library click without a ticket wakes an independent Mira through the scheduled task and returns. The optional overlay mode still lets Steam start a fresh manager and track its whole process tree.
+For a direct launch Mira prepares the Mods and the loader as usual. If Steam is running as administrator under the configured account, its copy of the bridge starts the prepared game or loader so the Steam overlay can reach the game at creation. Only a short-lived process ticket goes to disk. The launch arguments go through a one-use local pipe between the two verified copies of the bridge. After sending them Mira never retries the start, even if the acknowledgement is lost. A companion that only waits for a game stays outside this handoff.
+
+When Steam lacks elevation, Mira starts the game itself and the bridge follows the matching client for play time only. A library click without a ticket wakes an independent Mira through the scheduled task and returns. The optional mode that counts Mira's time still lets Steam start a fresh manager and track its whole process tree.
 
 `vendor/` has GPUI itself with a backdrop blur and a hook for Direct3D painting; see `vendor/README.md`.
 

@@ -630,6 +630,7 @@ fn save_request(backup: &Path, edits: &[Edit; 3], game_root: &Path, args: &[Stri
         engine: edits[1].file.clone(),
         result_file: backup.join(RESULT),
         arguments: args.iter().map(|word| quote_argument(word)).collect::<Vec<_>>().join(" "),
+        words: args.to_vec(),
         engine_read_only: edits[1].read_only == Some(true),
     };
     let file = backup.join("launch.json");
@@ -1033,6 +1034,7 @@ pub(in crate::games::wuwa) mod tests {
         assert_eq!((&record[0]["mode"], &record[1]["mode"]), (&json!(33206), &json!(33060)));
         let request = lock(&fixture.state.requests).last().cloned().unwrap();
         assert_eq!(request.arguments, r#""-krqlv=sd" "-windowed" "-dx12""#);
+        assert_eq!(request.words, ["-krqlv=sd", "-windowed", "-dx12"]);
         assert!(request.engine_read_only && request.engine == engine);
         // Without an answer the game may be running, so the files stay as they are.
         *lock(&fixture.state.outcome) = None;

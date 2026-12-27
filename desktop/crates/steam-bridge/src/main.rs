@@ -127,6 +127,20 @@ fn api(input: &Path, output: &Path) -> Result<()> {
 }
 fn main() -> ExitCode {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
+    if let [mode] = &args[..]
+        && mode == "--start-game"
+    {
+        return match tracking::start_game() {
+            Ok(route) => {
+                println!("{route}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let [mode, input, output] = &args[..]
         && mode == "--api"
     {

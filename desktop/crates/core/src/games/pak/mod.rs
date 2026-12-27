@@ -25,7 +25,6 @@ use crate::{
     characters::{catalog, hidden, libraries, shelves},
     mods::{loaders, store},
     prelude::*,
-    system,
 };
 use service::{Host, Service};
 
@@ -77,7 +76,7 @@ impl Host for AuroraGame {
         Ok(vec!["--quick-start".into()])
     }
     fn start(&self, loader: &Path, args: &[String]) -> Result<()> {
-        system::launch::start_elevated(loader, loader.parent().unwrap_or(loader), args)
+        super::steam::bridge::start_elevated(self.game_id, loader, loader.parent().unwrap_or(loader), args)
     }
     fn start_game(&self, client: &PakClient, cancel: CancelToken) {
         quick_start::request(self.game_id, &client.root, cancel);

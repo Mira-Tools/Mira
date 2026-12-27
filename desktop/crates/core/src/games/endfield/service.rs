@@ -13,7 +13,7 @@ use super::{
     vulkan,
 };
 use crate::{
-    games::{definitions::ENDFIELD, settings},
+    games::{definitions::ENDFIELD, settings, steam::bridge},
     install::{
         component_packages::{Component, component_package},
         mi_forks::{RuntimeBackend, runtime_backend},
@@ -96,7 +96,7 @@ impl EfmrHost for Endfield {
         vulkan::assert_endfield_stopped()
     }
     fn start_loader(&self, program: &Path, folder: &Path, arguments: &[String]) -> Result<()> {
-        launch::start_elevated(program, folder, arguments)
+        bridge::start_elevated(ENDFIELD, program, folder, arguments)
     }
     fn has_legacy_runtime(&self) -> bool {
         efmi_root().is_some_and(|root| has_legacy_runtime(&root))
@@ -124,7 +124,14 @@ impl EffHost for Endfield {
         vulkan::assert_endfield_stopped()
     }
     fn start_loader(&self, launch: &EffLaunch) -> Result<()> {
-        start_loader(launch, |program, folder, arguments| launch::start_elevated(program, folder, arguments))
+        start_loader(launch, |program, folder, arguments| {
+            if launch.launch_parent.is_some() {
+                bridge::start_elevated(ENDFIELD, program, folder, arguments)
+            } else {
+                // A companion only waits. The primary loader starts the game.
+                launch::start_elevated(program, folder, arguments)
+            }
+        })
     }
     fn trash(&self, folder: &Path) -> Result<()> {
         files::move_path_to_recycle_bin(folder, "eff-mod")

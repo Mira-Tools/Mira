@@ -22,7 +22,9 @@ use windows::{
 use super::components::set_read_only;
 use crate::{
     games::{
+        definitions::WUTHERING_WAVES,
         running_programs::running_programs,
+        steam::bridge,
         wuwa::{CLIENT, LAUNCHER},
     },
     helpers, json_store,
@@ -42,6 +44,9 @@ pub struct Request {
     pub result_file: PathBuf,
     /// As one text, already quoted.
     pub arguments: String,
+    /// Preserve argument boundaries when Steam starts the wrapper without a shell.
+    #[serde(default)]
+    pub words: Vec<String>,
     /// The file was read-only before, and stays it.
     pub engine_read_only: bool,
 }
@@ -73,9 +78,9 @@ pub fn start_helper(request: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Waits ten seconds for what became of the start.
+/// The optional Steam handoff must finish before treating the helper as unresponsive.
 pub fn wait_for_outcome(file: &Path) -> Option<Outcome> {
-    (0..50).find_map(|_| {
+    (0..200).find_map(|_| {
         let outcome = fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         if outcome.is_none() {
             thread::sleep(Duration::from_millis(200));
@@ -165,7 +170,15 @@ pub fn run_helper(request: &Path) -> Result<()> {
         (Some(_turn), true) => hold(
             &request,
             &TIMES,
-            || open_with_shell(&request.game_root.join(LAUNCHER), &request.game_root, &request.arguments),
+            || {
+                let game = request.game_root.join(LAUNCHER);
+                let direct = || open_with_shell(&game, &request.game_root, &request.arguments);
+                if request.words.is_empty() {
+                    direct()
+                } else {
+                    bridge::start(WUTHERING_WAVES, &game, &game, &request.game_root, &request.words, direct)
+                }
+            },
             || {
                 let own = |file: &Option<PathBuf>| file.as_ref().is_some_and(|file| paths::is_inside(file, &request.game_root));
                 running_programs(&[CLIENT]).is_ok_and(|programs| programs.iter().any(|program| own(&program.file)))
@@ -193,6 +206,7 @@ mod tests {
             engine: engine.clone(),
             result_file: folder.path().join("result.json"),
             arguments: String::new(),
+            words: Vec::new(),
             engine_read_only: false,
         };
         let times = Times { look: Duration::from_millis(5), appear: Duration::from_secs(5), settle: Duration::from_millis(5) };

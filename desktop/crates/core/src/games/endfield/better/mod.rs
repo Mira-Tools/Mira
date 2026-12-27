@@ -283,6 +283,6 @@ impl Plan {
         }
         words.extend(["--game".into(), game.to_string_lossy().into_owned(), "--".into()]);
         words.extend(args);
-        launch::start_elevated(&helper, &self.0.join("loaders"), &words)
+        crate::games::steam::bridge::start_elevated(ENDFIELD, &helper, &self.0.join("loaders"), &words)
     }
 }

@@ -19,13 +19,14 @@ use windows_sys::{
             ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, FILETIME, GetLastError,
             HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                CreateMutexW, GetProcessTimes, OpenMutexW, OpenProcess,
+                CreateMutexW, GetProcessTimes, OpenMutexW, OpenProcess, OpenProcessToken,
                 PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
                 QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess,
                 WaitForSingleObject,
@@ -157,6 +158,32 @@ pub fn instance(pid: u32) -> Option<(PathBuf, i64)> {
         image(handle.as_raw_handle())?,
         ticks(handle.as_raw_handle())?,
     ))
+}
+
+/// The manager and the games require elevation. Steam can pass its overlay to them only when
+/// running at the same level. A missing token is treated as a tracking-only session.
+pub fn elevated(pid: u32) -> bool {
+    let Some(process) = open(pid, 0) else {
+        return false;
+    };
+    let mut token = ptr::null_mut();
+    let mut value = TOKEN_ELEVATION::default();
+    let mut size = 0;
+    // SAFETY: both handles live through the query, and the output buffer is a TOKEN_ELEVATION.
+    unsafe {
+        if OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&raw mut value).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        ) != 0
+            && value.TokenIsElevated != 0
+    }
 }
 
 /// A dead process can keep its PID until the last handle is closed by its parent.

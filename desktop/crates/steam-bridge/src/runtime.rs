@@ -25,7 +25,7 @@ use crate::{
     process,
 };
 
-fn log(profile: Profile, message: &str) {
+pub(crate) fn log(profile: Profile, message: &str) {
     if let Ok(mut file) = OpenOptions::new()
         .create(true)
         .append(true)
@@ -72,7 +72,7 @@ pub fn run(profile: Profile) -> Result<()> {
         "请从 Steam 库中的《{}》开始游戏。若 Steam 刚更新，请在 Mira 中重新检测桥接。",
         profile.steam_name
     );
-    // This game has already started through Mira. Never start a manager or a launcher in response.
+    // A start requested by Mira must never wake or launch the manager again.
     if crate::tracking::receive(profile, &config)? {
         return Ok(());
     }

@@ -8,7 +8,7 @@ use super::{
     enhance::service as enhance,
     genshin::{anticrash, diagnostics},
     importers::{files, service as importers},
-    official_launcher, pak, promilia, settings, wuwa,
+    official_launcher, pak, promilia, settings, steam::bridge, wuwa,
 };
 use crate::{
     characters::libraries,
@@ -115,11 +115,7 @@ fn launch_active(request: LaunchRequest, game_id: Option<&str>) -> Result<Option
     if request == LaunchRequest::Official {
         return open_official_launcher(&game).map(|()| None);
     }
-    let notice = launch_client(request, &game)?;
-    if let Some(program) = &game.program {
-        super::steam::bridge::notify_launch(&game.id, program);
-    }
-    Ok(notice)
+    launch_client(request, &game)
 }
 
 fn launch_client(request: LaunchRequest, game: &Game) -> Result<Option<String>> {
@@ -182,17 +178,13 @@ fn open_official_launcher(game: &Game) -> Result<()> {
     }
     let launcher = official_launcher::official_launcher(&game.config, game.program.as_deref())
         .ok_or_else(|| failure("officialLauncherMissing"))?;
-    start_in_its_folder(&launcher, false)
+    start_in_its_folder(&launcher)
 }
 
-fn start_in_its_folder(program: &Path, elevated: bool) -> Result<()> {
+fn start_in_its_folder(program: &Path) -> Result<()> {
     let folder = program.parent().unwrap_or(program);
     let none: [&str; 0] = [];
-    if elevated {
-        system::launch::start_elevated(program, folder, &none)
-    } else {
-        system::launch::start(program, folder, &none)
-    }
+    system::launch::start(program, folder, &none)
 }
 
 /// Loaders that wait for the game. They are called off unless it starts.
@@ -237,10 +229,11 @@ fn start_without_primary_loader(game: &Game) -> Result<()> {
         let launcher = official_launcher::official_launcher(&game.config, Some(program))
             .ok_or_else(|| failure("officialLauncherMissing"))?;
         info!("Opening the official launcher, the game must start under it: {}", launcher.display());
-        start_in_its_folder(&launcher, false)?;
+        start_in_its_folder(&launcher)?;
+        bridge::notify_launch(&game.id, program);
     } else {
         info!("Launching without the primary Mod loader: {}", program.display());
-        start_in_its_folder(program, true)?;
+        bridge::start_elevated(&game.id, program, program.parent().unwrap_or(program), &[])?;
     }
     waiting.keep();
     Ok(())

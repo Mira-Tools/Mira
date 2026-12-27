@@ -145,6 +145,8 @@ pub enum StartWay {
 /// What `EFMRLoader.exe` starts and loads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartRequest {
+    /// Identifies a Steam library entry even when the importer starts a wrapper.
+    pub game_id: String,
     /// The importer's folder.
     pub root: PathBuf,
     pub program: PathBuf,
@@ -214,7 +216,10 @@ impl Loader {
         let status = request.root.join(STATUS);
         let _ = fs::remove_file(&status);
         let id = uuid::Uuid::new_v4().to_string();
-        (self.start)(&loader, &request.root, &arguments(request, &id)).map_err(|error| failed(&format!("{error:#}")))?;
+        let args = arguments(request, &id);
+        let direct = || (self.start)(&loader, &request.root, &args);
+        crate::games::steam::bridge::start(&request.game_id, &request.program, &loader, &request.root, &args, direct)
+            .map_err(|error| failed(&format!("{error:#}")))?;
         let started = Instant::now();
         while started.elapsed() < self.timeout {
             // Nothing while it is not written yet, or caught in the middle of being written.

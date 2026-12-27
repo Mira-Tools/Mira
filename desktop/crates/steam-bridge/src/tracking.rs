@@ -1,8 +1,9 @@
-//! A Steam launch without extra arguments uses the configured bridge command. A short-lived,
-//! per-game ticket tells that command to follow the client Mira just started, even if it already
-//! exited while Steam was preparing the launch. Never fall through to opening Mira a second time.
+//! The same Steam entry can wake Mira, start a prepared game, or just follow an elevated game
+//! that Steam cannot start. Only the library button has no pending ticket.
+mod handoff;
 use crate::{detect, model::*, process, steam};
 use anyhow::{Context, Result, ensure};
+pub use handoff::start_game;
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
@@ -19,6 +20,9 @@ struct Ticket {
     pid: u32,
     started: i64,
     at: SystemTime,
+    /// For an overlay launch this identifies the live sender. No executable or arguments on disk.
+    #[serde(default)]
+    launch: bool,
 }
 impl Ticket {
     fn fresh(&self, p: Profile) -> bool {
@@ -41,13 +45,16 @@ fn enabled(p: Profile, c: &RuntimeConfig, s: &Installation, user: &Path) -> Resu
         && c.task_name == p.task_name()?
         && same(user, &profile_dir(c)))
 }
-fn active(s: &Installation) -> bool {
+fn steam_pid(s: &Installation) -> Option<u32> {
     const KEY: &str = r"Software\Valve\Steam\ActiveProcess";
-    s.steam_id != 0
-        && reg_dword(KEY, "ActiveUser") == Some(s.steam_id as u32)
-        && reg_dword(KEY, "pid")
-            .and_then(process::image_path)
-            .is_some_and(|file| same(&file, &s.steam_root.join("steam.exe")))
+    if s.steam_id == 0 || reg_dword(KEY, "ActiveUser") != Some(s.steam_id as u32) {
+        return None;
+    }
+    let pid = reg_dword(KEY, "pid")?;
+    same(&process::image_path(pid)?, &s.steam_root.join("steam.exe")).then_some(pid)
+}
+fn active(s: &Installation) -> bool {
+    steam_pid(s).is_some()
 }
 fn routed(p: Profile, s: &Installation) -> Result<bool> {
     let root = detect::steam_root()?;
@@ -89,7 +96,7 @@ pub fn route_error(p: Profile, s: &Installation) -> Option<String> {
 // Steam and Task Scheduler both keep the original absolute path. Updating only the bundled
 // helper would leave those entries pointing at a host which cannot consume a tracking ticket.
 pub fn upgrade(p: Profile, c: &RuntimeConfig, s: &mut Installation, user: &Path) -> Result<()> {
-    if !s.version.starts_with("0.3.")
+    if !(s.version.starts_with("0.3.") || s.version == "0.4.0")
         || !enabled(p, c, s, user)?
         || process::running(&p.runtime_exe())
     {
@@ -97,14 +104,7 @@ pub fn upgrade(p: Profile, c: &RuntimeConfig, s: &mut Installation, user: &Path)
     }
     let exe = p.runtime_exe();
     let source = env::current_exe()?;
-    let manager = resolved_manager(&c.qaqr_path);
-    if !manager.parent().is_some_and(|dir| {
-        same(
-            &source,
-            &dir.join(r"resources\app\resources\steam-bridge\steam-bridge.exe"),
-        )
-    }) || !exe.is_file()
-    {
+    if !same(&source, &bundled(c)?) || !exe.is_file() {
         return Ok(());
     }
     for dir in [p.home(), p.home().join("app"), exe.clone()] {
@@ -130,6 +130,13 @@ pub fn upgrade(p: Profile, c: &RuntimeConfig, s: &mut Installation, user: &Path)
     Ok(())
 }
 
+fn bundled(c: &RuntimeConfig) -> Result<PathBuf> {
+    Ok(resolved_manager(&c.qaqr_path)
+        .parent()
+        .context("Mira 安装路径无效")?
+        .join(r"resources\app\resources\steam-bridge\steam-bridge.exe"))
+}
+
 fn client(image: &Path) -> Option<(u32, i64)> {
     let name = image.file_name()?;
     process::processes().ok()?.into_iter().find_map(|pr| {
@@ -140,36 +147,53 @@ fn client(image: &Path) -> Option<(u32, i64)> {
         same(&file, image).then_some((pr.pid, started))
     })
 }
-pub fn notify(req: &GameRequest) -> Result<bool> {
-    let base = Profile::get(&req.game_id, 0)?;
-    let (Some(game), Some(user)) = (&req.game, &req.qaqr_user_data) else {
-        return Ok(false);
-    };
+struct Session {
+    profile: Profile,
+    config: RuntimeConfig,
+    image: PathBuf,
+    steam: u32,
+}
+
+fn session(game_id: &str, game: &Path, user: &Path) -> Result<Option<Session>> {
+    let base = Profile::get(game_id, 0)?;
     if !base.config_path().is_file() || !base.state_path().is_file() {
-        return Ok(false);
+        return Ok(None);
     }
     let c: RuntimeConfig = load(&base.config_path())?;
-    let mut s: Installation = load(&base.state_path())?;
-    let p = Profile::get(
-        &req.game_id,
-        if c.app_id == 0 { s.app_id } else { c.app_id },
-    )?;
-    if !enabled(p, &c, &s, user)?
-        || !active(&s)
-        || env::var("SteamAppId").ok() == Some(p.app_id.to_string())
-    {
-        return Ok(false);
+    let s: Installation = load(&base.state_path())?;
+    let p = Profile::get(game_id, if c.app_id == 0 { s.app_id } else { c.app_id })?;
+    let Some(steam) = steam_pid(&s) else {
+        return Ok(None);
+    };
+    if !enabled(p, &c, &s, user)? || env::var("SteamAppId").ok() == Some(p.app_id.to_string()) {
+        return Ok(None);
     }
     let image = p.game_image(game)?;
     if !same(&image, &p.game_image(&c.game)?) {
-        return Ok(false);
+        return Ok(None);
     }
+    Ok(Some(Session {
+        profile: p,
+        config: c,
+        image,
+        steam,
+    }))
+}
+
+pub fn notify(req: &GameRequest) -> Result<bool> {
+    let (Some(game), Some(user)) = (&req.game, &req.qaqr_user_data) else {
+        return Ok(false);
+    };
+    let Some(session) = session(&req.game_id, game, user)? else {
+        return Ok(false);
+    };
+    let p = session.profile;
     let Some(_watch) = process::lock(&format!(r"Local\Mira-Steam-Notify-{}", p.app_id))? else {
         return Ok(false);
     };
     let start = Instant::now();
     let (pid, started) = loop {
-        if let Some(found) = client(&image) {
+        if let Some(found) = client(&session.image) {
             break found;
         }
         if start.elapsed() >= Duration::from_secs(120) {
@@ -177,6 +201,22 @@ pub fn notify(req: &GameRequest) -> Result<bool> {
         }
         thread::sleep(Duration::from_millis(500));
     };
+    send(
+        &session,
+        user,
+        Ticket {
+            app: p.app_id,
+            pid,
+            started,
+            at: SystemTime::now(),
+            launch: false,
+        },
+    )
+}
+
+fn send(session: &Session, user: &Path, order: Ticket) -> Result<bool> {
+    let p = session.profile;
+    let c = &session.config;
     // A click in the library may still be concluding the brief wake-up of an independent Mira.
     let key = format!(r"Software\Valve\Steam\Apps\{}", p.app_id);
     let idle = Instant::now();
@@ -197,31 +237,27 @@ pub fn notify(req: &GameRequest) -> Result<bool> {
         ensure!(wait.elapsed() < Duration::from_secs(5), "桥接设置正在更新");
         thread::sleep(Duration::from_millis(100));
     };
-    s = load(&p.state_path())?;
-    if !enabled(p, &c, &s, user)? || !routed(p, &s)? || reg_dword(&key, "Installed") != Some(1) {
+    let mut s: Installation = load(&p.state_path())?;
+    if !enabled(p, c, &s, user)? || !routed(p, &s)? || reg_dword(&key, "Installed") != Some(1) {
         return Ok(false);
     }
-    upgrade(p, &c, &mut s, user)?;
+    upgrade(p, c, &mut s, user)?;
     ensure!(
         s.version == VERSION && p.runtime_exe().is_file(),
         "请在 Mira 中重新应用这款游戏的 Steam 设置"
     );
     let path = ticket(p);
-    if load::<Ticket>(&path).is_ok_and(|t| t.fresh(p) && t.pid == pid && t.started == started) {
+    if load::<Ticket>(&path)
+        .is_ok_and(|t| t.fresh(p) && t.pid == order.pid && t.started == order.started)
+    {
         return Ok(false);
     }
-    if process::start_ticks(pid) != Some(started) || !active(&s) {
+    if process::start_ticks(order.pid) != Some(order.started)
+        || steam_pid(&s) != Some(session.steam)
+    {
         return Ok(false);
     }
-    save(
-        &path,
-        &Ticket {
-            app: p.app_id,
-            pid,
-            started,
-            at: SystemTime::now(),
-        },
-    )?;
+    save(&path, &order)?;
     let uri = wide(format!("steam://run/{}", p.app_id));
     let rc = unsafe {
         ShellExecuteW(
@@ -254,19 +290,31 @@ fn follow(p: Profile, c: &RuntimeConfig, path: &Path) -> Result<bool> {
     if !t.fresh(p) {
         return Ok(false);
     }
+    if t.launch {
+        // Even an expired sender is a game request, never another click on the library button.
+        if let Err(error) = handoff::receive(p, c, &t) {
+            crate::runtime::log(p, &format!("本次游戏启动请求已结束：{error:#}"));
+        }
+        return Ok(true);
+    }
     let image = p.game_image(&c.game)?;
     if !process::instance(t.pid)
         .is_some_and(|(f, started)| started == t.started && same(&f, &image))
     {
         return Ok(true);
     }
+    follow_client(&image);
+    Ok(true)
+}
+
+fn follow_client(image: &Path) {
     let mut last = Instant::now();
     loop {
         thread::sleep(Duration::from_millis(500));
-        if process::running(&image) {
+        if process::running(image) {
             last = Instant::now()
         } else if last.elapsed() >= Duration::from_secs(2) {
-            return Ok(true);
+            return;
         }
     }
 }
@@ -280,6 +328,7 @@ mod tests {
             app: NTE_TW.app_id,
             pid: 12,
             started: 34,
+            launch: false,
             at: SystemTime::now(),
         };
         assert!(t.fresh(NTE_TW));
@@ -316,6 +365,7 @@ mod tests {
             app: p.app_id,
             pid,
             started,
+            launch: false,
             at: SystemTime::now(),
         };
         save(&path, &request)?;
