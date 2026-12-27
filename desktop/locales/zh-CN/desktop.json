@@ -310,6 +310,10 @@
     "presetsFileHint": "导出当前游戏的预设，或从文件导入新预设",
     "presetsExported": "预设已导出",
     "notes": "更新内容",
+    "recentUpdates": "近期更新",
+    "updateDetails": "详情",
+    "bundledUpdates": "内置组件",
+    "componentChange": "{{name}}：{{from}} 更新至 {{to}}",
     "installation": "安装",
     "daysBetween": "天一次",
     "textureBasis": "估算方法"

@@ -17,6 +17,8 @@ use super::software_update::{
 };
 use crate::{json_store, net, prelude::*, task::CancelToken};
 
+pub mod notes;
+
 pub use super::software_update::{
     InstallAction, InstallPhase, InstallProblem, InstallResult, InstallStatus, InstallerState, LocalSummary, UpdateSummary,
 };
@@ -82,6 +84,8 @@ impl UpdateState {
 struct Saved {
     enabled: bool,
     interval_days: u32,
+    /// Also tracks updates installed by extracting a portable archive.
+    last_run_version: String,
     /// The local calendar day of the last look, counted from 1970.
     last_attempt_day: Option<i64>,
     last_attempt_at: i64,
@@ -104,6 +108,7 @@ impl Default for Saved {
         Self {
             enabled: true,
             interval_days: 1,
+            last_run_version: String::new(),
             last_attempt_day: None,
             last_attempt_at: 0,
             last_checked_at: 0,
@@ -141,6 +146,7 @@ impl Saved {
                 return Ok(Self {
                     enabled: saved.enabled,
                     interval_days: saved.interval_days,
+                    last_run_version: saved.last_run_version,
                     dismissed_version: saved.dismissed_version,
                     other: saved.other,
                     ..Self::default()
@@ -568,6 +574,22 @@ mod tests {
         fn asked(&self) -> usize {
             self.api.load(Ordering::SeqCst)
         }
+    }
+
+    #[test]
+    fn only_an_upgrade_shows_changes_and_the_transaction_knows_the_actual_source() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.service().upgrade_from(None, || None), None);
+        assert_eq!(fixture.service().upgrade_from(None, || unreachable!()), None);
+        let mut next = fixture.service();
+        next.version = "2.1.0".into();
+        assert_eq!(next.upgrade_from(Some("2.0.3".into()), || unreachable!()).as_deref(), Some("2.0.3"));
+        assert_eq!(next.upgrade_from(None, || unreachable!()), None);
+        assert_eq!(fixture.service().upgrade_from(None, || unreachable!()), None);
+        assert_eq!(next.upgrade_from(None, || unreachable!()), None);
+        let mut portable = fixture.service();
+        portable.version = "2.1.0".into();
+        assert_eq!(portable.upgrade_from(None, || unreachable!()).as_deref(), Some("1.0.1"));
     }
 
     #[test]

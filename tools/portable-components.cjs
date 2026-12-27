@@ -70,6 +70,7 @@ async function main([command, target]) {
   if (command === 'plan') {
     const names = releaseNames(require('../package.json').version);
     if (process.env.GITHUB_REF_NAME !== names.tag) throw Error('Expected release tag ' + names.tag);
+    require('./release-notes.cjs').releaseNotes(names.tag);
     for (const [key, value] of Object.entries(names)) output(key, value);
     output('matrix', JSON.stringify({ include: targets }));
   } else if (command === 'fetch') {

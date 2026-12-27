@@ -31,6 +31,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             tools
+            docs/updates
 
       - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
         with:
@@ -209,16 +210,17 @@ jobs:
             "release/$name"
             "release/$name.sha256"
           }
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          node tools/release-notes.cjs $env:RELEASE_TAG $notesPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $releases = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases" --jq '.[].tag_name'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($releases -contains $env:RELEASE_TAG) {
             gh release upload $env:RELEASE_TAG @assets --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --title $env:RELEASE_TITLE
+            gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --title $env:RELEASE_TITLE --notes-file $notesPath
             exit $LASTEXITCODE
           }
-          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          [System.IO.File]::WriteAllText($notesPath, '下载 ' + $env:RELEASE_ARCHIVE + '，解压后运行 Mira.exe。旧版若无法检查更新，请先关闭管理器，将此包覆盖解压到原目录。QAQ-Revival 文件名的包供旧版更新器使用。')
           gh release create $env:RELEASE_TAG --verify-tag @assets --repo $env:GITHUB_REPOSITORY --title $env:RELEASE_TITLE --notes-file $notesPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

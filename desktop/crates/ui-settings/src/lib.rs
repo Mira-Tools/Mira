@@ -10,6 +10,8 @@ mod general;
 pub mod nav;
 mod outbox;
 mod paths;
+mod recent;
+pub use recent::show_updates;
 pub mod registry;
 pub mod status;
 mod textures;

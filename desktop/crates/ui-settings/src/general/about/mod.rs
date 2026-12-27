@@ -2,7 +2,7 @@
 
 mod install;
 
-use qaqr_core::api::maintenance::{self, InstallAction, Release, SOFTWARE_UPDATE_CHANGED, UpdateState};
+use qaqr_core::api::maintenance::{self, InstallAction, Release, SOFTWARE_UPDATE_CHANGED, UpdateNotes, UpdateState};
 use qaqr_ui::prelude::*;
 
 use crate::{
@@ -25,6 +25,7 @@ impl AboutPage {
         "settings.updates.automatic",
         "settings.updates.frequency",
         "desktop.settings.notes",
+        "desktop.settings.recentUpdates",
     ];
 
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -126,6 +127,12 @@ impl AboutPage {
                         )
                     }),
             )
+            .child(
+                Button::new("history", t!("desktop.settings.recentUpdates"))
+                    .ghost()
+                    .icon(Lucide::Sparkles)
+                    .on_click(|_, window, cx| crate::show_updates(UpdateNotes::history(), window, cx)),
+            )
             .when(state.release.is_some(), |row| {
                 row.child(
                     Button::new("release-page", t!("settings.updates.openRelease"))
@@ -145,12 +152,8 @@ impl AboutPage {
             )
     }
 
-    fn notes(&self, release: &Release) -> impl IntoElement + use<> {
-        SettingGroup::new(t!("desktop.settings.notes")).child(
-            div()
-                .py(px(12.))
-                .child(gpui_kit::component::text::TextView::markdown("release-notes", release.notes.clone())),
-        )
+    fn notes(&self, release: &Release, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+        SettingGroup::new(t!("desktop.settings.notes")).child(div().py(px(12.)).child(crate::recent::preview(release, window, cx)))
     }
 
     fn automatic(&self, state: &UpdateState, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -191,7 +194,7 @@ impl SettingsPart for AboutPage {
 }
 
 impl Render for AboutPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(state) = self.state.get().cloned() else {
             return self.state.placeholder(handler(cx, |page, _, cx| page.read(cx)));
         };
@@ -200,7 +203,7 @@ impl Render for AboutPage {
             .child(self.program(&state, cx))
             .children(state.error.clone().map(|reason| Notice::new(Tone::Danger, reason)))
             .children(self.installation(&state, cx))
-            .children(notes.map(|release| self.notes(release)))
+            .children(notes.map(|release| self.notes(release, window, cx)))
             .child(self.automatic(&state, cx))
             .into_any_element()
     }

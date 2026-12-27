@@ -215,6 +215,7 @@ fn an_update_is_previewed_installed_confirmed_and_undone() {
     let installer = installer(vec![format!("{SWITCH}{}", job.slot)]);
     installer.acknowledge();
     assert_eq!(installer.state().result.unwrap().status, InstallStatus::Installed);
+    assert_eq!(installer.confirmed_from().as_deref(), Some("1.0.0"));
     execute(root, &job, Mode::Install, &Offline).unwrap();
     assert_eq!(content(root, MAIN), "1.1.0");
 

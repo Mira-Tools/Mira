@@ -8,12 +8,22 @@ use qaqr_ui::prelude::*;
 
 const VERSION: &str = "software-update";
 
-pub fn follow(cx: &mut App) {
+pub fn follow(window: &Window, cx: &mut App) {
+    let window = window.window_handle();
     cx.spawn(async move |cx| {
         let mut changes = SOFTWARE_UPDATE_CHANGED.stream();
         let mut announced = String::new();
-        let first = task::attempt(|| Ok(maintenance::software_update_state())).await;
-        let mut state = first.ok();
+        let first = task::attempt(|| {
+            let state = maintenance::software_update_state();
+            Ok((state, maintenance::after_upgrade()))
+        })
+        .await;
+        let mut state = first.ok().map(|(state, notes)| {
+            if let Some(notes) = notes {
+                let _ = window.update(cx, |_, window, cx| qaqr_ui_settings::show_updates(notes, window, cx));
+            }
+            state
+        });
         loop {
             if let Some(state) = &state {
                 if state.installer.as_ref().is_some_and(|update| update.phase == InstallPhase::Restarting) {

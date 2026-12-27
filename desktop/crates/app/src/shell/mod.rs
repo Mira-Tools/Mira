@@ -61,7 +61,7 @@ impl Shell {
             _ => {}
         })
         .detach();
-        notices::follow(cx);
+        notices::follow(window, cx);
         qaqr_ui_arknights::host_reviews(window, cx);
         let tasks = cx.new(Tasks::new);
         let focus = cx.focus_handle();

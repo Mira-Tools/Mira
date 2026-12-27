@@ -151,6 +151,17 @@ impl Installer {
         (self.environment.changed)();
     }
 
+    /// Only the newly started manager has the matching slot argument.
+    pub fn confirmed_from(&self) -> Option<String> {
+        let inner = self.lock();
+        let saved = inner.saved.as_ref()?;
+        let job = saved.last.as_ref()?;
+        (saved.pending.is_none()
+            && job.to == self.version
+            && self.environment.arguments.contains(&format!("{SWITCH}{}", job.slot)))
+        .then(|| job.from.clone())
+    }
+
     /// Forgets the download and removes its slot, which only this session has used.
     fn discard(&self) {
         let staged = {

@@ -23,6 +23,7 @@ pub use crate::{
         software_updates::{
             InstallAction, InstallPhase, InstallProblem, InstallResult, InstallStatus, InstallerState, LocalSummary,
             Release, SOFTWARE_UPDATE_CHANGED, UpdateState, UpdateSummary,
+            notes::{Change, UpdateNotes, after_upgrade},
         },
     },
     system::{
