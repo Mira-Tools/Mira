@@ -23,6 +23,8 @@ use windows_sys::Win32::{
     },
 };
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const SPACEWAR: u32 = 480;
+pub const SHARED: &str = "mira-spacewar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile<'a> {
@@ -115,6 +117,10 @@ pub const NTE_TW: Profile<'static> = Profile {
 
 impl<'a> Profile<'a> {
     pub fn get(id: &'a str, app_id: u32) -> Result<Self> {
+        ensure!(
+            app_id != SPACEWAR || id == SHARED,
+            "Spacewar（480）是共享计时条目，请在 Steam 页的游玩时长中设置。"
+        );
         let mut fixed = PROFILES.into_iter().chain([NTE_TW]);
         if let Some(profile) = fixed
             .clone()
@@ -296,6 +302,7 @@ pub fn same(a: &Path, b: &Path) -> bool {
 #[serde(default, rename_all = "PascalCase")]
 pub struct GameRequest {
     pub game_id: String,
+    pub record_time: Option<bool>,
     pub app_id: Option<u32>,
     pub names: Vec<String>,
     pub executables: Vec<String>,

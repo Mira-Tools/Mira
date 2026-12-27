@@ -23,6 +23,16 @@ For a direct launch Mira prepares the Mods and the loader as usual. If Steam is 
 
 When Steam lacks elevation, Mira starts the game itself and the bridge follows the matching client for play time only. A library click without a ticket wakes an independent Mira through the scheduled task and returns. The optional mode that counts Mira's time still lets Steam start a fresh manager and track its whole process tree.
 
+## Controllers and Steam time
+
+The Steam page stores `steamRecordTime` on each game. An absent value keeps the existing behaviour of dedicated bindings and leaves other games off. A Steam Input session counts automatically. Direct XInput launches stay outside the Steam overlay to avoid a second controller. With timing enabled the bridge follows the real game client. Opening a publisher's launcher alone does not start a session.
+
+An existing binding always wins, including when the account, installation or launch options need attention. Other games can share Valve's [Spacewar example](https://partner.steamgames.com/doc/sdk/api/example) (480). Steam installs it. With Steam closed, the player can enable or restore one launch option per account. Mira saves the original option, leaves the installation and manifest with Steam, and keeps arguments off disk. A manual library click without a ticket still starts the example. Games using 480 share Steam's time and layout, one session at a time.
+
+The game controller page stores `steamController` and `steamInput`. Only Silver Palace accepts `dualSenseXInput` and `dualSenseEdgeXInput`. When Endfield uses EFMR the common controls are locked and the EFMR controller page edits `efmr-options.ini`. The two sets of choices stay independent. The native runtime owns input in that case, including the original DualSense Edge fix.
+
+For [Steam Input gamepad emulation](https://partner.steamgames.com/doc/features/steam_controller/steam_input_gamepad_emulation_bestpractices), Steam starts the prepared loader. For common direct input, `--helper controllers` follows the chosen game after a successful start. It reads the new Steam Controller over USB or Puck and the selected Sony models over USB or Bluetooth. A live pad gets an Xbox 360 target through the installed ViGEmBus driver. Losing foreground releases the targets, stops rumble and lets the Steam Controller restore its desktop bindings. The helper can outlive Mira and exits with the game.
+
 `vendor/` has GPUI itself with a backdrop blur and a hook for Direct3D painting; see `vendor/README.md`.
 
 ## Core

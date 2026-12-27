@@ -27,6 +27,9 @@ fn a_prepared_loader_must_belong_to_the_selected_game() -> Result<()> {
         ..Default::default()
     };
     let mut request = Start {
+        controller: Controller::Default,
+        client: None,
+        record_time: None,
         game_id: p.id.into(),
         game: game.clone(),
         user_data: root.into(),
@@ -64,10 +67,55 @@ fn a_late_callback_cannot_launch_after_local_fallback() -> Result<()> {
 }
 
 #[test]
-fn the_steam_side_starts_the_program_once_with_the_prepared_arguments() -> Result<()> {
+fn spacewar_only_launches_the_selected_game_and_tracks_the_shipping_client() -> Result<()> {
     let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
     let root = dir.path();
-    let p = PROFILES[0];
+    let p = Profile::get("silver-palace", 0)?;
+    let game = root.join("SilverPalaceClient.exe");
+    let client = root.join(r"SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe");
+    let loader = root.join("Aurora.exe");
+    fs::write(&game, [])?;
+    fs::write(&loader, [])?;
+    let mut start = Start {
+        game_id: p.id.into(),
+        game: game.clone(),
+        client: Some(client.clone()),
+        record_time: None,
+        program: loader,
+        folder: root.into(),
+        user_data: root.into(),
+        arguments: vec!["--quick-start".into()],
+        controller: Controller::Steam,
+    };
+    let config = start.shared_config(p)?;
+    assert!(start.eligible(p, &config)?);
+    assert_eq!(config.image(p)?, client);
+    start.program = game;
+    start.arguments.clear();
+    assert!(start.eligible(p, &config)?);
+    assert!(start.shared_config(PROFILES[0]).is_err());
+    start.controller = Controller::Direct;
+    assert!(start.shared_config(p).is_err());
+    start.controller = Controller::Steam;
+    start.client = Some(root.join("other.exe"));
+    assert!(start.shared_config(p).is_err());
+    Ok(())
+}
+
+#[test]
+fn store_and_spacewar_start_the_program_once_with_the_prepared_arguments() -> Result<()> {
+    handoff(false)?;
+    handoff(true)
+}
+
+fn handoff(shared: bool) -> Result<()> {
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let root = dir.path();
+    let p = if shared {
+        Profile::get("new-game", 0)?
+    } else {
+        PROFILES[0]
+    };
     let game = root.join("Mira Steam Fixture.exe");
     fs::copy(system_program("sort.exe"), &game)?;
     fs::write(root.join("input file.txt"), "b\r\na\r\n")?;
@@ -77,6 +125,13 @@ fn the_steam_side_starts_the_program_once_with_the_prepared_arguments() -> Resul
         ..Default::default()
     };
     let request = Start {
+        controller: if shared {
+            Controller::Steam
+        } else {
+            Controller::Default
+        },
+        client: None,
+        record_time: None,
         game_id: p.id.into(),
         game: game.clone(),
         user_data: root.into(),
@@ -94,7 +149,7 @@ fn the_steam_side_starts_the_program_once_with_the_prepared_arguments() -> Resul
         // Steam takes time to prepare the launch after Mira starts listening.
         thread::sleep(Duration::from_millis(80));
         let mut pipe = connect(&ticket)?;
-        let mut child = start_from_pipe(&mut pipe, p, &config)?;
+        let (mut child, _) = start_from_pipe(&mut pipe, p, (!shared).then_some(&config))?;
         write_message(&mut pipe, &[])?;
         assert!(child.wait()?.success());
         Ok(())
@@ -110,4 +165,23 @@ fn the_steam_side_starts_the_program_once_with_the_prepared_arguments() -> Resul
         ["a", "b"]
     );
     Ok(())
+}
+
+#[test]
+fn input_and_timing_pick_only_one_entry_and_direct_never_uses_the_overlay() {
+    use Controller::*;
+    for timer in [None, Some(false), Some(true)] {
+        assert_eq!(plan(true, Steam, timer), Plan::Dedicated);
+        assert_eq!(plan(false, Steam, timer), Plan::Spacewar);
+    }
+    assert_eq!(plan(true, Default, None), Plan::Dedicated);
+    assert_eq!(plan(true, Direct, None), Plan::Track);
+    assert_eq!(plan(false, Default, None), Plan::Local);
+    assert_eq!(plan(false, Direct, None), Plan::Local);
+    for bound in [true, false] {
+        assert_eq!(plan(bound, Default, Some(false)), Plan::Local);
+        assert_eq!(plan(bound, Direct, Some(false)), Plan::Local);
+        assert_eq!(plan(bound, Direct, Some(true)), Plan::Track);
+    }
+    assert_eq!(plan(false, Default, Some(true)), Plan::Track);
 }

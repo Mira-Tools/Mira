@@ -79,6 +79,7 @@
       }
     },
     "game": {
+      "steamBridge": "Steam",
       "modsFolder": "Mod 文件夹",
       "officialLauncherHint": "仅打开官方启动器，不加载 Mod。检测有误时可手动选择",
       "modsFolderHint": "请选择加载器目录下的 Mods 文件夹",
@@ -233,8 +234,8 @@
         "hints": {
           "dualsense_edge": "使用游戏的 DualSense 驱动，支持触控板按压、滑动和手柄扬声器",
           "steam_controller": "按下左触控板打开地图，上下滑动调节视距",
-          "steam_input": "沿用 Steam 布局。若左触控板也会触发方向键，请在 Steam 中取消对应绑定",
-          "direct": "EFMR 通过 Puck 或 USB 读取手柄。请退出 Steam，以免重复输入",
+          "steam_input": "沿用 Steam 布局。请在「Steam」页绑定游戏或设置 Spacewar。若左触控板也触发方向键，请在 Steam 中取消对应绑定",
+          "direct": "EFMR 通过 Puck 或 USB 直接转为 XInput。请关闭其他手柄映射，避免重复输入",
           "menu": "关闭后，菜单快捷键和调色板也会停用",
           "menu_only": "依赖按键的 Mod 菜单也会停用。EFMR 快捷键和原生换装菜单仍可用",
           "proportions": "关闭后恢复作者设定的身高和头身比，保留已保存的数值",
@@ -637,6 +638,20 @@
     }
   },
   "backend": {
+    "steamBridge": {
+      "title": "Steam",
+      "unsupportedGame": "当前游戏无法绑定 Steam",
+      "componentMissing": "找不到 Steam 辅助程序，请重新安装完整的 Mira",
+      "resultMissing": "Steam 辅助程序没有返回结果",
+      "operationIncomplete": "未能完成 Steam 设置，请重新检测",
+      "processFailed": "Steam 辅助程序异常退出，请重新检测",
+      "checkInProgress": "正在应用 Steam 设置，请稍后重新检测",
+      "operationInProgress": "正在应用 Steam 设置，请勿重复操作",
+      "applyAction": "应用",
+      "restoreAction": "恢复",
+      "confirmOperation": "要{{label}}《{{path}}》的 Steam 设置吗？",
+      "confirmationDetail": "首次设置会备份原安装记录和启动选项。请先退出 Steam，避免它覆盖更改。Mira 不会自动启动或关闭 Steam。"
+    },
     "system": {
       "windows": {
         "protectedPathAdvice": "该目录受 Windows 保护。请把游戏、Mod 或加载器移到可写目录（如 D:\\Games 或 D:\\Mods），或用管理员权限运行 Mira 后重试。"

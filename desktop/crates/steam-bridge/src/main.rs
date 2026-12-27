@@ -23,6 +23,9 @@ enum Action {
     Restore,
     AutoSync,
     Notify,
+    Timing,
+    SetupSpacewar,
+    RestoreSpacewar,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -71,8 +74,11 @@ fn execute(Request { action, games }: Request) -> Result<Value> {
     let mut seen = HashSet::new();
     ensure!(
         !games.is_empty()
-            && games.iter().all(|g| seen.insert(&g.game_id))
-            && (!matches!(action, Action::Restore | Action::Notify) || games.len() == 1),
+            && games
+                .iter()
+                .all(|g| g.game_id != SHARED && seen.insert(&g.game_id))
+            && (matches!(action, Action::Status | Action::Apply | Action::AutoSync)
+                || games.len() == 1),
         "Steam 桥接请求无效"
     );
     let profiles = games
@@ -89,6 +95,9 @@ fn execute(Request { action, games }: Request) -> Result<Value> {
         Action::Notify => {
             return Ok(json!({"success":true,"changed":tracking::notify(&games[0])?}));
         }
+        Action::Timing => {
+            return Ok(json!({"success":true,"timing":tracking::spacewar::status(&games[0])?}));
+        }
         _ => {}
     }
     let Some(_guard) = process::lock(r"Local\EndfieldSteamBridgeManager")? else {
@@ -98,6 +107,10 @@ fn execute(Request { action, games }: Request) -> Result<Value> {
         bail!("Steam 桥接正在更新，请稍后重试")
     };
     let message = match action {
+        Action::SetupSpacewar | Action::RestoreSpacewar => {
+            tracking::spacewar::manage(&games[0], action == Action::SetupSpacewar)?;
+            return Ok(json!({"success":true,"timing":tracking::spacewar::status(&games[0])?}));
+        }
         Action::Apply => {
             let scans = games
                 .iter()
@@ -173,7 +186,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let result = Profile::get(&id.to_string_lossy(), 0).and_then(|p| {
-        if mode == "--bridge" {
+        if mode == "--bridge" && p.id == SHARED {
+            tracking::spacewar::receive(&args[2..])
+        } else if mode == "--bridge" {
             runtime::run(p)
         } else if mode == "--assist" && args.len() == 2 {
             runtime::assist(p)

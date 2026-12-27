@@ -2,6 +2,7 @@
 
 pub mod arknights;
 pub mod client;
+mod controllers;
 pub mod genshin;
 pub mod hotkeys;
 pub mod importer;
@@ -21,6 +22,10 @@ use crate::registry::PageDef;
 
 pub fn pages() -> Vec<PageDef> {
     vec![
+        PageDef::game("controllers", |game, window, cx| {
+            cx.new(|cx| controllers::Controllers::new(game, window, cx)).into()
+        })
+        .finds("", &["desktop.controllers.steam", "desktop.controllers.viaSteam", "desktop.controllers.direct"]),
         PageDef::game("loader-overview", |game, window, cx| {
             cx.new(|cx| overview::LoaderOverview::new(game, window, cx)).into()
         })
@@ -66,6 +71,7 @@ pub fn pages() -> Vec<PageDef> {
         PageDef::game("apmi", |game, window, cx| cx.new(|cx| promilia::ApmiPage::new(game, window, cx)).into())
             .finds("", &["settings.apmi.dataFolder", "settings.game.modsFolder"]),
         PageDef::game("steam-bridge", |game, window, cx| cx.new(|cx| steam::SteamPage::new(game, window, cx)).into())
+            .finds("", &["desktop.steamTimer.record", "desktop.steamTimer.shared"])
             .finds("", &["settings.steam.launchMode", "settings.steam.managedSession", "settings.steam.autoSync"]),
         PageDef::game("arknights-quality", |_, window, cx| {
             cx.new(|cx| arknights::quality::QualityPage::new(window, cx)).into()

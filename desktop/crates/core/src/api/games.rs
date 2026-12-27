@@ -5,7 +5,7 @@ use crate::{
     characters::{directories, organization},
     dialogs::{self, FileFilter, Message, MessageKind, PickOptions},
     games::{
-        arknights, definitions, detection, importers::migration, loader_hotkeys, official_launcher, pak, promilia,
+        arknights, controllers, definitions, detection, importers::migration, loader_hotkeys, official_launcher, pak, promilia,
         running_programs, settings, steam::bridge,
     },
     install::xxmi,
@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub use crate::games::{
+    controllers::{ControllerField, ControllerSettings, ControllerStatus, Sony},
     definitions::LaunchMode,
     launch::{LaunchRequest, LaunchResult},
     loader_hotkeys::{Chord, HotkeyGroup, HotkeyLoader, HotkeyRow, LoaderHotkeys},
@@ -23,6 +24,7 @@ pub use crate::games::{
     promilia::{ApmiPaths, ApmiStatus, ComponentVersion},
     running_programs::RunningGame,
     settings::{GAMES_CHANGED, GameInfo, GamesChanged, ModLoaderInfo, ModsFolder},
+    steam::bridge::SteamTiming,
     steam::{
         ChannelId, LaunchMethod, SteamAutomation, SteamBridgeChange, SteamBridgeOptions, SteamBridgeStatus,
         SteamGameStatus, SteamCandidate, parse_app_id as steam_app_id,
@@ -429,6 +431,31 @@ pub fn game_set_loader_enabled(game_id: &str, loader_id: &str, enabled: bool) ->
         system::capability_query::invalidate();
         Ok(())
     })
+}
+
+pub fn game_controllers(id: &str) -> Result<ControllerStatus> {
+    operation_log::run("game:controllers", json!({ "gameId": id }), || controllers::status(id))
+}
+
+pub fn game_set_controller(id: &str, field: ControllerField, enabled: bool) -> Result<ControllerStatus> {
+    let change = json!({ "gameId": id, "field": field, "enabled": enabled });
+    operation_log::run("game:set-controller", change, || controllers::set(id, field, enabled))
+}
+
+pub fn steam_timing(id: &str) -> Result<SteamTiming> {
+    operation_log::run("steam:timing", json!({ "gameId": id }), || bridge::timing(id))
+}
+
+pub fn steam_set_timing(id: &str, enabled: bool) -> Result<()> {
+    operation_log::run("game:set-steam-timing", json!({ "gameId": id, "enabled": enabled }), || bridge::set_timing(id, enabled))
+}
+
+pub fn steam_use_spacewar(id: &str, setup: bool) -> Result<Option<SteamTiming>> {
+    operation_log::run("game:set-spacewar", json!({ "gameId": id, "setup": setup }), || bridge::spacewar(id, setup))
+}
+
+pub fn steam_install_spacewar() -> Result<()> {
+    operation_log::run("steam:install-spacewar", (), || system::files::open_url("steam://install/480"))
 }
 
 pub fn game_hotkeys(game_id: Option<&str>, loader: HotkeyLoader) -> Result<LoaderHotkeys> {

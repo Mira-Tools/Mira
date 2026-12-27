@@ -46,11 +46,11 @@ pub(crate) fn find(query: &str, scopes: [(Scope, &[Module]); 2], defs: &[PageDef
                     pages.push(hit("", page.label.clone(), module.label.clone(), false));
                 }
                 let Some(def) = defs.iter().find(|def| def.id == page.id) else { continue };
-                for (part, keys) in &def.finds {
-                    for key in *keys {
+                for (part, keys) in def.finds.iter().copied().chain([("", page.search)]) {
+                    for key in keys {
                         let title = t!(key);
                         if title != page.label && matches(&title) {
-                            rows.push(hit(*part, title, format!("{} · {}", module.label, page.label), true));
+                            rows.push(hit(part, title, format!("{} · {}", module.label, page.label), true));
                         }
                     }
                 }
@@ -79,5 +79,16 @@ mod tests {
         assert_eq!(look("外观")[0].part, "");
         assert_eq!(look("waiguan")[0].page, "appearance");
         assert!(look("  ").is_empty());
+    }
+
+    #[test]
+    fn sony_conversion_is_only_searchable_for_silver_palace() {
+        let defs = crate::games::pages();
+        for game in ["silver-palace", "wuthering-waves", "custom"] {
+            let pages = modules::of_game(game);
+            let look = |query| find(query, [(Scope::Game, &pages), (Scope::General, &[])], &defs);
+            assert_eq!(look("DSE").iter().any(|hit| hit.page == "controllers"), game == "silver-palace");
+            assert!(look("XInput").iter().any(|hit| hit.page == "controllers"));
+        }
     }
 }

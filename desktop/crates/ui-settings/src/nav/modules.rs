@@ -14,6 +14,8 @@ pub struct Page {
     pub label: String,
     /// The label, or with the loader's name when the label alone does not say whose page it is.
     pub title: String,
+    /// Additional rows specific to this game on a shared page.
+    pub search: &'static [&'static str],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +29,7 @@ pub struct Module {
 
 fn page(id: &'static str, icon: Lucide, label: impl Into<String>) -> Page {
     let label = label.into();
-    Page { id, icon, title: label.clone(), label }
+    Page { id, icon, title: label.clone(), label, search: &[] }
 }
 
 fn module(id: &'static str, label: impl Into<String>, pages: Vec<Page>) -> Module {
@@ -100,6 +102,11 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
     if qaqr_core::api::games::supports_steam_bridge(game_id) {
         game.push(page("steam-bridge", Lucide::Link, t!("settings.game.steamBridge")));
     }
+    let mut controllers = page("controllers", Lucide::Gamepad2, t!("desktop.controllers.title"));
+    if game_id == "silver-palace" {
+        controllers.search = &["desktop.controllers.ds", "desktop.controllers.edge"];
+    }
+    game.push(controllers);
     modules.push(module("game", t!("settings.game.gameModule"), game));
 
     // Arknights is 2D: nothing for DLSS to work on, and it has a sharpening of its own. NVIDIA has no
@@ -134,6 +141,7 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
                     page("efmr-native", Lucide::Shirt, t!("settings.efmr.pages.mods")),
                     page("efmr-view", Lucide::Monitor, t!("settings.efmr.pages.view")),
                     page("efmr-camera", Lucide::Camera, t!("settings.efmr.pages.camera")),
+                    page("efmr-controllers", Lucide::Gamepad2, t!("desktop.controllers.title")),
                     hotkeys("efmr-hotkeys", "EFMR"),
                     page("efmr-diagnostics", Lucide::Activity, t!("desktop.efmr.diagnostics.title")),
                 ],
@@ -177,6 +185,7 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
 /// still opens it.
 pub fn resolve(id: &str) -> &str {
     match id {
+        "steam" => "steam-bridge",
         "game-updates" => "game-paths",
         "efmi-vulkan" | "wuwa-dx12" => "loader-components",
         "efmi-native" => "efmr-native",
@@ -255,12 +264,15 @@ mod tests {
     fn games_have_the_pages_that_fit_them() {
         for id in GAMES {
             assert!(ids(&of_game(id)).contains(&"steam-bridge"), "{id}");
+            assert!(ids(&of_game(id)).contains(&"controllers"), "{id}");
         }
+        assert!(ids(&of_game("custom")).contains(&"controllers"));
         assert_eq!(
             ids(&of_game("endfield")),
             [
                 "game-paths",
                 "steam-bridge",
+                "controllers",
                 "enhance",
                 "endfield-hdr",
                 "texture-memory",
@@ -268,6 +280,7 @@ mod tests {
                 "efmr-native",
                 "efmr-view",
                 "efmr-camera",
+                "efmr-controllers",
                 "efmr-hotkeys",
                 "efmr-diagnostics",
                 "loader-overview",
@@ -280,10 +293,10 @@ mod tests {
         );
         assert_eq!(
             ids(&of_game("arknights")),
-            ["game-paths", "steam-bridge", "arknights-quality", "loader-overview", "arknights-input"]
+            ["game-paths", "steam-bridge", "controllers", "arknights-quality", "loader-overview", "arknights-input"]
         );
-        assert_eq!(ids(&of_game("silver-palace")), ["game-paths", "steam-bridge", "enhance", "pak"]);
-        assert_eq!(ids(&of_game("azur-promilia")), ["game-paths", "steam-bridge", "texture-memory", "apmi", "loader-hotkeys"]);
+        assert_eq!(ids(&of_game("silver-palace")), ["game-paths", "steam-bridge", "controllers", "enhance", "pak"]);
+        assert_eq!(ids(&of_game("azur-promilia")), ["game-paths", "steam-bridge", "controllers", "texture-memory", "apmi", "loader-hotkeys"]);
         for old in ["efmi-vulkan", "efmi-native", "eff-components", "game-updates"] {
             assert!(ids(&of_game("endfield")).contains(&resolve(old)));
         }

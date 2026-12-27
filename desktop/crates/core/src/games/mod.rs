@@ -1,6 +1,7 @@
 //! The games and how each is started.
 
 pub mod arknights;
+pub(crate) mod controllers;
 pub mod definitions;
 pub mod detection;
 pub mod endfield;

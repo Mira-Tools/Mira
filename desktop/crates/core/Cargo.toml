@@ -17,6 +17,7 @@ cookie_store = { version = "0.22", default-features = false }
 crc32fast = "1"
 encoding_rs = "0.8"
 fancy-regex = "0.19"
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 hmac = "0.13"
 flate2 = "1"
 icu_collator = "2.4"
@@ -48,6 +49,7 @@ ctr = "0.10"
 cbc = "0.2"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+vigem-client = { version = "0.1.4", features = ["unstable_xtarget_notification"] }
 walkdir = "2"
 webp = { version = "0.3", default-features = false }
 windows = { version = "0.62", features = [

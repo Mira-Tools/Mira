@@ -99,6 +99,10 @@ impl Game {
 fn mode_of(request: LaunchRequest, game: &GameConfig) -> Result<LaunchMode> {
     let direct = definitions::direct_launch_mode(game);
     match request {
+        // User-added games have no loader definition. Start their configured executable
+        // with the same input and Steam settings as a built-in game.
+        LaunchRequest::Direct if direct.is_none() && game.value("isBuiltIn").as_bool() == Some(false)
+            && LaunchMode::parse(&game.text("launchMode")) == Some(LaunchMode::Vanilla) => Ok(LaunchMode::Vanilla),
         // These two follow from switches of the game, which its configured mode does not know about.
         LaunchRequest::Configured if !matches!(direct, Some(LaunchMode::Efmr | LaunchMode::WwmiDx12)) => {
             Ok(LaunchMode::parse(&game.text("launchMode")).unwrap_or_default())
@@ -115,7 +119,9 @@ fn launch_active(request: LaunchRequest, game_id: Option<&str>) -> Result<Option
     if request == LaunchRequest::Official {
         return open_official_launcher(&game).map(|()| None);
     }
-    launch_client(request, &game)
+    let (notice, steam) = bridge::launch_client(&game.config, || launch_client(request, &game))?;
+    let controllers = super::controllers::launched(&game.config, game.program.as_deref());
+    Ok(notices([notice, controllers, steam]))
 }
 
 fn launch_client(request: LaunchRequest, game: &Game) -> Result<Option<String>> {
@@ -361,6 +367,8 @@ mod tests {
         assert_eq!((mode(Configured, efmr.clone()), mode(Direct, efmr)), (Some(LaunchMode::Efmr), Some(LaunchMode::Efmr)));
         let own = json!({ "id": "custom", "launchMode": "VANILLA" });
         assert_eq!((mode(Configured, own.clone()), mode(Direct, own)), (Some(LaunchMode::Vanilla), None));
+        let added = json!({ "id": "added", "isBuiltIn": false, "launchMode": "VANILLA", "steamController": true });
+        assert_eq!(mode(Direct, added), Some(LaunchMode::Vanilla));
         assert_eq!(mode(Direct, json!({ "id": AZUR_PROMILIA })), Some(LaunchMode::Apmi));
         assert_eq!(mode(Direct, json!({ "id": ARKNIGHTS })), Some(LaunchMode::Arknights));
     }

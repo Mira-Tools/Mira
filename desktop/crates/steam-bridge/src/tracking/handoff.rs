@@ -33,7 +33,7 @@ use windows_sys::Win32::{
 
 use super::{Ticket, bundled, follow_client, send, session};
 use crate::{
-    model::{Profile, RuntimeConfig, named, same, wide},
+    model::{Profile, RuntimeConfig, SPACEWAR, named, same, wide},
     process,
     runtime::log,
 };
@@ -44,6 +44,15 @@ const CONNECT: Duration = Duration::from_secs(12);
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Controller {
+    #[default]
+    Default,
+    Steam,
+    Direct,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Start {
@@ -53,9 +62,44 @@ struct Start {
     program: PathBuf,
     folder: PathBuf,
     arguments: Vec<String>,
+    #[serde(default)]
+    controller: Controller,
+    client: Option<PathBuf>,
+    record_time: Option<bool>,
 }
 
 impl Start {
+    fn shared_config(&self, p: Profile) -> Result<RuntimeConfig> {
+        ensure!(
+            self.controller == Controller::Steam
+                && self.game_id == p.id
+                && self.game.is_absolute()
+                && self.game.is_file()
+                && self.user_data.is_absolute(),
+            "Steam 手柄请求与游戏不符"
+        );
+        if let Some(client) = &self.client {
+            ensure!(
+                p.id == "silver-palace" && self.game.parent().is_some_and(|root| {
+                    same(
+                        client,
+                        &root.join(
+                            r"SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe",
+                        ),
+                    )
+                }),
+                "白银之城客户端路径不符"
+            );
+        }
+        Ok(RuntimeConfig {
+            game_id: self.game_id.clone(),
+            game: self.game.clone(),
+            client: self.client.clone(),
+            qaqr_user_data: self.user_data.clone(),
+            ..Default::default()
+        })
+    }
+
     fn reports_result(&self) -> bool {
         self.game_id == "arknights"
             && named(&self.program, "ArkLoader.exe")
@@ -220,7 +264,68 @@ enum Route {
     Steam(File),
 }
 
+fn prepare_shared(start: &Start) -> Result<Route> {
+    let p = Profile::get(&start.game_id, 0)?;
+    if p.state_path().is_file() || !start.eligible(p, &start.shared_config(p)?)? {
+        return Ok(Route::Local);
+    }
+    let pid = std::process::id();
+    let ticket = Ticket {
+        app: SPACEWAR,
+        pid,
+        started: process::start_ticks(pid).context("无法确认启动请求")?,
+        at: SystemTime::now(),
+        launch: true,
+    };
+    let pipe = listen(&ticket)?;
+    super::spacewar::send(p, ticket)?;
+    let peer = accept(&pipe, CONNECT)?;
+    let exe = env::current_exe()?;
+    ensure!(
+        process::elevated(peer) && process::image_path(peer).is_some_and(|path| same(&path, &exe)),
+        "Spacewar 启动进程不匹配"
+    );
+    Ok(Route::Steam(pipe))
+}
+
+pub(super) fn receive_shared(p: Profile, ticket: &Ticket) -> Result<()> {
+    ensure!(
+        process::elevated(std::process::id())
+            && process::elevated(ticket.pid)
+            && process::alive(ticket.pid, ticket.started, &env::current_exe()?),
+        "本次 Spacewar 启动请求已失效"
+    );
+    run_request(connect(ticket)?, p, None)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plan {
+    Local,
+    Track,
+    Spacewar,
+    Dedicated,
+}
+
+// A Steam Input session counts automatically. Direct mapping keeps Steam out of
+// the game process so it cannot introduce another emulated Xbox pad.
+fn plan(dedicated: bool, controller: Controller, record_time: Option<bool>) -> Plan {
+    match (dedicated, controller, record_time.unwrap_or(dedicated)) {
+        (true, Controller::Steam, _) => Plan::Dedicated,
+        (false, Controller::Steam, _) => Plan::Spacewar,
+        (_, _, false) => Plan::Local,
+        (true, Controller::Default, true) => Plan::Dedicated,
+        _ => Plan::Track,
+    }
+}
+
 fn prepare(start: &Start) -> Result<Route> {
+    let dedicated = Profile::get(&start.game_id, 0)?.state_path().is_file();
+    match plan(dedicated, start.controller, start.record_time) {
+        Plan::Local => return Ok(Route::Local),
+        Plan::Track => return Ok(Route::Track),
+        Plan::Spacewar => return prepare_shared(start),
+        Plan::Dedicated => {}
+    }
     let Some(session) = session(&start.game_id, &start.game, &start.user_data)? else {
         return Ok(Route::Local);
     };
@@ -286,11 +391,24 @@ pub fn start_game() -> Result<String> {
     Ok("started".into())
 }
 
-fn start_from_pipe(pipe: &mut File, p: Profile, c: &RuntimeConfig) -> Result<Child> {
+fn start_from_pipe(
+    pipe: &mut File,
+    p: Profile,
+    config: Option<&RuntimeConfig>,
+) -> Result<(Child, PathBuf)> {
     let request: Start = serde_json::from_slice(&read_message(pipe)?)?;
+    let shared;
+    let c = match config {
+        Some(c) => c,
+        None => {
+            shared = request.shared_config(p)?;
+            &shared
+        }
+    };
     ensure!(request.eligible(p, c)?, "游戏路径与 Steam 桥接设置不符");
-    ensure!(!process::running(&c.image(p)?), "游戏已在运行");
-    request.spawn()
+    let image = c.image(p)?;
+    ensure!(!process::running(&image), "游戏已在运行");
+    Ok((request.spawn()?, image))
 }
 
 pub(super) fn receive(p: Profile, c: &RuntimeConfig, ticket: &Ticket) -> Result<()> {
@@ -300,9 +418,12 @@ pub(super) fn receive(p: Profile, c: &RuntimeConfig, ticket: &Ticket) -> Result<
             && process::alive(ticket.pid, ticket.started, &bundled(c)?),
         "Mira 的启动请求已失效"
     );
-    let mut pipe = connect(ticket)?;
-    let mut child = match start_from_pipe(&mut pipe, p, c) {
-        Ok(child) => child,
+    run_request(connect(ticket)?, p, Some(c))
+}
+
+fn run_request(mut pipe: File, p: Profile, config: Option<&RuntimeConfig>) -> Result<()> {
+    let (mut child, image) = match start_from_pipe(&mut pipe, p, config) {
+        Ok(started) => started,
         Err(error) => {
             write_message(&mut pipe, format!("{error:#}").as_bytes())?;
             return Err(error);
@@ -319,7 +440,6 @@ pub(super) fn receive(p: Profile, c: &RuntimeConfig, ticket: &Ticket) -> Result<
         p,
         &format!("Steam 已启动本次游戏程序，PID={}。", child.id()),
     );
-    let image = c.image(p)?;
     let start = Instant::now();
     while !process::running(&image) {
         if start.elapsed() >= Duration::from_secs(120)

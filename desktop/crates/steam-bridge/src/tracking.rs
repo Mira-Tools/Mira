@@ -1,6 +1,7 @@
 //! The same Steam entry can wake Mira, start a prepared game, or just follow an elevated game
 //! that Steam cannot start. Only the library button has no pending ticket.
 mod handoff;
+pub mod spacewar;
 use crate::{detect, model::*, process, steam};
 use anyhow::{Context, Result, ensure};
 pub use handoff::start_game;
@@ -56,6 +57,7 @@ fn steam_pid(s: &Installation) -> Option<u32> {
 fn active(s: &Installation) -> bool {
     steam_pid(s).is_some()
 }
+
 fn routed(p: Profile, s: &Installation) -> Result<bool> {
     let root = detect::steam_root()?;
     if !same(&s.steam_root, &root) || !active(s) || !steam::points_to_bridge(s)? {
@@ -198,8 +200,15 @@ pub fn notify(req: &GameRequest) -> Result<bool> {
     let (Some(game), Some(user)) = (&req.game, &req.qaqr_user_data) else {
         return Ok(false);
     };
-    let Some(session) = session(&req.game_id, game, user)? else {
+    if req.record_time == Some(false) {
         return Ok(false);
+    }
+    let Some(session) = session(&req.game_id, game, user)? else {
+        return if req.record_time == Some(true) {
+            spacewar::track(req, game)
+        } else {
+            Ok(false)
+        };
     };
     let p = session.profile;
     let Some(_watch) = process::lock(&format!(r"Local\Mira-Steam-Notify-{}", p.app_id))? else {
@@ -272,7 +281,15 @@ fn send(session: &Session, user: &Path, order: Ticket) -> Result<bool> {
         return Ok(false);
     }
     save(&path, &order)?;
-    let uri = wide(format!("steam://run/{}", p.app_id));
+    if let Err(error) = open_entry(&format!("steam://run/{}", p.app_id)) {
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(true)
+}
+
+fn open_entry(link: &str) -> Result<()> {
+    let uri = wide(link);
     let rc = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
@@ -284,10 +301,9 @@ fn send(session: &Session, user: &Path, order: Ticket) -> Result<bool> {
         )
     };
     if rc as isize <= 32 {
-        let _ = fs::remove_file(path);
         anyhow::bail!("无法通知 Steam，请检查 Steam 是否已启动")
     }
-    Ok(true)
+    Ok(())
 }
 
 pub fn receive(p: Profile, c: &RuntimeConfig) -> Result<bool> {

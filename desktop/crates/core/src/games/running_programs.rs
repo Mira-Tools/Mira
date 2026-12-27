@@ -32,7 +32,7 @@ pub fn any_running(names: &[&str]) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct RunningGame {
     pub(crate) game_id: String,
-    pid: u32,
+    pub(crate) pid: u32,
     started: u64,
 }
 
@@ -78,11 +78,15 @@ fn belongs_to(game_id: &str, configured: Option<&Path>, file: &Path) -> bool {
 
 /// A running client, whoever started it. A protected process can be shown but cannot be closed without its identity.
 pub fn running_game(game_id: &str) -> Result<Option<RunningGame>> {
-    let configured = settings::game_paths(game_id).game;
+    running_client(game_id, settings::game_paths(game_id).game.as_deref())
+}
+
+/// A helper follows the installation chosen at launch, even after a change of game or profile.
+pub(super) fn running_client(game_id: &str, configured: Option<&Path>) -> Result<Option<RunningGame>> {
     let names = client_names(game_id);
     let matches = |name: &str| {
         if names.is_empty() {
-            configured.as_deref().and_then(Path::file_name).is_some_and(|own| own.eq_ignore_ascii_case(name))
+            configured.and_then(Path::file_name).is_some_and(|own| own.eq_ignore_ascii_case(name))
         } else {
             names.iter().any(|own| own.eq_ignore_ascii_case(name))
         }
@@ -94,7 +98,7 @@ pub fn running_game(game_id: &str) -> Result<Option<RunningGame>> {
         let started = match process_instance(process.pid) {
             Some((file, started)) => {
                 if !file.file_name().is_some_and(|name| name.eq_ignore_ascii_case(&process.name))
-                    || !belongs_to(game_id, configured.as_deref(), &file)
+                    || !belongs_to(game_id, configured, &file)
                 {
                     continue;
                 }

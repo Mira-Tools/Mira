@@ -1,8 +1,10 @@
 //! Playing the official clients through Steam, so that Steam counts the time.
 
+mod timing;
+
 use qaqr_core::{
     api::games::{
-        self, ChannelId, GameInfo, LaunchMethod, SteamBridgeChange, SteamBridgeOptions, SteamBridgeStatus, SteamGameStatus,
+        self, ChannelId, GameInfo, LaunchMethod, SteamBridgeChange, SteamBridgeOptions, SteamBridgeStatus, SteamGameStatus, SteamTiming,
     },
     error::Result,
     task,
@@ -17,6 +19,7 @@ use crate::{
 
 pub struct SteamPage {
     game_id: String,
+    timing: Entity<Status<SteamTiming>>,
     status: Entity<Status<SteamBridgeStatus>>,
     /// Choices made on the page and not applied yet.
     draft: Option<SteamBridgeOptions>,
@@ -80,8 +83,11 @@ fn requirements(game: &SteamGameStatus) -> [(bool, String, String); 4] {
 impl SteamPage {
     pub fn new(game: &GameInfo, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let id = game.id.clone();
+        let timing = Status::new(&[], move || games::steam_timing(&id), window, cx);
+        let id = game.id.clone();
         Self {
             game_id: game.id.clone(),
+            timing,
             status: Status::new(&[], move || games::steam_bridge_status(&id, None), window, cx),
             draft: None,
             acting: Acting::default(),
@@ -102,6 +108,7 @@ impl SteamPage {
 
     /// Looks again with the choices on the page.
     fn detect(&mut self, cx: &mut Context<Self>) {
+        self.refresh_timing(cx);
         let (game_id, options) = (self.game_id.clone(), self.options(cx));
         let work = task::attempt(move || games::steam_bridge_status(&game_id, Some(&options)));
         let done = |page: &mut Self, status, cx: &mut Context<Self>| {
@@ -137,6 +144,7 @@ impl SteamPage {
                 Err(error) => page.acting.fail(format!("{error:#}")),
             }
             page.draft = None;
+            page.refresh_timing(cx);
             if let Ok(status) = status {
                 page.status.update(cx, |shown, cx| shown.publish(status, cx));
             }
@@ -414,14 +422,16 @@ impl SettingsPart for SteamPage {
 
     fn shown(&mut self, shown: bool, _: Option<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
         self.acting.clear();
+        self.timing.update(cx, |status, cx| status.show(shown, cx));
         self.status.update(cx, |status, cx| status.show(shown, cx));
     }
 }
 
 impl Render for SteamPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let timer = self.timer(cx);
         let status = self.status.read(cx);
-        let page = groups().children(self.acting.notice()).children(status.failure());
+        let page = groups().children(self.acting.notice()).child(timer).children(status.failure());
         let Some(status) = status.value().cloned() else {
             return page.when(status.is_loading(), |page| page.child(placeholder_rows(6)));
         };

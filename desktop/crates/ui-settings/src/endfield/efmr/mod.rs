@@ -1,6 +1,7 @@
 //! EFMR, the native Vulkan loader. It reads its settings at the start of the game and on a reload.
 
 pub mod camera;
+mod controllers;
 mod diagnostics;
 pub mod keys;
 mod mods;
@@ -39,7 +40,11 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.efmr.options.rain",
                 "settings.efmr.options.translucency",
                 "settings.efmr.options.texture_max_size",
-                "settings.efmr.options.groups.controllers",
+            ],
+        ),
+        PageDef::game("efmr-controllers", |_, window, cx| cx.new(|cx| controllers::Controllers::new(window, cx)).into()).finds(
+            "",
+            &[
                 "settings.efmr.options.dualsense_edge",
                 "settings.efmr.options.steam_controller",
                 "settings.efmr.options.steamInput",

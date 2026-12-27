@@ -14,6 +14,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use crate::{
     dialogs::{self, Message, MessageKind},
     games::{
+        controllers,
         definitions::{self, ENDFIELD, SILVER_PALACE},
         detection, official_launcher, settings, silver_palace,
     },
@@ -25,7 +26,8 @@ use crate::{
 
 /// The ID becomes a scheduled-task suffix and one argument in the Steam launch options.
 pub fn supports(game_id: &str) -> bool {
-    (1..=80).contains(&game_id.len())
+    game_id != "mira-spacewar"
+        && (1..=80).contains(&game_id.len())
         && game_id.as_bytes()[0].is_ascii_alphanumeric()
         && game_id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
@@ -144,6 +146,29 @@ pub struct SteamBridgeChange {
     pub warnings: Vec<String>,
 }
 
+/// Steam Input always runs in a Steam session. Otherwise the game can opt into
+/// shared timing, or keep its existing independent binding.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SteamTiming {
+    pub app_id: u32,
+    pub running: bool,
+    pub installed: bool,
+    pub configured: bool,
+    pub saved: bool,
+    pub ready: bool,
+    pub input_ready: bool,
+    pub issue: Option<String>,
+    pub record_time: bool,
+    pub steam_input: bool,
+}
+
+impl SteamTiming {
+    pub fn spacewar(&self) -> bool {
+        self.app_id == 480
+    }
+}
+
 fn failure(key: &str) -> Error {
     Error::msg(t!(format!("backend.steamBridge.{key}")))
 }
@@ -177,12 +202,17 @@ enum Action {
     Restore,
     AutoSync,
     Notify,
+    Timing,
+    SetupSpacewar,
+    RestoreSpacewar,
 }
 
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct GameRequest<'a> {
     game_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_time: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     app_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,6 +255,7 @@ struct Answer {
     changed: bool,
     deferred: bool,
     games: Vec<SteamGameStatus>,
+    timing: Option<SteamTiming>,
 }
 
 impl Answer {
@@ -258,17 +289,12 @@ fn request<'a>(game_id: &'a str, options: &'a SteamBridgeOptions) -> Result<Game
     if let Some(s) = &options.client {
         check_launcher(s)?;
     }
-    if client.is_none()
-        && game_id == SILVER_PALACE
-        && let Some(path) = game.as_deref().and_then(silver_palace::paths::describe)
-    {
-        let image = path.root.join(r"SilverPalace\Binaries\Win64").join(silver_palace::paths::PROCESS);
-        client = image.is_file().then_some(image);
-    }
+    client = client.or_else(|| client_image(game_id, game.as_deref()));
     Ok(GameRequest {
         game_id,
         app_id: options.app_id,
         names,
+        record_time: None,
         executables,
         client,
         game,
@@ -282,6 +308,93 @@ fn request<'a>(game_id: &'a str, options: &'a SteamBridgeOptions) -> Result<Game
         qaqr_steam_managed: options.qaqr_steam_managed,
         auto_sync: options.auto_sync,
     })
+}
+
+fn client_image(id: &str, game: Option<&Path>) -> Option<PathBuf> {
+    if id != SILVER_PALACE {
+        return None;
+    }
+    let path = silver_palace::paths::describe(game?)?;
+    let image = path.root.join(r"SilverPalace\Binaries\Win64").join(silver_palace::paths::PROCESS);
+    image.is_file().then_some(image)
+}
+
+const RECORD_TIME: &str = "steamRecordTime";
+
+fn record_time(id: &str) -> Option<bool> {
+    settings::game(id)?.value(RECORD_TIME).as_bool()
+}
+
+fn timing_request(action: Action, id: &str) -> Result<SteamTiming> {
+    check_game(id)?;
+    let game = settings::settings_game(Some(id))?;
+    let request = GameRequest {
+        game_id: id,
+        game: settings::game_paths(id).game,
+        qaqr_user_data: Some(paths::profile_dir()),
+        ..Default::default()
+    };
+    let mut timing = run(&program(), &Request { action, games: vec![request] })?
+        .accepted()?.timing.ok_or_else(|| failure("resultMissing"))?;
+    timing.record_time = game.flag(RECORD_TIME, !timing.spacewar());
+    timing.steam_input = controllers::routing(id) == controllers::Routing::Steam;
+    Ok(timing)
+}
+
+pub(crate) fn timing(id: &str) -> Result<SteamTiming> {
+    timing_request(Action::Timing, id)
+}
+
+pub(crate) fn set_timing(id: &str, enabled: bool) -> Result<()> {
+    check_game(id)?;
+    settings::update_game(id, |game| game.set(RECORD_TIME, enabled))?;
+    Ok(())
+}
+
+// Game launches are serialized by games::launch. Report the actual handoff when
+// available, even if Steam looks ready again by the time the game has started.
+static INPUT_HANDOFF: Mutex<Option<bool>> = Mutex::new(None);
+
+pub(crate) fn launch_client(
+    game: &GameConfig,
+    start: impl FnOnce() -> Result<Option<String>>,
+) -> Result<(Option<String>, Option<String>)> {
+    let handoff = || INPUT_HANDOFF.lock().unwrap_or_else(PoisonError::into_inner);
+    *handoff() = None;
+    let notice = start()?;
+    let result = handoff().take();
+    let id = game.id();
+    let input = controllers::routing(&id) == controllers::Routing::Steam;
+    let steam = if input {
+        // The Wuthering Waves DX12 helper can handle the launch in its own process.
+        let started = result.unwrap_or_else(|| timing(&id).is_ok_and(|s| s.input_ready));
+        (!started).then(|| t!("desktop.controllers.noHandoff"))
+    } else if game.flag(RECORD_TIME, false) && !timing(&id).is_ok_and(|s| s.ready) {
+        Some(t!("desktop.steamTimer.notRecording"))
+    } else {
+        None
+    };
+    Ok((notice, steam))
+}
+
+pub(crate) fn spacewar(id: &str, setup: bool) -> Result<Option<SteamTiming>> {
+    check_game(id)?;
+    let label = if setup { "setup" } else { "restore" };
+    let answer = dialogs::show(Message {
+        kind: MessageKind::Question,
+        title: t!("desktop.steamTimer.shared"),
+        message: t!(format!("desktop.steamTimer.{label}Question")),
+        detail: t!(format!("desktop.steamTimer.{label}Detail")),
+        buttons: vec![t!("common.actions.cancel"), t!(format!("desktop.steamTimer.{label}"))],
+        default_id: 0,
+        cancel_id: 0,
+    });
+    if answer != 1 {
+        return Ok(None);
+    }
+    let _changing = CHANGING.begin().ok_or_else(|| failure("operationInProgress"))?;
+    let action = if setup { Action::SetupSpacewar } else { Action::RestoreSpacewar };
+    timing_request(action, id).map(Some)
 }
 
 fn program() -> PathBuf {
@@ -511,6 +624,9 @@ struct Start<'a> {
     program: &'a Path,
     folder: &'a Path,
     arguments: &'a [String],
+    controller: controllers::Routing,
+    client: Option<PathBuf>,
+    record_time: Option<bool>,
 }
 
 /// A local start is safe only before the Steam copy received the order. If the acknowledgement
@@ -555,7 +671,11 @@ pub(crate) fn dispatch(
     if !supports(game_id) || !helper.is_file() {
         return Ok(Route::Local);
     }
-    let start = Start { game_id, game, user_data: paths::profile_dir(), program: exe, folder, arguments: args };
+    let controller = controllers::routing(game_id);
+    let client = (controller == controllers::Routing::Steam).then(|| client_image(game_id, Some(game))).flatten();
+    let start = Start {
+        game_id, game, user_data: paths::profile_dir(), program: exe, folder, arguments: args, controller, client, record_time: record_time(game_id),
+    };
     // Keep program arguments off disk. This worker ends as soon as Steam's bridge starts the loader.
     let result = launch::Program::new(helper)
         .arg("--start-game")
@@ -566,7 +686,13 @@ pub(crate) fn dispatch(
     if !result.error_text().trim().is_empty() {
         warn!("Steam ({game_id}): {}", result.error_text().trim());
     }
-    match result.checked()?.text().trim() {
+    let reply = result.checked()?.text();
+    let reply = reply.trim();
+    if controller == controllers::Routing::Steam {
+        *INPUT_HANDOFF.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(reply == "started" || reply.starts_with("report:"));
+    }
+    match reply {
         "started" => {
             info!("Steam started the game program for {game_id}");
             Ok(Route::Started)
@@ -585,8 +711,14 @@ pub(crate) fn notify_launch(game_id: &str, game: &Path) {
     }
     let (id, game) = (game_id.to_owned(), game.to_owned());
     crate::support::task::detach("steam-notify", move || {
-        let launch =
-            GameRequest { game_id: &id, game: Some(game), qaqr_user_data: Some(paths::profile_dir()), ..Default::default() };
+        let launch = GameRequest {
+            game_id: &id,
+            record_time: record_time(&id),
+            client: client_image(&id, Some(&game)),
+            game: Some(game),
+            qaqr_user_data: Some(paths::profile_dir()),
+            ..Default::default()
+        };
         let request = Request { action: Action::Notify, games: vec![launch] };
         match run(&program(), &request).and_then(Answer::accepted) {
             Ok(answer) if answer.changed => info!("Steam: requested game tracking for {id}"),
