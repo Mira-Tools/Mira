@@ -713,14 +713,22 @@ impl PreviewSource {
     }
 }
 
-/// Results that are not used again: an error older tools kept although the file was only being
-/// renamed, models written before their pages were combined with their coverage, and portraits from
-/// before the place of a face was scaled to the figure.
+/// Ignore transient file errors, old rejections of 4.3-tagged game skeletons, and
+/// models or portraits written before the coverage and face placement fixes.
 fn is_expired(files: &ItemFiles) -> bool {
     let error = files.error.as_deref().unwrap_or_default();
     ["[Errno 2]", "[WinError 2]", "[WinError 3]"].iter().any(|code| error.starts_with(code))
+        || error.starts_with("Unsupported Spine version 4.3.")
         || (files.model.is_some() && files.model_version.unwrap_or(0) == 0)
         || (files.variants.iter().any(|variant| !variant.expressions.is_empty()) && files.face_version.is_none())
+}
+
+#[test]
+fn retry_old_spine_rejections_but_keep_unreadable_models_cached() {
+    let failed = |error: &str| ItemFiles { error: Some(error.into()), ..Default::default() };
+    assert!(is_expired(&failed("Unsupported Spine version 4.3.17")));
+    assert!(!is_expired(&failed("Unsupported Spine version 4.1.00")));
+    assert!(!is_expired(&failed("Unsupported Spine timeline layout 4.3.17")));
 }
 
 fn is_summon(bundle: &str) -> bool {

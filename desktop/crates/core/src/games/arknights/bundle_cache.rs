@@ -78,7 +78,7 @@ pub fn evaluate(state: Option<&BuildState>, target: &Target) -> Verdict {
     static V3: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^incremental-bundle-build-v3(?:\+stock)?$").expect("a valid pattern"));
     static V4: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^incremental-bundle-build-v[4567](?:\+stock)?(?:\+[0-9a-f]{16})?$").expect("a valid pattern")
+        Regex::new(r"^incremental-bundle-build-v[4-8](?:\+stock)?(?:\+[0-9a-f]{16})?$").expect("a valid pattern")
     });
     let Some(state) = state else { return Verdict::default() };
     let previous = match state.schema_version {
@@ -202,6 +202,8 @@ mod tests {
             (version(3), version(4)),
             (stock(3), stock(4)),
             (version(5), plus(stock(7), "+0123456789abcdef")),
+            // v8 checks Spine overrides per bundle. Keep unrelated cached bundles.
+            (plus(stock(7), "+0123456789abcdef"), plus(stock(8), "+0123456789abcdef")),
         ] {
             assert_eq!(verdict(&record(&from, 0, 0, Vec::new()), &to), (true, false));
         }
