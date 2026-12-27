@@ -11,6 +11,7 @@ use crate::registry::{Head, SettingsPart, groups};
 
 const MODEL: [OptionField; 4] = [OptionField::Menu, OptionField::Proportions, OptionField::Lod0, OptionField::NoFade];
 const MATERIAL: [OptionField; 3] = [OptionField::Glow, OptionField::Rain, OptionField::Translucency];
+const CONTROLLERS: [OptionField; 2] = [OptionField::DualSenseEdge, OptionField::SteamController];
 
 fn text(key: &str) -> String {
     t!(format!("settings.efmr.options.{key}"))
@@ -37,12 +38,29 @@ impl ModsPage {
             })),
         ))
     }
+
+    fn steam_mode(&self, options: &NativeOptions, cx: &mut Context<Self>) -> Option<SettingRow> {
+        if !options.is_on(OptionField::SteamController) {
+            return None;
+        }
+        let field = OptionField::SteamInput;
+        let steam = options.get(field)? == "on";
+        let modes = Segmented::new(field.name(), steam)
+            .option(true, text("steamInput"))
+            .option(false, text("direct"))
+            .on_change(cx.listener(move |page, steam: &bool, _, cx| {
+                let value = if *steam { "on" } else { "off" };
+                page.efmr.update(cx, |efmr, cx| efmr.set_option(field, value, cx));
+            }));
+        let hint = if steam { "hints.steam_input" } else { "hints.direct" };
+        Some(SettingRow::new(field.name(), text(field.name())).description(text(hint)).control(modes))
+    }
 }
 
 /// Whether the installed runtime has anything for this page.
 fn supported(options: Option<&NativeOptions>) -> bool {
     let any = |options: &NativeOptions| {
-        MODEL.iter().chain(&MATERIAL).chain(&[OptionField::TextureMaxSize]).any(|field| options.has(*field))
+        MODEL.iter().chain(&MATERIAL).chain(&CONTROLLERS).chain(&[OptionField::TextureMaxSize]).any(|field| options.has(*field))
     };
     options.is_some_and(|options| options.read_only || any(options))
 }
@@ -70,12 +88,20 @@ impl Render for ModsPage {
             let known = fields.iter().filter(|field| options.has(**field));
             known.map(|field| switch_row(&self.efmr, *field, &options, cx)).collect::<Vec<_>>()
         };
-        let (model, material) = (rows(&MODEL), rows(&MATERIAL));
+        let (model, material, controllers) = (rows(&MODEL), rows(&MATERIAL), rows(&CONTROLLERS));
         let size = self.texture_size(&options, cx);
         groups()
             .when(!model.is_empty(), |page| page.child(SettingGroup::new(text("groups.model")).children(model)))
             .when(!material.is_empty() || size.is_some(), |page| {
                 page.child(SettingGroup::new(text("groups.material")).children(material).children(size))
+            })
+            .when(!controllers.is_empty(), |page| {
+                page.child(
+                    SettingGroup::new(text("groups.controllers"))
+                        .description(text("controllerSummary"))
+                        .children(controllers)
+                        .children(self.steam_mode(&options, cx)),
+                )
             })
     }
 }

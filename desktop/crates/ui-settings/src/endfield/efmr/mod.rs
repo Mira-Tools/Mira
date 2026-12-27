@@ -39,6 +39,11 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.efmr.options.rain",
                 "settings.efmr.options.translucency",
                 "settings.efmr.options.texture_max_size",
+                "settings.efmr.options.groups.controllers",
+                "settings.efmr.options.dualsense_edge",
+                "settings.efmr.options.steam_controller",
+                "settings.efmr.options.steamInput",
+                "settings.efmr.options.direct",
             ],
         ),
         PageDef::game("efmr-view", |_, window, cx| cx.new(|cx| view::ViewPage::new(window, cx)).into()).finds(

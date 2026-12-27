@@ -211,17 +211,32 @@ impl Efmr {
 }
 
 impl Sends<OptionField, String> for Efmr {
-    type Answer = NativeOptions;
+    type Answer = (NativeOptions, bool);
 
     fn outbox(&mut self) -> &mut Outbox<OptionField, String> {
         &mut self.options
     }
-    fn deliver(&self) -> Delivery<OptionField, String, NativeOptions> {
-        Box::new(|changes| endfield::efmr_set_option(&changes))
+    fn deliver(&self) -> Delivery<OptionField, String, Self::Answer> {
+        Box::new(|changes| {
+            // Controller drivers are selected at startup. A reload cannot change them.
+            let controllers_only = changes.iter().all(|(field, _)| {
+                matches!(field, OptionField::DualSenseEdge | OptionField::SteamController | OptionField::SteamInput)
+            });
+            Ok((endfield::efmr_set_option(&changes)?, controllers_only))
+        })
     }
-    fn delivered(&mut self, answer: Result<NativeOptions>, cx: &mut Context<Self>) {
-        let answer = answer.map(|options| self.change(cx, |status| status.options = Some(options)));
-        self.saved(answer, cx);
+    fn delivered(&mut self, answer: Result<Self::Answer>, cx: &mut Context<Self>) {
+        let (options, controllers_only) = match answer {
+            Ok(value) => value,
+            Err(error) => return self.saved(Err(error), cx),
+        };
+        self.change(cx, |status| status.options = Some(options));
+        if controllers_only {
+            Toast::new(t!("settings.efmr.options.controllersSaved")).success().key(SAVED).show(cx);
+            cx.notify();
+        } else {
+            self.saved(Ok(()), cx);
+        }
     }
 }
 

@@ -192,6 +192,16 @@
       "modsFolder": "Mod 文件夹",
       "modsFolderHint": "导入的 EFMR Mod 保存在这里",
       "options": {
+        "groups": {
+          "controllers": "手柄"
+        },
+        "controllerSummary": "更改手柄设置后，重启游戏生效",
+        "controllersSaved": "手柄设置已保存，下次启动游戏时生效",
+        "dualsense_edge": "DualSense Edge（DSE）",
+        "steam_controller": "Steam Controller",
+        "steam_input": "输入方式",
+        "steamInput": "Steam Input",
+        "direct": "直连",
         "menu_only": "停用 Mod 自带快捷键",
         "proportions": "自定义角色比例",
         "lod0": "锁定最高模型精度（LOD0）",
@@ -201,6 +211,10 @@
         "translucency": "半透明材质",
         "radial_blur": "技能和冲刺时模糊画面边缘",
         "hints": {
+          "dualsense_edge": "使用游戏的 DualSense 驱动，支持触控板按压、滑动和手柄扬声器",
+          "steam_controller": "按下左触控板打开地图，上下滑动调节视距",
+          "steam_input": "沿用 Steam 布局。若左触控板也会触发方向键，请在 Steam 中取消对应绑定",
+          "direct": "EFMR 通过 Puck 或 USB 读取手柄。请退出 Steam，以免重复输入",
           "menu": "关闭后，菜单快捷键和调色板也会停用",
           "menu_only": "依赖按键的 Mod 菜单也会停用。EFMR 快捷键和原生换装菜单仍可用",
           "proportions": "关闭后恢复作者设定的身高和头身比，保留已保存的数值",
@@ -275,7 +289,7 @@
         "privacy": "截图或直播前，请在游戏中确认 UID 和昵称已隐藏"
       },
       "pages": {
-        "modsSummary": "重载 Mod 或重启游戏后生效",
+        "modsSummary": "模型和材质设置在重载 Mod 或重启游戏后生效",
         "viewSummary": "无需额外的 Mod，重载 Mod 或重启游戏后生效",
         "cameraSummary": "重载 Mod 或重启游戏后生效"
       }

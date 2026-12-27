@@ -21,6 +21,7 @@ const OPTIONS_FILE: &str = "efmr-options.ini";
 const ANY_SHORTCUT: Version = [1, 1, 0, 260];
 /// From here `outline_key` switches the option and saves it, so the key acts with the outline off too.
 const OUTLINE_SAVED: Version = [1, 1, 0, 278];
+const CONTROLLERS: Version = [1, 1, 0, 302];
 
 /// Whether something of the profile shows. The game's own setting decides for `Inherit`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +191,9 @@ options! {
     OutlineWidth3 "outline_width_3" "inherit" SlotWidth Some([1, 1, 0, 262]),
     OutlineColor4 "outline_color_4" "inherit" SlotColor Some([1, 1, 0, 262]),
     OutlineWidth4 "outline_width_4" "inherit" SlotWidth Some([1, 1, 0, 262]),
+    DualSenseEdge "dualsense_edge" "on" Switch Some(CONTROLLERS),
+    SteamController "steam_controller" "off" Switch Some(CONTROLLERS),
+    SteamInput "steam_input" "on" Switch Some(CONTROLLERS),
 }
 
 /// The sizes `texture_max_size` takes.
@@ -581,6 +585,32 @@ mod tests {
         let added = "outline_width=.5\r\nsquad_rain=0\r\nsquad_wet=0.25\r\n";
         assert_eq!(fs::read_to_string(root.join(OPTIONS_FILE)).unwrap(), text + added);
         assert!(!native_options(root, Some("1.1.0.277")).outline_saved && native_options(root, Some("1.1.0.278")).outline_saved);
+    }
+
+    #[test]
+    fn controller_options_follow_the_runtime_and_preserve_the_selected_mode() {
+        use OptionField::{DualSenseEdge, SteamController, SteamInput};
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let older = Some("1.1.0.301");
+        let version = Some("1.1.0.302");
+        let current = || native_options(root, version);
+        for field in [DualSenseEdge, SteamController, SteamInput] {
+            assert!(!native_options(root, older).has(field));
+            assert!(set_native_options(root, &[(field, "off".into())], older).is_err());
+        }
+        assert!(current().is_on(DualSenseEdge) && current().is_on(SteamInput));
+        assert_eq!(current().get(SteamController), Some("off"));
+        let change = |field, value: &str| set_native_options(root, &[(field, value.into())], version).unwrap();
+        change(SteamController, "on");
+        change(SteamInput, "off");
+        change(SteamController, "off");
+        change(DualSenseEdge, "off");
+        change(SteamController, "on");
+        assert!(current().is_on(SteamController));
+        assert_eq!(current().get(SteamInput), Some("off"));
+        assert_eq!(current().get(DualSenseEdge), Some("off"));
     }
 
     #[test]
