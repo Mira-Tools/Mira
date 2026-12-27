@@ -194,7 +194,23 @@
       "autoSync": "自动更新 Steam 库里的游戏版本记录",
       "autoSyncHint": "沿用已保存的设置。游戏运行或 Steam 下载时暂缓更新。",
       "applyCurrent": "应用到此游戏",
-      "applyReady": "设置所有已就绪的游戏",
+      "applyReady": "一键设置全部游戏",
+      "batch": {
+        "hint": "优先使用游戏库中对应的游戏，其余共用 Spacewar（480）。仅处理有可用客户端的游戏",
+        "title": "为 {{count}} 款游戏开启 Steam 计时？",
+        "keep": "保留独立绑定　{{games}}",
+        "bind": "新增独立绑定",
+        "shared": "共用 Spacewar（480）　{{games}}",
+        "skip": "未找到可用客户端　{{games}}",
+        "check": "需要单独确认　{{games}}",
+        "setup": "将备份并设置 Spacewar 的启动选项，只需设置一次。",
+        "close": "已安装 Spacewar。请先退出 Steam，再点击「启用共享条目」完成设置。",
+        "install": "请先在本页安装 Spacewar，再退出 Steam 并启用共享条目。",
+        "pending": "已保留计时选择。{{reason}}",
+        "summary": "所有游戏都从 Mira 启动。共用条目的游戏合并计时，重叠时间只算一次。不会更改手柄设置。",
+        "done": "已设置 Steam 计时。独立条目 {{own}} 款，共用 480 {{shared}} 款，跳过 {{skipped}} 款",
+        "changed": "Steam 绑定已更改，请重新检测后再试。"
+      },
       "restoreCurrent": "恢复 Steam 原设置"
     },
     "wuwaDx12": {

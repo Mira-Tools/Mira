@@ -537,7 +537,7 @@ pub fn steam_bridge_status(game_id: &str, options: Option<&SteamBridgeOptions>) 
 
 /// Asks, then sets the bridge up for a game or for all of them. Nothing when canceled.
 pub fn steam_bridge_apply(game_id: &str, options: &SteamBridgeOptions, all: bool) -> Result<Option<SteamBridgeChange>> {
-    operation_log::run("steam-bridge:apply", json!({ "gameId": game_id }), || bridge::apply(game_id, options, all))
+    operation_log::run("game:set-steam", json!({ "gameId": game_id, "all": all }), || bridge::apply(game_id, options, all))
 }
 
 /// Asks, then removes the bridge of a game. Nothing when canceled.

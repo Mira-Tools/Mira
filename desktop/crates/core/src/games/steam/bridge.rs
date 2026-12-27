@@ -1,5 +1,7 @@
 //! The Steam bridge: asks the external program for the state of a game and lets it install or remove itself.
 
+mod batch;
+
 use std::{
     fs, io,
     os::windows::process::CommandExt as _,
@@ -207,7 +209,7 @@ enum Action {
     RestoreSpacewar,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct GameRequest<'a> {
     game_id: &'a str,
@@ -469,7 +471,7 @@ pub fn status(game_id: &str, options: &SteamBridgeOptions) -> Result<SteamBridge
     Ok(SteamBridgeStatus { game, automation: automation().clone() })
 }
 
-fn change(action: Action, mut games: Vec<GameRequest>, only_ready: bool) -> Result<Option<SteamBridgeChange>> {
+fn change(action: Action, mut games: Vec<GameRequest>, all: bool) -> Result<Option<SteamBridgeChange>> {
     let _changing = CHANGING.begin().ok_or_else(|| failure("operationInProgress"))?;
     let mut entries = Vec::new();
     let mut detected = Vec::new();
@@ -477,8 +479,10 @@ fn change(action: Action, mut games: Vec<GameRequest>, only_ready: bool) -> Resu
         let check = Request { action: Action::Status, games };
         let statuses = run(&program(), &check)?.accepted()?.games;
         games = check.games;
-        if !only_ready
-            && let Some(status) = statuses.first()
+        if all {
+            return batch::apply(games, &statuses);
+        }
+        if let Some(status) = statuses.first()
             && !status.ready()
         {
             bail!(

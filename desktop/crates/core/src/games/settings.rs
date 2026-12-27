@@ -321,7 +321,7 @@ pub fn update_game(game_id: &str, change: impl FnOnce(&mut GameConfig)) -> Resul
     Ok(game)
 }
 
-fn change_game(config: &mut Config, game_id: &str, change: impl FnOnce(&mut GameConfig)) -> Result<GameConfig> {
+pub(super) fn change_game(config: &mut Config, game_id: &str, change: impl FnOnce(&mut GameConfig)) -> Result<GameConfig> {
     let missing = || Error::msg(t!("backend.games.settings.gameConfigMissing"));
     let before = config.game(game_id).ok_or_else(missing)?;
     let mut after = before.clone();

@@ -386,6 +386,7 @@ impl SteamPage {
             )
             .child(
                 Button::new("apply-all", t!("settings.steam.applyReady"))
+                    .tooltip(t!("settings.steam.batch.hint"))
                     .loading(self.acting.is("apply-all"))
                     .disabled(busy)
                     .on_click(cx.listener(|page, _, _, cx| page.apply(true, cx))),
