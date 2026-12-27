@@ -6,7 +6,7 @@ use crate::{
     dialogs::{self, FileFilter, Message, MessageKind, PickOptions},
     games::{
         arknights, definitions, detection, importers::migration, loader_hotkeys, official_launcher, pak, promilia,
-        settings, steam::bridge,
+        running_programs, settings, steam::bridge,
     },
     install::xxmi,
     mods::loaders,
@@ -21,6 +21,7 @@ pub use crate::games::{
     loader_hotkeys::{Chord, HotkeyGroup, HotkeyLoader, HotkeyRow, LoaderHotkeys},
     pak::{Check, PakClient, PakLoader, PakMods, PakSession, PakStatus},
     promilia::{ApmiPaths, ApmiStatus, ComponentVersion},
+    running_programs::RunningGame,
     settings::{GAMES_CHANGED, GameInfo, GamesChanged, ModLoaderInfo, ModsFolder},
     steam::{
         ChannelId, LaunchMethod, SteamAutomation, SteamBridgeChange, SteamBridgeOptions, SteamBridgeStatus,
@@ -398,14 +399,24 @@ pub fn auto_detect_paths(game_id: Option<&str>) -> Result<String> {
     })
 }
 
-/// Whether the game itself runs, whoever started it.
-pub fn game_is_running(game_id: &str) -> bool {
-    crate::games::running_programs::is_game_running(game_id)
+/// The game itself, whoever started it.
+pub fn running_game(game_id: &str) -> Result<Option<RunningGame>> {
+    operation_log::run("game:running", game_id, || running_programs::running_game(game_id))
+}
+
+/// Only the client the user confirmed, never its launcher or a replacement.
+pub fn force_close_game(game: &RunningGame) -> Result<()> {
+    operation_log::run("game:force-close", json!({ "gameId": game.game_id }), || running_programs::force_close(game))
 }
 
 /// Starts the active game. `game_id` is the one the page showed.
 pub fn launch_game(request: LaunchRequest, game_id: Option<&str>) -> Result<LaunchResult> {
     operation_log::run("launch-game", json!({ "gameId": game_id, "mode": request }), || {
+        // An external start can race the last check in the bar.
+        if request != LaunchRequest::Official {
+            let id = game_id.map(str::to_owned).unwrap_or_else(settings::active_game_id);
+            ensure!(running_programs::running_game(&id)?.is_none(), t!("desktop.bar.alreadyRunning"));
+        }
         crate::games::launch::launch(request, game_id)
     })
 }

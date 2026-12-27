@@ -1,62 +1,35 @@
 //! The bar at the top: which game this is and how it stands, what is going on, and starting it.
 
-use std::time::Duration;
-
 use gpui_kit::Entity;
-use qaqr_core::{api::games, task};
 use qaqr_ui::{label::tooltip, prelude::*};
 use qaqr_ui_downloads::market::DeveloperMenu;
 
 use super::{badge, controls, launch::Launch, tasks::Tasks, versions};
 
 pub const HEIGHT: Pixels = px(60.);
-/// How often the bar looks whether the game runs.
-const LOOK_EVERY: Duration = Duration::from_secs(4);
 
 pub struct Bar {
     launch: Entity<Launch>,
     tasks: Entity<Tasks>,
-    running: bool,
     /// The list of tasks is to open by itself.
     show_tasks: bool,
 }
 
 impl Bar {
     pub fn new(tasks: Entity<Tasks>, cx: &mut Context<Self>) -> Self {
+        let launch = cx.new(Launch::new);
+        cx.observe(&launch, |_, _, cx| cx.notify()).detach();
         cx.observe(&cx.session(), |_, _, cx| cx.notify()).detach();
         cx.observe(&cx.updates(), |_, _, cx| cx.notify()).detach();
         cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&cx.session(), |bar: &mut Self, _, event, cx| match event {
-            SessionEvent::ShowDownloads => {
+        cx.subscribe(&cx.session(), |bar: &mut Self, _, event, cx| {
+            if matches!(event, SessionEvent::ShowDownloads) {
                 bar.show_tasks = true;
                 cx.notify();
             }
-            SessionEvent::GameSwitched => bar.set_running(false, cx),
-            _ => {}
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                let Ok(game) = this.update(cx, |_, cx| cx.session().read(cx).game_id().map(str::to_owned)) else { break };
-                let id = game.clone();
-                let running = task::attempt(move || Ok(id.is_some_and(|id| games::game_is_running(&id)))).await;
-                let _ = this.update(cx, |bar, cx| {
-                    if cx.session().read(cx).game_id() == game.as_deref() {
-                        bar.set_running(running.unwrap_or(false), cx);
-                    }
-                });
-                cx.background_executor().timer(LOOK_EVERY).await;
-            }
-        })
-        .detach();
-        Self { launch: cx.new(Launch::new), tasks, running: false, show_tasks: false }
-    }
-
-    fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
-        if self.running != running {
-            self.running = running;
-            cx.notify();
-        }
+        Self { launch, tasks, show_tasks: false }
     }
 
     fn render_game(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -106,7 +79,7 @@ impl Bar {
                     .tooltip(tooltip(hint))
                     .on_click(|_, _, cx| session::open(Route::GameSettings(Some("loader-components".into())), cx))
             }))
-            .when(self.running, |line| {
+            .when(self.launch.read(cx).is_running() && session.switching().is_none(), |line| {
                 line.child(Badge::new(t!("desktop.bar.running")).tone(Tone::Success).icon(Lucide::Gamepad2))
             })
             .text_color(tokens.fg)

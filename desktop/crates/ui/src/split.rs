@@ -1,4 +1,4 @@
-//! A button with a menu beside it, in one shape.
+//! A button with a menu or another action beside it, in one shape.
 
 use std::rc::Rc;
 
@@ -19,6 +19,11 @@ use crate::{
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+enum Secondary {
+    Menu(MenuBuilder),
+    Action(Lucide, ClickHandler),
+}
+
 const HEIGHT: Pixels = px(38.);
 const CORNER: Pixels = px(12.);
 
@@ -36,7 +41,7 @@ pub struct SplitButton {
     loading: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
-    menu: Option<(SharedString, MenuBuilder)>,
+    secondary: Option<(SharedString, Secondary)>,
 }
 
 impl SplitButton {
@@ -49,7 +54,7 @@ impl SplitButton {
             loading: false,
             tooltip: None,
             on_click: None,
-            menu: None,
+            secondary: None,
         }
     }
     pub fn icon(mut self, icon: Lucide) -> Self {
@@ -80,7 +85,17 @@ impl SplitButton {
         label: impl Into<SharedString>,
         build: impl Fn(&mut Window, &mut App) -> Menu + 'static,
     ) -> Self {
-        self.menu = Some((label.into(), Rc::new(build)));
+        self.secondary = Some((label.into(), Secondary::Menu(Rc::new(build))));
+        self
+    }
+    /// A single action in place of the menu.
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        icon: Lucide,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.secondary = Some((label.into(), Secondary::Action(icon, Rc::new(handler))));
         self
     }
 }
@@ -93,12 +108,7 @@ impl RenderOnce for SplitButton {
         let focus = focus_handle(&self.id, window, cx);
         let more_id = part(&self.id, "more");
         let more_focus = focus_handle(&more_id, window, cx);
-        let menu = self.menu.map(|(label, build)| {
-            let trigger = PopupTrigger::of(&more_id, window, cx).align_end(true);
-            trigger.content(Content::Menu(build));
-            (label, trigger)
-        });
-        let whole = menu.is_none();
+        let whole = self.secondary.is_none();
         div()
             .relative()
             .h(HEIGHT)
@@ -145,8 +155,26 @@ impl RenderOnce for SplitButton {
                     .child(self.label)
                     .child(focus_ring(&focus, CORNER, &tokens)),
             )
-            .when_some(menu, |button, (label, trigger)| {
-                let open = trigger.is_open();
+            .when_some(self.secondary, |button, (label, secondary)| {
+                let trigger = PopupTrigger::of(&more_id, window, cx).align_end(true);
+                let (symbol, handler) = match secondary {
+                    Secondary::Menu(build) => {
+                        trigger.content(Content::Menu(build));
+                        (Lucide::ChevronDown, None)
+                    }
+                    Secondary::Action(symbol, handler) => {
+                        if trigger.is_open() {
+                            let menu = trigger.clone();
+                            window.defer(cx, move |window, cx| {
+                                if menu.is_open() {
+                                    menu.toggle(window, cx);
+                                }
+                            });
+                        }
+                        (symbol, Some(handler))
+                    }
+                };
+                let open = handler.is_none() && trigger.is_open();
                 let place = trigger.measure();
                 button.child(div().w(px(1.)).h(px(18.)).bg(color.opacity(0.24))).child(
                     div()
@@ -165,12 +193,15 @@ impl RenderOnce for SplitButton {
                         .cursor_pointer()
                         .when(open, |half| half.bg(black().opacity(0.1)))
                         .hover(|style| style.bg(white().opacity(0.14)))
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |event, window, cx| {
                             cx.stop_propagation();
-                            trigger.toggle(window, cx)
+                            match &handler {
+                                Some(click) => click(event, window, cx),
+                                None => trigger.toggle(window, cx),
+                            }
                         })
                         .when(!open, |half| half.tooltip(tooltip(label)))
-                        .child(icon(Lucide::ChevronDown, px(16.), color))
+                        .child(icon(symbol, px(16.), color))
                         .child(place)
                         .child(focus_ring(&more_focus, CORNER, &tokens)),
                 )

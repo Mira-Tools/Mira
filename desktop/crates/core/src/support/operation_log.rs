@@ -51,7 +51,7 @@ fn area(channel: &str) -> Option<Area> {
             r"^(overlay-)?(toggle|rename|delete|move|set|edit|update|save|apply|remove|disable|enable|add)-.*(mod|character)|^arknights:(use-part|reload-mod|use-versions|create-copy|analyze)",
             r"^(preset|presets|mods-root|character-section)[:\-](.*)",
             r"^(settings:|set-|config:|i18n:set|appearance:import|maintenance:clear)",
-            r"^launch-game|launch-loader|^game:(set-|switch|activate|update|add|delete|remove)|^select-(game|mods|loader)|^arknights:set-",
+            r"^launch-game|launch-loader|^game:(set-|switch|activate|update|add|delete|remove|force-close)|^select-(game|mods|loader)|^arknights:set-",
         ]
         .map(|rule| Regex::new(rule).unwrap())
     });

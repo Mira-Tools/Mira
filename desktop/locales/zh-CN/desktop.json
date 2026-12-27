@@ -485,6 +485,15 @@
     "loader": "启动时加载 {{loader}}",
     "noLoader": "不加载 Mod",
     "running": "运行中",
+    "alreadyRunning": "游戏已在运行",
+    "forceClose": "强制关闭游戏",
+    "closeTitle": "强制关闭「{{name}}」？",
+    "closeDetail": "游戏将立即退出，未保存的进度可能会丢失。",
+    "closeAction": "强制关闭",
+    "gameChanged": "游戏已重新启动。如需关闭，请重新确认。",
+    "closeDenied": "无法核实游戏进程，请在游戏内退出。",
+    "closeFailed": "无法强制关闭游戏",
+    "closeTimeout": "游戏仍在退出，请稍后再试。",
     "overlay": "打开悬浮窗"
   },
   "tasks": {

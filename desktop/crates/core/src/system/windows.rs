@@ -13,7 +13,7 @@ use anyhow::{Context, Error, Result, bail};
 use regex::Regex;
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, FILETIME, HANDLE, HLOCAL, HWND, LocalFree},
+        Foundation::{CloseHandle, FILETIME, HANDLE, HLOCAL, HWND, LocalFree, WAIT_OBJECT_0},
         Security::{
             Cryptography::{
                 CERT_NAME_ATTR_TYPE, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CertGetNameStringW, CryptProtectData,
@@ -34,7 +34,8 @@ use windows::{
             },
             Threading::{
                 GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+                TerminateProcess, WaitForSingleObject,
             },
         },
         UI::Shell::{FOLDERID_Desktop, FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
@@ -132,11 +133,15 @@ pub fn processes() -> Result<Vec<Process>> {
 /// The file a program runs from. Also known for one that runs as administrator while the
 /// manager does not; nothing for some protected ones.
 pub fn process_file(pid: u32) -> Option<PathBuf> {
+    let process = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+    image_path(&process)
+}
+
+fn image_path(process: &Handle) -> Option<PathBuf> {
     let mut buffer = vec![0_u16; 32768];
     let mut length = buffer.len() as u32;
     // SAFETY: `length` is the size of `buffer`, both outlive the call.
     unsafe {
-        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
         QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length).ok()?;
     }
     Some(OsString::from_wide(&buffer[..length as usize]).into())
@@ -179,6 +184,29 @@ fn started_at(process: HANDLE) -> u64 {
     // SAFETY: the four times outlive the call.
     let _ = unsafe { GetProcessTimes(process, created, ended, kernel, user) };
     u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime)
+}
+
+/// The file and creation time must belong to the same process, even if Windows reuses its PID.
+pub(crate) fn process_instance(pid: u32) -> Option<(PathBuf, u64)> {
+    let process = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+    Some((image_path(&process)?, started_at(process.0)))
+}
+
+/// Ends just the process seen before confirmation. A new owner of the PID is left alone.
+pub(crate) fn terminate_instance(pid: u32, started: u64) -> Result<()> {
+    let access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    // SAFETY: the handle stays open from the identity check through termination and the wait.
+    unsafe {
+        let process = Handle(OpenProcess(access, false, pid)?);
+        if started == 0 || started_at(process.0) != started {
+            bail!(crate::t!("desktop.bar.gameChanged"));
+        }
+        TerminateProcess(process.0, 1)?;
+        if WaitForSingleObject(process.0, 3000) != WAIT_OBJECT_0 {
+            bail!(crate::t!("desktop.bar.closeTimeout"));
+        }
+    }
+    Ok(())
 }
 
 /// Ends a program and everything it started.

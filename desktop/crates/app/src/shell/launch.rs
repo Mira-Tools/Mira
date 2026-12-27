@@ -1,9 +1,11 @@
-//! Starting the game: one button for the way it was started last, the other ways and the loaders beside it.
+//! Start the game as before, or offer to close the running client.
+
+use std::time::Duration;
 
 use qaqr_core::{
     api::{
         arknights::arknights_check_bindings,
-        games::{self, GameInfo, LaunchRequest},
+        games::{self, GameInfo, LaunchRequest, RunningGame},
     },
     games::definitions::ARKNIGHTS,
     prefs, task,
@@ -17,6 +19,7 @@ use qaqr_ui::prelude::*;
 /// Messages about a start replace each other.
 const MESSAGE: &str = "launch";
 const BINDINGS_SHOWN: &str = "qaqm.arknights.bindingCheckShown";
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -24,16 +27,19 @@ enum Work {
     Switching,
 }
 
+#[derive(Default)]
 pub struct Launch {
     work: Option<Work>,
     game: Option<String>,
     preferred: LaunchRequest,
+    running: Option<RunningGame>,
+    watch: Option<Task<()>>,
 }
 
 impl Launch {
     pub fn new(cx: &mut Context<Self>) -> Self {
         cx.observe(&cx.session(), |launch: &mut Self, _, cx| launch.follow_game(cx)).detach();
-        let mut launch = Self { work: None, game: None, preferred: LaunchRequest::Direct };
+        let mut launch = Self::default();
         launch.follow_game(cx);
         launch
     }
@@ -43,12 +49,56 @@ impl Launch {
         if self.game != game {
             self.preferred = game.as_deref().map(launch::preferred).unwrap_or_default();
             self.game = game;
+            self.running = None;
+            self.watch_game(cx);
             Toast::dismiss(MESSAGE, cx);
             if self.game.as_deref() == Some(ARKNIGHTS) {
                 self.check_bindings(cx);
             }
         }
         cx.notify();
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Replacing the task cancels the old watch and checks immediately, including after a start or close.
+    fn watch_game(&mut self, cx: &mut Context<Self>) {
+        self.watch = self.game.clone().map(|game| {
+            cx.spawn(async move |this, cx| loop {
+                let id = game.clone();
+                if let Ok(running) = task::attempt(move || games::running_game(&id)).await {
+                    let _ = this.update(cx, |launch, cx| {
+                        if launch.running != running {
+                            launch.running = running;
+                            cx.notify();
+                        }
+                    });
+                }
+                cx.background_executor().timer(LOOK_EVERY).await;
+            })
+        });
+    }
+
+    fn ask_to_close(&self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(game) = self.running.clone() else { return };
+        let this = cx.weak_entity();
+        Question::new(t!("desktop.bar.closeTitle", name = name))
+            .detail(t!("desktop.bar.closeDetail"))
+            .danger()
+            .action(t!("desktop.bar.closeAction"))
+            .run(move |_, _, cx| {
+                if crate::window::is_driven() {
+                    Toast::new("a script drives the program: no game is closed").warning().key(MESSAGE).show(cx);
+                    return None;
+                }
+                let game = game.clone();
+                Some(cx.spawn(async move |_| task::attempt(move || games::force_close_game(&game)).await))
+            })
+            .then(window, cx, move |_, cx| {
+                let _ = this.update(cx, |launch, cx| launch.watch_game(cx));
+            });
     }
 
     /// After a game update, says once which Arknights Mods a start will leave out.
@@ -70,7 +120,7 @@ impl Launch {
     }
 
     pub fn start(&mut self, request: LaunchRequest, cx: &mut Context<Self>) {
-        let Some(game) = self.game.clone().filter(|_| self.work.is_none()) else { return };
+        let Some(game) = self.game.clone().filter(|_| self.work.is_none() && !self.is_running()) else { return };
         // The made-up profiles name the games of this PC.
         if crate::window::is_driven() {
             return Toast::new("a script drives the program: no game is started").warning().key(MESSAGE).show(cx);
@@ -84,6 +134,9 @@ impl Launch {
             let _ = this.update(cx, |launch, cx| {
                 launch.work = None;
                 let shown = launch.game.as_ref() == Some(&game);
+                if shown {
+                    launch.watch_game(cx);
+                }
                 match result {
                     Ok(done) => {
                         launch::remember(&game, request);
@@ -115,7 +168,7 @@ impl Launch {
     }
 
     fn set_loader(&mut self, loader: String, enabled: bool, cx: &mut Context<Self>) {
-        let Some(game) = self.game.clone().filter(|_| self.work.is_none()) else { return };
+        let Some(game) = self.game.clone().filter(|_| self.work.is_none() && !self.is_running()) else { return };
         self.work = Some(Work::Switching);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -132,7 +185,7 @@ impl Launch {
     }
 
     fn menu(&self, others: Vec<LaunchOption>, loaders: LaunchLoaders, cx: &mut Context<Self>) -> Menu {
-        let busy = self.work.is_some();
+        let busy = self.work.is_some() || self.is_running();
         let mut menu = Menu::new();
         if !loaders.switches.is_empty() {
             menu = menu.heading(t!("games.launch.loadersTitle")).items(loaders.switches.into_iter().map(|loader| {
@@ -161,6 +214,16 @@ impl Render for Launch {
         let switching = cx.session().read(cx).switching().is_some();
         let busy = self.work.is_some() || game.is_none() || switching;
         let game = game.unwrap_or_default();
+        if self.is_running() && !switching {
+            return SplitButton::new("launch", t!("desktop.bar.running"))
+                .icon(Lucide::Gamepad2)
+                .disabled(true)
+                .action(
+                    t!("desktop.bar.forceClose"),
+                    Lucide::X,
+                    cx.listener(move |launch, _, window, cx| launch.ask_to_close(&game.name, window, cx)),
+                );
+        }
         let mut options = launch::options(&game).to_vec();
         let place = options.iter().position(|option| option.request == self.preferred).unwrap_or(0);
         let main = options.remove(place);
