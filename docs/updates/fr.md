@@ -1,5 +1,52 @@
 # Notes de version de Mira
 
+## v2.1.1
+
+### Mira
+
+- **Nouveauté** Choisissez Steam Input ou XInput direct pour chaque jeu. Dans Silver Palace, vous pouvez aussi utiliser une DualSense ou une DualSense Edge comme manette Xbox.
+- **Amélioration** Configurez le suivi du temps de jeu Steam pour plusieurs jeux à la fois. Avec Spacewar, le temps de jeu simultané ne compte qu’une fois. Si Steam n’a pas les droits requis, le suivi reste actif sans l’overlay en jeu.
+- **Correctif** Le décompte Steam s’arrête désormais même si un processus de Silver Palace se bloque à la fermeture.
+- **Correctif** Wuthering Waves reconnaît la nouvelle structure de WWMI DX12 et ne signale plus à tort l’absence de dxil.dll lors de la mise à jour ou de l’activation.
+- **Correctif** Arknights vérifie à nouveau les mods ignorés et réutilise les paquets installés conformes au manifeste de mise à jour.
+
+### Composants intégrés
+
+<details>
+<summary>EFF · 2.0.40.16 → 2.0.44.16</summary>
+
+- **Correctif** Correction des noms de personnages et des remplacements de matériaux. Les raccourcis des mods ne s’appliquent que lorsque le personnage concerné est visible.
+
+</details>
+
+<details>
+<summary>WWMI DX12 · 2026.12.1.18 → 2026.12.2.19</summary>
+
+- **Amélioration** Mise à jour des correspondances de textures et correction de l’affichage lorsque plusieurs ressources utilisent des parties distinctes d’un même tampon.
+
+</details>
+
+<details>
+<summary>XXMI Vulkan · 4.3.0.93 → 4.5.0.93</summary>
+
+- **Amélioration** Amélioration de la détection des shaders et correction des déformations du squelette et des poids de mélange entre deux rendus successifs.
+
+</details>
+
+<details>
+<summary>APMI · 0.5.0 → 0.6.0</summary>
+
+- **Amélioration** Les scripts d’Azur Promilia indiquent désormais la version 0.6.0 aux mods.
+
+</details>
+
+<details>
+<summary>Outils Arknights · f9213543 → 1e82eb6f</summary>
+
+- **Correctif** Si le jeu utilise un format de squelette différent, la conversion conserve l’encodage Spine du mod pour éviter un échec au lancement.
+
+</details>
+
 ## v2.1.0
 
 ### Mira
@@ -99,51 +146,5 @@
 <summary>EFMR · 1.1.0.286 → 1.1.0.289</summary>
 
 - **Correctif** La manette reste active dans les menus pendant un changement de tenue et les armes gardent leurs détails une fois rééquipées.
-
-</details>
-
-## v2.0.1
-
-### Mira
-
-- **Nouveauté** Mira prend en charge Silver Palace et Azur Promilia, ainsi que les mods de Neverness to Everness via Aurora.
-- **Nouveauté** Réglez la mise à l’échelle, la génération d’images et le DLSS 5 dans les options graphiques.
-- **Amélioration** Mira démarre plus vite et affiche plus rapidement les personnages et les aperçus d’Arknights.
-- **Amélioration** Après une mise à jour d’Arknights, vérifiez et adaptez en une fois tous les mods concernés.
-
-### Composants intégrés
-
-<details>
-<summary>EFMR · 1.1.0.277 → 1.1.0.286</summary>
-
-- **Amélioration** Déplacez des éléments et réglez les couleurs à la manette, avec un rendu plus fluide quand plusieurs personnages sont à l’écran.
-
-</details>
-
-<details>
-<summary>EFF · 2.0.37.14 → 2.0.39.14</summary>
-
-- **Nouveauté** Déclenchez des interactions 3D en monde ouvert avec le clavier ou les boutons latéraux de la souris.
-
-</details>
-
-<details>
-<summary>WWMI DX12 · 2026.12.0.11 → 2026.12.1.12</summary>
-
-- **Correctif** Correction des scintillements, des textures mal placées et des expressions figées sur certains personnages.
-
-</details>
-
-<details>
-<summary>XXMI Vulkan · 4.0.1.82 → 4.3.0.88</summary>
-
-- **Correctif** Les modèles masqués respectent désormais l’état des mods lorsque le lancer de rayons est activé.
-
-</details>
-
-<details>
-<summary>Outils Arknights · ad10ca31 → dca94bd9</summary>
-
-- **Amélioration** Le décodage des animations et l’export sans perte sont plus rapides, et les grandes images consomment moins de mémoire.
 
 </details>

@@ -1,5 +1,52 @@
 # Mira release notes
 
+## v2.1.1
+
+### Mira
+
+- **New** Choose Steam Input or direct XInput per game. Silver Palace can also use a DualSense or DualSense Edge as an Xbox controller.
+- **Improved** Set up Steam playtime tracking for several games at once. Games sharing Spacewar count overlapping time once. If Steam lacks the required privileges, playtime is still tracked without the in-game overlay.
+- **Fixed** Steam playtime now stops when a Silver Palace process stalls during shutdown.
+- **Fixed** Wuthering Waves now recognises the new WWMI DX12 layout and no longer reports a missing dxil.dll during updates or setup.
+- **Fixed** Arknights rechecks previously skipped mods and reuses installed bundles that match the update manifest.
+
+### Bundled components
+
+<details>
+<summary>EFF · 2.0.40.16 → 2.0.44.16</summary>
+
+- **Fixed** Corrected character names and material overrides. Mod hotkeys now apply only when the corresponding character is on screen.
+
+</details>
+
+<details>
+<summary>WWMI DX12 · 2026.12.1.18 → 2026.12.2.19</summary>
+
+- **Improved** Updated texture matches and corrected rendering when several resources use different ranges of one buffer.
+
+</details>
+
+<details>
+<summary>XXMI Vulkan · 4.3.0.93 → 4.5.0.93</summary>
+
+- **Improved** Improved shader matching and fixed skinning and blend weights across consecutive draws.
+
+</details>
+
+<details>
+<summary>APMI · 0.5.0 → 0.6.0</summary>
+
+- **Improved** The Azur Promilia scripts now report version 0.6.0 to mods.
+
+</details>
+
+<details>
+<summary>Arknights Tools · f9213543 → 1e82eb6f</summary>
+
+- **Fixed** Preserved the mod’s Spine encoding when the game uses a different skeleton format, preventing launch failures after conversion.
+
+</details>
+
 ## v2.1.0
 
 ### Mira
@@ -99,51 +146,5 @@
 <summary>EFMR · 1.1.0.286 → 1.1.0.289</summary>
 
 - **Fixed** Controllers keep working in menus during outfit changes, and weapons retain detail after reattachment.
-
-</details>
-
-## v2.0.1
-
-### Mira
-
-- **New** Added Silver Palace and Azur Promilia, plus Aurora mod support for Neverness to Everness.
-- **New** Configure upscaling, frame generation and DLSS 5 in Graphics Enhancement.
-- **Improved** Mira starts faster and loads character lists and Arknights previews sooner.
-- **Improved** Check and adapt affected Arknights mods in one go after a game update.
-
-### Bundled components
-
-<details>
-<summary>EFMR · 1.1.0.277 → 1.1.0.286</summary>
-
-- **Improved** Use a controller to drag items and adjust colors, with less rendering overhead in crowded scenes.
-
-</details>
-
-<details>
-<summary>EFF · 2.0.37.14 → 2.0.39.14</summary>
-
-- **New** Trigger 3D interactions in the open world with the keyboard or side mouse buttons.
-
-</details>
-
-<details>
-<summary>WWMI DX12 · 2026.12.0.11 → 2026.12.1.12</summary>
-
-- **Fixed** Fixed flickering mods, misplaced textures and frozen expressions on some characters.
-
-</details>
-
-<details>
-<summary>XXMI Vulkan · 4.0.1.82 → 4.3.0.88</summary>
-
-- **Fixed** Hidden models now respect mod toggles when ray tracing is on.
-
-</details>
-
-<details>
-<summary>Arknights Tools · ad10ca31 → dca94bd9</summary>
-
-- **Improved** Faster animation decoding and lossless image export, with lower memory use for large images.
 
 </details>
