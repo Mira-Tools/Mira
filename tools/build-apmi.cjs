@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, '..');
 const source = path.join(root, 'native/apmi-package');
 const REPOSITORY = 'https://github.com/myparsleycat/APMI-Package';
 // Upstream gives a release its number while packaging, so the commit does not carry it. Change both together.
-const RELEASE = { version: '0.5.0', commit: 'bdd7c92faf29c17b545cf96c7925a665f0fbf108' };
+const RELEASE = { version: '0.6.0', commit: '50513cb0a3c4871d39e5b5b5c49885e1a2c36f99' };
 const MAIN = 'Core/APMI/main.ini';
 
 function git(...args) {
