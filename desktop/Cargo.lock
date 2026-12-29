@@ -6216,7 +6216,7 @@ checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
 name = "qaqr"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -6238,7 +6238,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -6296,7 +6296,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-site-browser"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "log",
@@ -6308,7 +6308,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-ui"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6329,7 +6329,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-ui-arknights"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6344,7 +6344,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-ui-downloads"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6357,7 +6357,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-ui-extras"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6369,7 +6369,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-ui-library"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -6383,7 +6383,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-ui-overlay"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -6399,7 +6399,7 @@ dependencies = [
 
 [[package]]
 name = "qaqr-ui-settings"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
