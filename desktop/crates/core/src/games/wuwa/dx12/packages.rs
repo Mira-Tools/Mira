@@ -86,6 +86,14 @@ pub(super) fn newer(left: &str, right: &str) -> bool {
     compare_versions(left, right).is_gt()
 }
 
+/// Starting with 2026.12.2 the add-on gets its validator from dxcompiler.dll.
+pub(super) fn addon_resources(version: &str) -> impl Iterator<Item = &'static str> {
+    let separate_validator = newer("2026.12.2", version).then_some("wwmi_dx12/dxc/dxil.dll");
+    ["wwmi_dx12/IbVbHash.cso", "wwmi_dx12/BufCopy.cso", "wwmi_dx12/dxc/dxcompiler.dll"]
+        .into_iter()
+        .chain(separate_validator)
+}
+
 impl PackageInfo {
     /// Lets only the official download of exactly that version through.
     fn checked(self, component: Dx12Component) -> Result<Self> {
@@ -264,7 +272,7 @@ impl Packages {
         };
         let files = match component {
             Dx12Component::Reshade => unpack_reshade(&bytes)?,
-            Dx12Component::Addon => unpack_addon(&bytes)?,
+            Dx12Component::Addon => unpack_addon(&bytes, &info.version)?,
         };
 
         let folder = self.cache_dir.join("verify").join(component.id()).join(&info.version);
@@ -446,7 +454,7 @@ fn unpack_reshade(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(vec![(RESHADE.into(), library), ("wwmi_dx12/licenses/ReShade-LICENSE.md".into(), license)])
 }
 
-fn unpack_addon(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+fn unpack_addon(bytes: &[u8], version: &str) -> Result<Vec<(String, Vec<u8>)>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for index in 0..archive.len() {
@@ -461,14 +469,7 @@ fn unpack_addon(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         entry.take(LIMIT).read_to_end(&mut contents)?;
         files.push((name, contents));
     }
-    for name in [
-        ADDON,
-        "wwmi_dx12/IbVbHash.cso",
-        "wwmi_dx12/BufCopy.cso",
-        "wwmi_dx12/dxc/dxcompiler.dll",
-        "wwmi_dx12/dxc/dxil.dll",
-        "wwmi_dx12/LICENSE",
-    ] {
+    for name in addon_resources(version).chain([ADDON, "wwmi_dx12/LICENSE"]) {
         ensure!(files.iter().any(|(file, _)| file == name), text!("archiveFileMissing", name = name));
     }
     Ok(files)
@@ -570,7 +571,18 @@ mod tests {
         }
         let mut files = addon_files("");
         files.push(("wwmi_dx12/../evil.dll".into(), library("")));
-        assert!(unpack_addon(&archive(&files)).is_err());
-        assert!(unpack_addon(&archive(&addon_files("")[1..])).is_err());
+        assert!(unpack_addon(&archive(&files), "2026.12.2").is_err());
+        assert!(unpack_addon(&archive(&addon_files("")[1..]), "2026.12.2").is_err());
+    }
+
+    #[test]
+    fn the_compiler_supplies_the_validator_from_december_build_two() {
+        let mut files = addon_files("");
+        files.retain(|(name, _)| name != "wwmi_dx12/dxc/dxil.dll");
+        let bytes = archive(&files);
+        assert!(unpack_addon(&bytes, "2026.12.1.18").is_err());
+        assert!(unpack_addon(&bytes, "2026.12.2").is_ok());
+        files.retain(|(name, _)| name != "wwmi_dx12/dxc/dxcompiler.dll");
+        assert!(unpack_addon(&archive(&files), "2026.12.2").is_err());
     }
 }

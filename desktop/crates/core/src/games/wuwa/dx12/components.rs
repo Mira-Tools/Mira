@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::{
-    Dx12Paths,
+    Dx12Paths, Dx12Status,
     packages::{ADDON, Fork, Package, RESHADE, Versions, default_package, is_version},
 };
 use crate::{
@@ -345,8 +345,8 @@ impl Components {
     }
 
     /// Installs what is missing, or turns the manager's own files off. Returns what to tell the user.
-    pub fn toggle(&self, paths: &Dx12Paths, enabled: bool, versions: &dyn Versions, steps: Steps) -> Result<Vec<String>> {
-        let Some(places) = Places::of(paths) else { bail!(text!("gameExecutableRequired")) };
+    pub fn toggle(&self, state: &Dx12Status, enabled: bool, versions: &dyn Versions, steps: Steps) -> Result<Vec<String>> {
+        let Some(places) = Places::of(&state.paths) else { bail!(text!("gameExecutableRequired")) };
         let previous = self.ownership(places.game_root)?;
         let mut record = previous.clone();
         let mut operations = Vec::new();
@@ -356,9 +356,7 @@ impl Components {
                 let package = versions.official(Dx12Component::Reshade)?;
                 plan_install(&places, Dx12Component::Reshade, package, &mut record, &mut operations)?;
             }
-            let resources = ["IbVbHash.cso", "BufCopy.cso", "dxc/dxcompiler.dll", "dxc/dxil.dll"];
-            let complete = resources.iter().all(|name| places.win64.join("wwmi_dx12").join(name).exists());
-            if !targets[1].exists() || !complete {
+            if !targets[1].exists() || state.checks.iter().any(|check| check.id == "resources" && !check.ok) {
                 let package = match versions.fork() {
                     Some(fork) => fork.package()?,
                     None => versions.official(Dx12Component::Addon)?,

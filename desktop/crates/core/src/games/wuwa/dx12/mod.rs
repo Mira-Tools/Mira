@@ -359,19 +359,23 @@ impl Service {
         };
         check("addon", text!("addonTitle"), ok, message);
 
-        let required = ["IbVbHash.cso", "BufCopy.cso", "dxc/dxcompiler.dll", "dxc/dxil.dll"].map(|name| format!("wwmi_dx12/{name}"));
-        let missing: Vec<&str> = required
-            .iter()
+        let mut sources = BTreeMap::new();
+        for component in Dx12Component::ALL {
+            sources.insert(component, self.components.describe(&paths, component, self.versions.version(component))?);
+        }
+        let addon = &sources[&Dx12Component::Addon];
+        let version = match addon.origin {
+            Origin::User => addon.path.as_deref().and_then(crate::system::windows::file_version).map(|v| v.text()).unwrap_or_default(),
+            _ => addon.version.clone(),
+        };
+        let missing: Vec<&str> = packages::addon_resources(&version)
             .filter(|name| !win64.as_ref().is_some_and(|folder| folder.join(name).is_file()))
-            .map(String::as_str)
             .collect();
         let message =
             if missing.is_empty() { text!("runtimeResourcesComplete") } else { text!("missingResources", path = missing.join("、")) };
         check("resources", text!("runtimeResourcesTitle"), missing.is_empty(), message);
 
-        let mut sources = BTreeMap::new();
-        for component in Dx12Component::ALL {
-            let source = self.components.describe(&paths, component, self.versions.version(component))?;
+        for (component, source) in &sources {
             let message = match source.origin {
                 Origin::Managed if !source.active => Some(text!("bundledComponentDisabled")),
                 Origin::Missing if paths.game_root.is_some() => Some(text!("bundledComponentMissing")),
@@ -381,7 +385,6 @@ impl Service {
             if let (Some(check), Some(message)) = (own, message) {
                 check.message = message;
             }
-            sources.insert(component, source);
         }
         let fork = self.versions.fork();
         let on_fork = is_fork(fork.as_ref(), &sources[&Dx12Component::Addon]);
@@ -444,7 +447,7 @@ impl Service {
                     },
                     commit: &|| self.host.save_enabled(enabled),
                 };
-                let notes = self.components.toggle(&state.paths, enabled, &*self.versions, steps)?;
+                let notes = self.components.toggle(&state, enabled, &*self.versions, steps)?;
                 if !notes.is_empty() {
                     message = format!("{message} {}", notes.join("；"));
                 }
@@ -897,6 +900,23 @@ pub(in crate::games::wuwa) mod tests {
         fixture.state.unsaved.store(true, SeqCst);
         assert!(fixture.service.set_enabled(false).unwrap_err().to_string().starts_with("not saved"));
         assert!(fixture.service.status().unwrap().ready);
+    }
+
+    #[test]
+    fn a_current_addon_needs_no_separate_dxil_library_on_install_or_recheck() {
+        let fixture = Fixture::new();
+        let mut build = fixture.fork("current", "2026.12.2.18");
+        build.files.remove("wwmi_dx12/dxc/dxil.dll");
+        build.manifest.files.remove("wwmi_dx12/dxc/dxil.dll");
+        *lock(&fixture.state.fork) = Some(build);
+        assert!(fixture.service.set_enabled(true).unwrap().ready);
+        assert!(!fixture.win64("wwmi_dx12/dxc/dxil.dll").exists());
+        *lock(&fixture.state.fork) = None;
+        lock(&fixture.state.asked).clear();
+        assert!(fixture.service.set_enabled(true).unwrap().ready);
+        assert!(lock(&fixture.state.asked).is_empty());
+        fs::remove_file(fixture.win64("wwmi_dx12/dxc/dxcompiler.dll")).unwrap();
+        assert!(!fixture.service.status().unwrap().ready);
     }
 
     #[test]
