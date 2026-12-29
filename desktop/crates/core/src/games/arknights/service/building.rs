@@ -22,7 +22,7 @@ use super::{
         bundle_cache::{self, BuildState, Target},
         component,
         deployment::{self, Deploy, ModEntry},
-        files,
+        files, game_bundles,
         launch_option::{self, LaunchOption},
         layout::write_new,
         quality,
@@ -172,25 +172,48 @@ pub fn shutdown() {
 /// The version of the game's newest bundles, empty when unknown: the newest list of hot updates,
 /// as the tools pick it.
 pub fn game_version(game: &Path) -> String {
-    let data = game.parent().unwrap_or(game).join("Arknights_Data");
-    let versions = ["PersistentData/Bundles", "StreamingAssets/AB/Windows"]
-        .map(|root| listed_version(&files::join(&data, root).join("hot_update_list.json")).unwrap_or_default());
-    versions.into_iter().max().unwrap_or_default()
+    game_revision(game).0
 }
 
-fn listed_version(file: &Path) -> Option<String> {
-    static KNOWN: Mutex<Option<HashMap<PathBuf, (Stat, String)>>> = Mutex::new(None);
+type Revision = (String, Option<String>);
+
+fn game_revision(game: &Path) -> Revision {
+    let data = game.parent().unwrap_or(game).join("Arknights_Data");
+    let [downloaded, installed] = ["PersistentData/Bundles", "StreamingAssets/AB/Windows"]
+        .map(|root| listed_version(&files::join(&data, root).join("hot_update_list.json")).unwrap_or_default());
+    if game_bundles::older(&downloaded.0, &installed.0) { installed } else { downloaded }
+}
+
+fn listed_version(file: &Path) -> Option<Revision> {
+    static KNOWN: Mutex<Option<HashMap<PathBuf, (Stat, Revision)>>> = Mutex::new(None);
+    // The standard lists identify the resource manifest in their first entry.
     static VERSION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^\s*\{\s*"versionId"\s*:\s*"([^"]+)""#).expect("a valid pattern")
+        Regex::new(r#"^\s*\{\s*"versionId"\s*:\s*"([^"\\]+)"\s*,\s*"abInfos"\s*:\s*\[\s*\{\s*"name"\s*:\s*"([0-9A-Fa-f]{32}\.idx)""#)
+            .expect("a valid pattern")
     });
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let now = stat::read(file).ok()??;
     if let Some((_, version)) = known().get_or_insert_default().get(file).filter(|(stat, _)| *stat == now) {
         return Some(version.clone());
     }
-    let mut head = Vec::new();
-    fs::File::open(file).ok()?.take(256).read_to_end(&mut head).ok()?;
-    let version = VERSION.captures(&String::from_utf8_lossy(&head)).map(|found| found[1].to_owned()).unwrap_or_default();
+    let mut input = fs::File::open(file).ok()?;
+    let mut head = Vec::with_capacity(256);
+    input.by_ref().take(256).read_to_end(&mut head).ok()?;
+    // Most lists start with the version. If a client writes its fields in a
+    // different order, let serde skip the large file list without storing it.
+    let version = if let Some(found) = VERSION.captures(&String::from_utf8_lossy(&head)) {
+        (found[1].to_owned(), Some(found[2].to_ascii_lowercase()))
+    } else {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Header {
+            version_id: Value,
+            manifest_name: Option<String>,
+        }
+        input.read_to_end(&mut head).ok()?;
+        let header: Header = serde_json::from_slice(head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&head)).ok()?;
+        (game_bundles::version_text(header.version_id)?, header.manifest_name.map(|name| name.to_ascii_lowercase()))
+    };
     known().get_or_insert_default().insert(file.to_path_buf(), (now, version.clone()));
     Some(version)
 }
@@ -295,7 +318,9 @@ impl SavedCheck {
 /// A check is made again when the game's bundles or the tools change; a build in between records
 /// its own result.
 fn binding_signature(game: &Path) -> Result<String> {
-    let mut parts = vec![text(game).to_lowercase(), game_version(game), build_generation()?];
+    let (version, manifest) = game_revision(game);
+    let mut parts = vec![text(game).to_lowercase(), version, build_generation()?];
+    parts.extend(manifest);
     if partial_bindings() {
         parts.push("partial".into());
     }
@@ -417,10 +442,12 @@ fn prepare(start: Option<Start<'_>>) -> Result<(PreparedLoader, Option<Value>)> 
     ensure!(!component::is_running()?, t!("arknights.errors.gameRunning"));
     initialize();
     let entries = enabled_entries()?;
+    let (game_version, game_manifest) = game_revision(game);
     let mut target = Target {
         generation: build_generation()?,
         game_path: text(game),
-        game_version: game_version(game),
+        game_version,
+        game_manifest,
         partial_bindings: partial_bindings(),
         matching_bundle_files: component::supports(MATCHING_FILES),
         resource_fingerprint: String::new(),
@@ -515,7 +542,7 @@ fn rebuild_reasons(state: Option<&BuildState>, target: &Target, rejected: bool) 
     if state.game_path != target.game_path {
         reasons.push("gamePathChanged");
     }
-    if state.game_version.as_deref().unwrap_or_default() != target.game_version {
+    if state.game_version.as_deref().unwrap_or_default() != target.game_version || state.game_manifest != target.game_manifest {
         reasons.push("gameUpdated");
     }
     if state.resource_fingerprint.as_deref() != Some(target.resource_fingerprint.as_str()) {
@@ -556,8 +583,10 @@ fn build(
     let token = job_token(job);
     let mut built = ask_worker(&request, Some(&token), Some(job))?;
     job.progress(JobProgress::phase("desktop.arknights.verifyingBundles"));
+    let (version, manifest) = game_revision(Path::new(&target.game_path));
     let same = !state::with(|state| state.pending)
         && build_generation()? == target.generation
+        && version == target.game_version && manifest == target.game_manifest
         && deployment::fingerprint(&places.destination) == target.resource_fingerprint;
     ensure!(same, t!("arknights.errors.changed"));
     let skipped = skipped_mods(&built);

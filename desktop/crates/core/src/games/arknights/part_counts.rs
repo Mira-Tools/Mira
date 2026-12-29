@@ -29,11 +29,17 @@ pub struct Roster {
     portraits: HashMap<String, Vec<Version>>,
 }
 
+fn portrait_id(key: &str) -> Option<String> {
+    static PORTRAIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^avg/characters/(?:avg(?:new)?_(?:char_)?|char_)([0-9]+_[a-z0-9]+)(?:_[^/]*)?\.ab$")
+            .expect("a valid pattern")
+    });
+    let found = PORTRAIT.captures(key)?;
+    Some(format!("char_{}", &found[1]))
+}
+
 impl Roster {
     pub fn new(library: &Path, listings: &Listings) -> Result<Self> {
-        static PORTRAIT: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^avg/characters/(?:avg(?:new)?|char)_([0-9]+_[a-z0-9]+)_[0-9]+\.ab$").expect("a valid pattern")
-        });
         let keys: HashMap<String, String> = store::with(|database| {
             let mut query = database.prepare_cached("SELECT owner,value FROM preferences WHERE field='arknights-part'")?;
             let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -51,8 +57,8 @@ impl Roster {
                 })
                 .collect();
             for version in &versions {
-                if let Some(found) = PORTRAIT.captures(&version.0) {
-                    portraits.entry(format!("char_{}", &found[1])).or_default().push(version.clone());
+                if let Some(id) = portrait_id(&version.0) {
+                    portraits.entry(id).or_default().push(version.clone());
                 }
             }
             local.insert(root.clone(), versions);
@@ -68,17 +74,20 @@ impl Roster {
         if entry.root.parent() != Some(&layout::operator_base(&self.library)) {
             return None;
         }
-        let mut seen = HashSet::new();
+        let mut portrait_ids = HashSet::new();
         let ids: Vec<String> = aliases
             .iter()
             .flat_map(|alias| OPERATOR.find_iter(&alias.to_lowercase()).map(|id| id.as_str().to_owned()).collect::<Vec<_>>())
-            .filter(|id| seen.insert(id.clone()))
+            .filter(|id| portrait_ids.insert(id.clone()))
             .collect();
         let mut seen = HashSet::new();
         let original_parts: Vec<String> =
             ids.iter().filter_map(|id| originals.get(id)).flatten().filter(|key| seen.insert(*key)).cloned().collect();
         let own = self.local.get(&entry.root).into_iter();
-        let versions = own.chain(ids.iter().filter_map(|id| self.portraits.get(id))).flatten();
+        // Some story names predate the operator's current id. The catalogue
+        // already resolved their ownership, so use its exact portrait keys.
+        portrait_ids.extend(original_parts.iter().filter(|key| key.starts_with("avg/")).filter_map(|key| portrait_id(key)));
+        let versions = own.chain(portrait_ids.iter().filter_map(|id| self.portraits.get(id))).flatten();
         let (part_count, enabled_part_count) =
             count(&original_parts, versions.map(|(key, enabled)| (key.as_str(), *enabled)));
         Some(CharacterParts { part_count, enabled_part_count, original_parts })
@@ -110,5 +119,12 @@ mod tests {
         let originals = ["a".to_owned(), "b".to_owned()];
         let versions = [("a", true), ("a", false), ("c", true), ("?raw", true), ("audio/x", true)];
         assert_eq!(count(&originals, versions), (5, 2));
+    }
+
+    #[test]
+    fn portrait_names_include_alternate_prefixes_but_never_match_by_number_alone() {
+        assert_eq!(portrait_id("avg/characters/avgnew_char_1013_spchen_1.ab").as_deref(), Some("char_1013_spchen"));
+        assert_eq!(portrait_id("avg/characters/char_1013_chen2.ab").as_deref(), Some("char_1013_chen2"));
+        assert_eq!(portrait_id("avg/characters/avg_npc_1013_1.ab"), None);
     }
 }

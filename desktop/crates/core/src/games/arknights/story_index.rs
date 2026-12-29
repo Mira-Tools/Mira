@@ -6,7 +6,6 @@
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
-    fs,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
@@ -14,16 +13,12 @@ use indexmap::IndexMap;
 
 use super::{
     appearance::{Subject, SubjectCategory},
-    art, files,
+    art, catalogue_cache,
     resource_groups::{BundlePart, logical_key},
-    service, stat,
+    service,
 };
-use crate::{
-    json_store,
-    mods::store,
-    prelude::*,
-    support::{collate, hash, js},
-};
+use crate::{prelude::*, support::collate};
+use catalogue_cache::save;
 
 /// The stories each picture of an album appears in, by the texture's name.
 pub type Album = IndexMap<String, Vec<String>>;
@@ -137,43 +132,16 @@ fn current() -> MutexGuard<'static, Option<Arc<Reading>>> {
 /// The game and what identifies its version. Nothing without a game.
 fn version() -> Option<(PathBuf, String)> {
     let game = service::paths().game.filter(|game| game.exists())?;
-    let stamps = ["PersistentData/Bundles", "StreamingAssets/AB/Windows"].map(|folder| {
-        let list = game.with_file_name("Arknights_Data").join(folder).join("hot_update_list.json");
-        let stat = stat::read(&list).ok().flatten()?;
-        Some(format!("{}/{}/{}/{}", stat.file, stat.size, stat.modified_ns, stat.changed_ns))
-    });
-    let identity = json!([game.to_string_lossy().to_lowercase(), stamps[0], stamps[1], service::tools_stamp()]);
-    let key = hash::sha256(js::stringify(&identity))[..20].to_owned();
+    let key = catalogue_cache::key(&game);
     Some((game, key))
 }
 
 fn cache_file(game: &Path) -> Result<PathBuf> {
-    let file = store::directory().join("cache").join("arknights").join("story-index-v1.json");
-    files::assert_outside_game(&file, Some(game))?;
-    Ok(file)
+    catalogue_cache::file(game, "story-index-v1.json")
 }
 
-/// The kept file. `data` is the catalogue as text and `hash` its digest.
-#[derive(Serialize, Deserialize)]
-struct Record {
-    key: String,
-    hash: String,
-    data: String,
-}
-
-/// A missing, incomplete or outdated file is as good as none.
 fn load(file: &Path, key: &str) -> Option<StoryCatalogue> {
-    let record: Record = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
-    if record.key != key || hash::sha256(&record.data) != record.hash {
-        return None;
-    }
-    serde_json::from_str(&record.data).ok()
-}
-
-fn save(file: &Path, key: &str, data: &Value) -> Result<()> {
-    let data = js::stringify(data);
-    let record = Record { key: key.to_owned(), hash: hash::sha256(&data), data };
-    json_store::write(file, &record)
+    catalogue_cache::load(file, key)
 }
 
 impl Reading {
@@ -304,6 +272,7 @@ pub fn subject_refs(index: &StoryCatalogue, subjects: &[Subject], bundles: &[Bun
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     const ALBUM: &str = "avg/imgs/avg_img_20_0.ab";
     const PORTRAIT: &str = "avg/characters/avg_1013_spchen_1.ab";

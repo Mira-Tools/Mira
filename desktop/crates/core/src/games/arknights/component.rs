@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -68,24 +68,33 @@ pub struct ComponentState {
     pub component_error: Option<String>,
 }
 
-pub fn package() -> Result<Package> {
+pub fn package() -> Result<Arc<Package>> {
     #[cfg(test)]
     if let Some(tools) = worker::fake::tools() {
-        return Ok(Package { root: PathBuf::new(), manifest: json!({ "capabilities": tools.capabilities() }) });
+        return Ok(Arc::new(Package { root: PathBuf::new(), manifest: json!({ "capabilities": tools.capabilities() }) }));
     }
     read_package(&paths::components_dir().join("arknights-tools"))
 }
 
-fn read_package(root: &Path) -> Result<Package> {
+fn read_package(root: &Path) -> Result<Arc<Package>> {
+    // Capability probes share the parsed inventory. Each executable is still
+    // verified independently by Package::file before it is used.
+    static KNOWN: Mutex<Option<(Stat, Arc<Package>)>> = Mutex::new(None);
     let file = root.join("component.json");
-    ensure!(file.exists(), t!("arknights.errors.componentMissing"));
-    files::assert_no_links(root)?;
+    let Some(now) = stat::read(&file)? else { bail!(t!("arknights.errors.componentMissing")) };
+    files::assert_no_links(&file)?;
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, package)) = known.as_ref().filter(|(stamp, package)| *stamp == now && package.root == root) {
+        return Ok(package.clone());
+    }
     let manifest: Value = serde_json::from_slice(&fs::read(file)?)?;
     let valid = manifest["protocol"] == 1
         && manifest["source"].as_str().is_some_and(|source| crate::install::mi_forks::matches_source(source, SOURCE))
         && manifest["files"].is_object();
     ensure!(valid, t!("arknights.errors.componentInvalid"));
-    Ok(Package { root: root.to_path_buf(), manifest })
+    let package = Arc::new(Package { root: root.to_path_buf(), manifest });
+    *known = Some((now, package.clone()));
+    Ok(package)
 }
 
 /// Whether the installed tools can do something. False without tools.
@@ -217,6 +226,10 @@ mod tests {
         assert!(package.has("a-v1") && !package.has("b-v1"));
         assert_eq!(package.file(LOADER).unwrap(), root.join("loader").join("ArkLoader.exe"));
         assert!(package.file(RUNTIME).is_err());
+        let mut updated = manifest.clone();
+        updated["capabilities"] = json!(["new-capability"]);
+        fs::write(root.join("component.json"), updated.to_string()).unwrap();
+        assert!(read_package(&root).unwrap().has("new-capability"));
         fs::write(root.join("loader").join("ArkLoader.exe"), "another").unwrap();
         assert!(package.file(LOADER).is_err());
     }

@@ -8,6 +8,7 @@ pub mod art_cover;
 pub mod bundle_cache;
 pub mod bundle_selection;
 pub mod catalog;
+mod catalogue_cache;
 pub mod comparison_window;
 pub mod component;
 pub mod content_types;

@@ -307,6 +307,11 @@ impl Tidy<'_> {
 /// original was made, which finds the bindings they need.
 fn adopt_copy(directory: &Path, owner: &str, identity: &str) -> Result<bool> {
     static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{16}$").expect("a valid pattern"));
+    // An import can already have bindings before it has been filed. A matching
+    // resource folder in an older library must not substitute its part or owner.
+    if store::text(owner, BINDING_FIELD)?.is_some() {
+        return Ok(false);
+    }
     let folders = files::read_folder(&directory.join("resources")).unwrap_or_default().into_iter();
     for mark in folders.filter(|child| child.kind == Kind::Folder && MARK.is_match(&child.name)) {
         let source: Option<String> = store::with(|database| {
@@ -514,6 +519,19 @@ mod tests {
         testing::{Library, OUTFIT},
     };
     use std::fs;
+
+    #[test]
+    fn own_bindings_take_precedence_over_a_copy_with_the_same_resource_folder() {
+        let library = Library::new();
+        let folder = library.add("干员/阿米娅/放错了/自制", &[("portrait.png", "avg/characters/avg_npc_1234_1.ab")]);
+        let owner = store::owner(&folder);
+        let bindings = store::text(&owner, BINDING_FIELD).unwrap().unwrap();
+        let old = store::owner(&library.root.join("previous"));
+        store::set(&old, BINDING_FIELD, bindings.as_str()).unwrap();
+        store::set(&old, filing::PART, "old.ab").unwrap();
+        assert!(!adopt_copy(&folder, &owner, "new").unwrap());
+        assert_eq!(store::text(&owner, filing::PART).unwrap(), None);
+    }
 
     #[test]
     fn a_library_tidied_by_hand_is_recognised() {

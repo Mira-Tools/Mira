@@ -4,7 +4,7 @@
 //! its files, with their content marks, in its hot update list.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     sync::{Arc, LazyLock, Mutex, PoisonError},
 };
@@ -32,7 +32,7 @@ struct UpdateList {
     ab_infos: Vec<BundleInfo>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BundleInfo {
     name: String,
@@ -47,7 +47,11 @@ impl BundleInfo {
     fn same_file(&self, other: &Self) -> bool {
         self.ab_size.is_some_and(|size| size > 0)
             && self.ab_size == other.ab_size
-            && self.md5.as_deref().zip(other.md5.as_deref()).is_some_and(|(a, b)| !a.is_empty() && a.eq_ignore_ascii_case(b))
+            && self
+                .md5
+                .as_deref()
+                .zip(other.md5.as_deref())
+                .is_some_and(|(a, b)| !a.is_empty() && a.eq_ignore_ascii_case(b))
     }
 }
 
@@ -57,25 +61,70 @@ struct Listing {
     names: indexmap::IndexMap<String, BundleInfo>,
 }
 
+fn parse_list(bytes: &[u8]) -> Option<Listing> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    // Keep the typed reader on the normal path. One incomplete row or a quoted
+    // size in an older list must not switch the entire root to untagged names.
+    let list = serde_json::from_slice::<UpdateList>(bytes).ok().or_else(|| {
+        let root: Value = serde_json::from_slice(bytes).ok()?;
+        let version_id = root["versionId"].clone();
+        let ab_infos = root["abInfos"]
+            .as_array()?
+            .iter()
+            .filter_map(|row| {
+                let name = row["name"].as_str()?.to_owned();
+                let ab_size = row["abSize"].as_u64().or_else(|| row["abSize"].as_str()?.parse().ok());
+                Some(BundleInfo {
+                    name,
+                    hash: row["hash"].as_str().map(str::to_owned),
+                    md5: row["md5"].as_str().map(str::to_owned),
+                    ab_size,
+                })
+            })
+            .collect();
+        Some(UpdateList { version_id, ab_infos })
+    })?;
+    let version = version_text(list.version_id)?;
+    let mut names = indexmap::IndexMap::with_capacity(list.ab_infos.len());
+    for info in list.ab_infos {
+        if let Some(key) = logical_key(&info.name) {
+            names.insert(key, info);
+        }
+    }
+    Some(Listing { version, names })
+}
+
+pub(super) fn version_text(value: Value) -> Option<String> {
+    match value {
+        Value::String(version) => Some(version),
+        Value::Number(version) if version.is_u64() || version.is_i64() => Some(version.to_string()),
+        _ => None,
+    }
+}
+
+/// Standard ids sort as timestamps. Numeric counters can grow by a digit.
+pub(super) fn older(left: &str, right: &str) -> bool {
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if numeric(left) && numeric(right) {
+        let (a, b) = (left.trim_start_matches('0'), right.trim_start_matches('0'));
+        (a.len(), a) < (b.len(), b)
+    } else {
+        left < right
+    }
+}
+
 /// What a root's list says. A root without a readable list holds its files under their plain
 /// names.
 fn listing(root: &Path) -> Option<Arc<Listing>> {
-    type Known = HashMap<PathBuf, ((u64, u128), Option<Arc<Listing>>)>;
+    type Known = HashMap<PathBuf, (stat::Stat, Option<Arc<Listing>>)>;
     static LISTINGS: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
     let file = root.join(LIST);
-    let stat = fs::metadata(&file).ok()?;
-    let modified = stat.modified().ok()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let stamp = (stat.len(), modified);
+    let stamp = stat::read(&file).ok()??;
     let mut listings = LISTINGS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, value)) = listings.get(root).filter(|known| known.0 == stamp) {
         return value.clone();
     }
-    let list: Option<UpdateList> = fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok());
-    let value = list.map(|list| {
-        let names = list.ab_infos.into_iter().filter_map(|info| Some((logical_key(&info.name)?, info)));
-        let version = list.version_id.as_str().map_or_else(|| list.version_id.to_string(), str::to_owned);
-        Arc::new(Listing { version, names: names.collect() })
-    });
+    let value = parse_list(&fs::read(&file).ok()?).map(Arc::new);
     if listings.len() > 8 {
         listings.clear();
     }
@@ -84,13 +133,16 @@ fn listing(root: &Path) -> Option<Arc<Listing>> {
 }
 
 /// The folders bundles are loaded from, the preferred one first.
-fn roots(game: &Path) -> Vec<PathBuf> {
+fn roots(game: &Path) -> Vec<(PathBuf, Option<Arc<Listing>>)> {
     let data = game.with_file_name("Arknights_Data");
     let downloaded = data.join("PersistentData").join("Bundles");
     let installed = data.join("StreamingAssets").join("AB").join("Windows");
-    match (listing(&downloaded), listing(&installed)) {
-        (Some(old), Some(current)) if old.version < current.version => vec![installed],
-        _ => vec![downloaded, installed],
+    let downloads = listing(&downloaded);
+    let install = listing(&installed);
+    if matches!((&downloads, &install), (Some(old), Some(current)) if older(&old.version, &current.version)) {
+        vec![(installed, install)]
+    } else {
+        vec![(downloaded, downloads), (installed, install)]
     }
 }
 
@@ -98,8 +150,8 @@ fn roots(game: &Path) -> Vec<PathBuf> {
 pub(super) fn unlisted(game: &Path, bundle: &str) -> bool {
     let Some(key) = logical_key(bundle) else { return false };
     let mut known = false;
-    for root in roots(game) {
-        if let Some(list) = listing(&root) {
+    for (root, listing) in roots(game) {
+        if let Some(list) = listing {
             if list.names.contains_key(&key) {
                 return false;
             }
@@ -115,24 +167,25 @@ pub(super) fn unlisted(game: &Path, bundle: &str) -> bool {
 /// The file the game loads for a logical bundle.
 pub fn game_bundle(game: &Path, bundle: &str) -> Option<PathBuf> {
     let key = logical_key(bundle)?;
-    let mut wanted: Option<BundleInfo> = None;
-    roots(game).into_iter().find_map(|root| {
-        let name = match listing(&root) {
+    let roots = roots(game);
+    let mut wanted = None;
+    roots.iter().find_map(|(root, listing)| {
+        let name = match listing {
             Some(list) => {
                 let entry = list.names.get(&key)?;
                 // A missing download must not expose an older skin pack with the same name.
                 if entry.hash.as_ref().is_some_and(|hash| !hash.is_empty()) {
-                    let current = wanted.get_or_insert_with(|| entry.clone());
+                    let current = wanted.get_or_insert(entry);
                     if entry.hash != current.hash && !entry.same_file(current) {
                         return None;
                     }
                 }
-                entry.name.clone()
+                &entry.name
             }
-            None => key.clone(),
+            None => &key,
         };
         let file = root.join(name.replace('/', "\\"));
-        let usable = files::inside(&file, &root) && files::assert_no_links(&file).is_ok() && file.is_file();
+        let usable = files::inside(&file, root) && files::assert_no_links(&file).is_ok() && file.is_file();
         usable.then_some(file)
     })
 }
@@ -145,10 +198,17 @@ pub fn game_bundles(game: &Path, prefix: &str) -> Vec<String> {
     if !FOLDER.is_match(prefix) {
         return Vec::new();
     }
-    let mut seen = HashSet::new();
+    let roots = roots(game);
+    let mut preferred: Option<&Listing> = None;
     let mut found = Vec::new();
-    for list in roots(game).iter().filter_map(|root| listing(root)) {
-        found.extend(list.names.keys().filter(|key| key.starts_with(prefix) && seen.insert((*key).clone())).cloned());
+    for list in roots.iter().filter_map(|(_, list)| list.as_deref()) {
+        found.extend(
+            list.names
+                .keys()
+                .filter(|key| key.starts_with(prefix) && preferred.is_none_or(|first| !first.names.contains_key(*key)))
+                .cloned(),
+        );
+        preferred = Some(list);
     }
     if !prefix.is_empty() {
         found.sort_by(|left, right| collate::compare_numeric(left, right));
@@ -162,7 +222,11 @@ pub fn bundle_file(game: &Path, bundle: &str) -> Option<BundleFile> {
     }
     let path = game_bundle(game, bundle)?;
     let stat = stat::read(&path).ok().flatten()?;
-    Some(BundleFile { size: stat.size, modified: stat.modified_ms(), path })
+    Some(BundleFile {
+        size: stat.size,
+        modified: stat.modified_ms(),
+        path,
+    })
 }
 
 #[cfg(test)]
@@ -174,8 +238,63 @@ mod tests {
             fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
             fs::write(folder.join(name), version).unwrap();
         }
-        let infos: Vec<_> = std::iter::once("x.idx").chain(names.iter().copied()).map(|name| json!({ "name": name })).collect();
-        fs::write(folder.join(LIST), json!({ "versionId": version, "abInfos": infos }).to_string()).unwrap();
+        let infos: Vec<_> = std::iter::once("x.idx")
+            .chain(names.iter().copied())
+            .map(|name| json!({ "name": name }))
+            .collect();
+        fs::write(
+            folder.join(LIST),
+            json!({ "versionId": version, "abInfos": infos }).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn updated_lists_keep_their_version_and_usable_rows() {
+        let folder = tempfile::tempdir().unwrap();
+        let game = folder.path().join("Arknights.exe");
+        let data = folder.path().join("Arknights_Data");
+        let root = data.join("PersistentData/Bundles");
+        let installed = data.join("StreamingAssets/AB/Windows");
+        write(
+            &installed,
+            "26-11-22",
+            &["skinpack/current.ab", "skinpack/superseded.ab"],
+        );
+        let name = "avg/characters/avg_001_demo.efcda1.ab";
+        write(&root, "26-12-24", &[name]);
+        let body = json!({
+            "future": { "versionId": "other", "padding": "x".repeat(300) },
+            "abInfos": [null, 123, {}, {"name": name, "abSize": "123"}, {"name": "skinpack/current.ab", "abSize": "?"}],
+            "versionId": "26-12-24"
+        });
+        fs::write(root.join(LIST), format!("\u{feff}{body}")).unwrap();
+        assert_eq!(super::super::service::game_version(&game), "26-12-24");
+        assert_eq!(
+            game_bundle(&game, "avg/characters/avg_001_demo.ab"),
+            Some(root.join(name))
+        );
+        assert_eq!(
+            listing(&root).unwrap().names["avg/characters/avg_001_demo.ab"].ab_size,
+            Some(123)
+        );
+        assert_eq!(
+            game_bundles(&game, ""),
+            [
+                "avg/characters/avg_001_demo.ab",
+                "skinpack/current.ab",
+                "skinpack/superseded.ab"
+            ]
+        );
+        fs::write(
+            root.join(LIST),
+            format!(r#"{{"data":"{}","versionId":2712,"abInfos":[]}}"#, "x".repeat(320)),
+        )
+        .unwrap();
+        assert_eq!(super::super::service::game_version(&game), "2712");
+        assert!(parse_list(b"[]").is_none());
+        assert!(older("9", "10"));
+        assert!(!older("10", "9"));
     }
 
     #[test]
@@ -228,13 +347,30 @@ mod tests {
         let game = folder.path().join("Arknights.exe");
         let downloaded = folder.path().join("Arknights_Data/PersistentData/Bundles");
         let installed = folder.path().join("Arknights_Data/StreamingAssets/AB/Windows");
-        write(&installed, "26-11-22", &["avg/imgs/avg_img_1_0.aaaaaa.ab", "arts/ui/namecardskin/[uc]nc_a.ab"]);
-        write(&downloaded, "26-12-16", &["avg/imgs/avg_img_1_0.bbbbbb.ab", "arts/ui/namecardskin/[uc]nc_b.cccccc.ab"]);
+        write(
+            &installed,
+            "26-11-22",
+            &["avg/imgs/avg_img_1_0.aaaaaa.ab", "arts/ui/namecardskin/[uc]nc_a.ab"],
+        );
+        write(
+            &downloaded,
+            "26-12-16",
+            &[
+                "avg/imgs/avg_img_1_0.bbbbbb.ab",
+                "arts/ui/namecardskin/[uc]nc_b.cccccc.ab",
+            ],
+        );
         fs::write(downloaded.join("avg/imgs/stale.ab"), "unlisted").unwrap();
         let find = |bundle| game_bundle(&game, bundle).map(|file| fs::canonicalize(file).unwrap());
         let real = |file: PathBuf| Some(fs::canonicalize(file).unwrap());
-        assert_eq!(find("AVG/Imgs/avg_img_1_0.ab"), real(downloaded.join("avg/imgs/avg_img_1_0.bbbbbb.ab")));
-        assert_eq!(find("arts/ui/namecardskin/[uc]nc_a.ab"), real(installed.join("arts/ui/namecardskin/[uc]nc_a.ab")));
+        assert_eq!(
+            find("AVG/Imgs/avg_img_1_0.ab"),
+            real(downloaded.join("avg/imgs/avg_img_1_0.bbbbbb.ab"))
+        );
+        assert_eq!(
+            find("arts/ui/namecardskin/[uc]nc_a.ab"),
+            real(installed.join("arts/ui/namecardskin/[uc]nc_a.ab"))
+        );
         assert_eq!(find("avg/imgs/stale.ab"), None);
         assert_eq!(find("../avg/imgs/avg_img_1_0.ab"), None);
         let cards = ["arts/ui/namecardskin/[uc]nc_a.ab", "arts/ui/namecardskin/[uc]nc_b.ab"];
@@ -242,7 +378,10 @@ mod tests {
         assert!(game_bundles(&game, "../").is_empty());
         // Downloads from before the installed version are what the game replaces, not what it loads.
         write(&installed, "27-01-01", &["avg/imgs/avg_img_1_0.dddddd.ab"]);
-        assert_eq!(find("avg/imgs/avg_img_1_0.ab"), real(installed.join("avg/imgs/avg_img_1_0.dddddd.ab")));
+        assert_eq!(
+            find("avg/imgs/avg_img_1_0.ab"),
+            real(installed.join("avg/imgs/avg_img_1_0.dddddd.ab"))
+        );
         assert_eq!(find("arts/ui/namecardskin/[uc]nc_b.ab"), None);
     }
 }

@@ -40,6 +40,7 @@ const PACK: [(&str, &str); 3] = [
 /// What the stand-ins do, and what they were asked.
 #[derive(Default)]
 struct Control {
+    operator_reads: usize,
     running: bool,
     protocol: u64,
     last_patch: String,
@@ -165,6 +166,10 @@ impl Tools for Stand {
     }
 
     fn worker(&self, request: &Value) -> Result<Value> {
+        if request["action"] == "operator-parts" {
+            self.0.lock().unwrap().operator_reads += 1;
+            return Ok(json!({"success": true, "operators": {"char_377_gdglow": [SKIN]}}));
+        }
         Ok(if request["action"] == "build-bundles" { self.build(request) } else { self.convert(request) })
     }
 }
@@ -347,6 +352,30 @@ fn independent_skins_of_a_summon_are_used_together_and_only_real_overlaps_are_as
     active(&[]);
     assert_done(use_versions(UseVersions { approval: Some(approval), ..using(&others) }));
     active(&[&summer, &other]);
+}
+
+#[test]
+fn operator_parts_survive_restarts_and_follow_a_replaced_list_with_the_same_version() {
+    use super::super::{catalogue_cache, preview::operator_catalogue};
+
+    let fixture = Fixture::new();
+    let game = paths().game.unwrap();
+    let root = game.with_file_name("Arknights_Data").join("PersistentData/Bundles");
+    fs::create_dir_all(&root).unwrap();
+    let list = root.join("hot_update_list.json");
+    fs::write(&list, r#"{"versionId":"1","abInfos":[]}"#).unwrap();
+    let file = catalogue_cache::file(&game, "operator-parts-v1.json").unwrap();
+    let old = catalogue_cache::key(&game);
+    catalogue_cache::save(&file, &old, &json!({"char_377_gdglow": [BASE]})).unwrap();
+    assert_eq!(operator_catalogue()["char_377_gdglow"], [BASE]);
+    assert_eq!(fixture.stand.0.lock().unwrap().operator_reads, 0);
+    fs::write(&list, json!({"versionId": "1", "abInfos": [{"name": SKIN}]}).to_string()).unwrap();
+    assert_eq!(operator_catalogue()["char_377_gdglow"], [SKIN]);
+    assert_eq!(operator_catalogue()["char_377_gdglow"], [SKIN]);
+    assert_eq!(fixture.stand.0.lock().unwrap().operator_reads, 1);
+    assert!(catalogue_cache::load::<Value>(&file, &old).is_none());
+    let saved = catalogue_cache::load::<Value>(&file, &catalogue_cache::key(&game)).unwrap();
+    assert_eq!(saved["char_377_gdglow"], json!([SKIN]));
 }
 
 #[test]
@@ -570,6 +599,34 @@ fn a_reload_keeps_unrelated_bundles_and_survives_a_lost_answer() {
         control.reject_patch = true;
     });
     assert_eq!(error_code(&reload_mod(&art).unwrap_err()), Some(PATCH_SENT));
+}
+
+#[test]
+fn a_repacked_manifest_with_the_same_version_rechecks_once_and_keeps_the_bundle_cache() {
+    let fixture = Fixture::started();
+    fixture.import_pair(&PACK);
+    assert_done(use_versions(using(&[named(ART, "A版")])));
+    let root = paths().game.unwrap().with_file_name("Arknights_Data").join("PersistentData/Bundles");
+    fs::create_dir_all(&root).unwrap();
+    let list = root.join("hot_update_list.json");
+    let name = "0123456789abcdef0123456789abcdef.idx";
+    let original = json!({"versionId": "same", "abInfos": [{"name": name}], "manifestName": name});
+    fs::write(&list, original.to_string()).unwrap();
+    assert!(!prepare_loader().unwrap().cached);
+    let retained = fixture.bundles.join("unchanged.ab");
+    fs::write(&retained, "still reusable").unwrap();
+    // Field order and optional metadata alone cannot be reasons to rebuild.
+    let reordered = json!({"padding": "x".repeat(300), "manifestName": name, "versionId": "same"});
+    fs::write(&list, reordered.to_string()).unwrap();
+    assert!(prepare_loader().unwrap().cached);
+    fs::write(&list, json!({"manifestName": "fedcba9876543210fedcba9876543210.idx", "versionId": "same"}).to_string()).unwrap();
+    assert!(!prepare_loader().unwrap().cached);
+    assert!(prepare_loader().unwrap().cached);
+    fixture.control(|control| {
+        assert_eq!(control.builds.len(), 2);
+        assert_eq!(control.builds[0]["output"], control.builds[1]["output"]);
+    });
+    assert_eq!(fs::read_to_string(retained).unwrap(), "still reusable");
 }
 
 #[test]

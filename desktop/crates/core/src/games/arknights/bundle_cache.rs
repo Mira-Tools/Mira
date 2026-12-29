@@ -28,6 +28,8 @@ pub struct BuildState {
     pub game_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_manifest: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub partial_bindings: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -50,6 +52,7 @@ pub struct Target {
     pub game_path: String,
     pub resource_fingerprint: String,
     pub game_version: String,
+    pub game_manifest: Option<String>,
     /// The tools let a Mod do without the effect textures an update took out of its bundle.
     pub partial_bindings: bool,
     /// A changed distribution hash can still use an identical installed file.
@@ -102,6 +105,7 @@ pub fn evaluate(state: Option<&BuildState>, target: &Target) -> Verdict {
     let same_bindings = state.partial_bindings == target.partial_bindings
         && state.matching_bundle_files == target.matching_bundle_files;
     let settled = state.game_version.as_deref().unwrap_or_default() == target.game_version
+        && state.game_manifest == target.game_manifest
         && (complete || (!target.game_version.is_empty() && same_bindings));
     let unchanged = same
         && settled
@@ -118,6 +122,7 @@ pub fn record(target: &Target, bundles: usize, resources: usize, skipped: Vec<Sk
         build_generation: Some(target.generation.clone()),
         game_path: target.game_path.clone(),
         game_version: Some(target.game_version.clone()),
+        game_manifest: target.game_manifest.clone(),
         partial_bindings: target.partial_bindings,
         matching_bundle_files: target.matching_bundle_files,
         bundle_count: Some(bundles),
@@ -254,6 +259,11 @@ mod tests {
         assert_eq!(verdict(&complete, &game("26-12-05")), (true, false));
         assert_eq!(verdict(&complete, &partial), (true, true));
         assert_eq!(verdict(&complete, &matching), (true, true));
+        let indexed = Target { game_manifest: Some("one.idx".into()), ..matching };
+        let saved = record(&indexed, 2, 3, Vec::new());
+        assert_eq!(verdict(&saved, &indexed), (true, true));
+        let repacked = Target { game_manifest: Some("two.idx".into()), ..indexed };
+        assert_eq!(verdict(&saved, &repacked), (true, false));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use super::{service::{Folders, Host, Manager}, *};
 use crate::{
     characters::skins::{self, AppearanceSection},
     games::arknights::{
-        appearance,
+        appearance, catalogue_cache,
         bundle_selection::{self, Loadable},
         effective_preview::{self, Merge},
         files,
@@ -38,7 +38,7 @@ impl Host for Manager {
         skins::official_sections(character_name, library::GAME)
     }
     fn game_version(&self, game: &Path) -> String {
-        library::game_version(game)
+        catalogue_cache::key(game)
     }
     fn ask(&self, request: Value, priority: Priority) -> Result<Value> {
         preview_worker::request(request, priority)
@@ -94,29 +94,47 @@ pub fn enabled_mods(bundles: &HashSet<String>) -> Result<Vec<EnabledMod>> {
 
 /// The parts the game has of each operator, by id. Read once per version of the game.
 pub fn operator_catalogue() -> Arc<HashMap<String, Vec<String>>> {
-    type Catalogue = Arc<HashMap<String, Vec<String>>>;
-    static KNOWN: Mutex<Option<(String, Catalogue)>> = Mutex::new(None);
+    type Catalogue = HashMap<String, Vec<String>>;
+    static KNOWN: Mutex<Option<(String, Arc<Catalogue>)>> = Mutex::new(None);
     let Some(game) = library::paths().game.filter(|game| game.is_file()) else { return Arc::default() };
-    let game_version = library::game_version(&game);
-    let version = format!("{}|{game_version}", game.display());
+    let version = catalogue_cache::key(&game);
     // Held while the tools read, so that callers at the same time share the answer.
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, catalogue)) = known.as_ref().filter(|known| known.0 == version) {
         return catalogue.clone();
     }
-    // Let the original-art worker keep the parsed game manifest for the first selection.
-    let request = json!({ "action": "operator-parts", "gamePath": game, "gameVersion": game_version });
+    let file = catalogue_cache::file(&game, "operator-parts-v1.json").ok();
+    if let Some(saved) = file.as_deref().and_then(|file| catalogue_cache::load::<Catalogue>(file, &version)) {
+        let catalogue = Arc::new(saved);
+        *known = Some((version, catalogue.clone()));
+        return catalogue;
+    }
+    let request = json!({ "action": "operator-parts", "gamePath": game, "gameVersion": version });
     let answer = if library::supports_capability("preview-operator-parts-v1") {
         preview_worker::request(request, Priority::Prefetch)
     } else {
         library::run_worker(&request, None)
     };
-    let operators = answer.and_then(|mut answer| Ok(serde_json::from_value(answer["operators"].take())?));
-    // Without an answer the operators are listed by their Mods alone until the game changes.
-    let catalogue: Catalogue = operators.map(Arc::new).unwrap_or_else(|error: Error| {
-        warn!("the parts of the operators were not read: {error:#}");
-        Arc::default()
+    let operators = answer.and_then(|answer| {
+        let data = &answer["operators"];
+        let catalogue = Catalogue::deserialize(data)?;
+        ensure!(catalogue_cache::key(&game) == version, "the game changed while its operators were read");
+        if !catalogue.is_empty()
+            && let Some(file) = file
+            && let Err(error) = catalogue_cache::save(&file, &version, data)
+        {
+            warn!("the operator catalogue was not kept: {error:#}");
+        }
+        Ok(catalogue)
     });
+    let catalogue = match operators {
+        Ok(data) if !data.is_empty() => Arc::new(data),
+        Ok(_) => return Arc::default(),
+        Err(error) => {
+            warn!("the parts of the operators were not read: {error:#}");
+            return Arc::default();
+        }
+    };
     *known = Some((version, catalogue.clone()));
     catalogue
 }
