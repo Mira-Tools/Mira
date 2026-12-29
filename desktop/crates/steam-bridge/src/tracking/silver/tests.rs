@@ -48,6 +48,39 @@ fn both_shutdown_logs_must_belong_to_the_current_client() -> Result<()> {
 }
 
 #[test]
+fn cef_statistics_can_follow_the_shutdown_record() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let logs = temp.path();
+    let id = Receipt::new(std::process::id()).unwrap();
+    let mut cef = File::create(logs.join("cef3.log"))?;
+    cef.write_all(b"ordinary log line\n".repeat(5000).as_slice())?;
+    writeln!(
+        cef,
+        "[{}:35016:1229/233445.276:WARNING] Pref observer found at shutdown.",
+        id.pid
+    )?;
+    cef.write_all(
+        b"Histogram: Windows.ProcessorVirtualizationFirmwareEnabled\n"
+            .repeat(6400)
+            .as_slice(),
+    )?;
+    drop(cef);
+    fs::write(
+        logs.join("netsilver_today.log"),
+        "SilverNet::ShutdownAllWorkers",
+    )?;
+    assert!(shutdown_logged(&id, logs));
+    assert!(!shutdown_logged(
+        &Receipt {
+            pid: id.pid + 1,
+            started: id.started
+        },
+        logs
+    ));
+    Ok(())
+}
+
+#[test]
 fn activity_a_window_or_an_unknown_read_restarts_the_quiet_period() {
     let mut exit = Shutdown::default();
     let now = Instant::now();

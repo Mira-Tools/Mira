@@ -4,7 +4,7 @@
 
 use std::{
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     thread,
@@ -71,15 +71,23 @@ impl Instance {
     }
 
     fn close_hidden(&self, app: Profile) {
-        if self.alive() && process::has_window(self.id.pid) == Some(false) {
-            let pid = self.id.pid;
-            match process::close(pid, self.id.started, &self.path) {
-                Ok(()) => log(
-                    app,
-                    &format!("白银之城已退出，清理本次残留进程 PID={pid}。"),
-                ),
-                Err(e) => log(app, &format!("白银之城退出清理失败，PID={pid}，{e}")),
-            }
+        if process::has_window(self.id.pid) == Some(false) {
+            self.close(app);
+        }
+    }
+
+    fn close(&self, app: Profile) {
+        if !self.alive() {
+            return;
+        }
+        let pid = self.id.pid;
+        match process::close(pid, self.id.started, &self.path) {
+            Ok(()) if self.alive() => log(app, &format!("白银之城残留进程仍在运行，PID={pid}。")),
+            Ok(()) => log(
+                app,
+                &format!("白银之城已退出，清理本次残留进程 PID={pid}。"),
+            ),
+            Err(e) => log(app, &format!("白银之城退出清理失败，PID={pid}，{e}")),
         }
     }
 }
@@ -228,20 +236,22 @@ impl Session {
         Some(owned)
     }
 
+    fn can_retire(&self) -> bool {
+        // A new bootstrap or game must never lose its launcher, even if it reused a PID.
+        process::processes().is_ok_and(|list| {
+            !list.iter().any(|p| {
+                p.name.eq_ignore_ascii_case(CLIENT)
+                    || (p.name.eq_ignore_ascii_case(BOOT)
+                        && !self
+                            .boot
+                            .as_ref()
+                            .is_some_and(|boot| p.pid == boot.id.pid && boot.alive()))
+            })
+        })
+    }
+
     fn retire(&self, first: &Instance, app: Profile) {
-        // Recheck after the restart grace period. A new bootstrap or game must
-        // never lose its launcher, even if it reused a PID.
-        let Ok(list) = process::processes() else {
-            return;
-        };
-        if list.iter().any(|p| {
-            p.name.eq_ignore_ascii_case(CLIENT)
-                || (p.name.eq_ignore_ascii_case(BOOT)
-                    && !self
-                        .boot
-                        .as_ref()
-                        .is_some_and(|boot| p.pid == boot.id.pid && boot.alive()))
-        }) {
+        if !self.can_retire() {
             return;
         }
         if let Some(boot) = &self.boot {
@@ -251,7 +261,15 @@ impl Session {
             }
         }
         if let Some(launcher) = &self.launcher {
-            launcher.close_hidden(app);
+            // The publisher can show its main window again on return from the game.
+            // Closing that window can also just send this launcher back to the tray.
+            if process::request_window_close(launcher.id.pid, launcher.id.started, &launcher.path) {
+                thread::sleep(Duration::from_secs(2));
+                if !self.can_retire() {
+                    return;
+                }
+            }
+            launcher.close(app);
             if launcher.alive() {
                 return;
             }
@@ -324,10 +342,18 @@ impl Shutdown {
     fn stalled(&mut self, id: &Receipt, logs: &Path) -> bool {
         let window = process::has_window(id.pid);
         self.seen_window |= window == Some(true);
-        let sample = (self.seen_window && window == Some(false) && shutdown_logged(id, logs))
+        let sample = (self.seen_window && window == Some(false))
             .then(|| process::activity(id.pid, id.started))
             .flatten();
-        self.observe(Instant::now(), sample)
+        // Check both logs at the start and end of the quiet period, without
+        // scanning a large browser log on every poll in between.
+        let starting = self.quiet.is_none_or(|(_, last)| Some(last) != sample);
+        let ready = self.observe(Instant::now(), sample);
+        if (starting || ready) && sample.is_some() && !shutdown_logged(id, logs) {
+            self.quiet = None;
+            return false;
+        }
+        ready
     }
 
     fn observe(&mut self, now: Instant, sample: Option<(i64, u64, u64)>) -> bool {
@@ -353,18 +379,10 @@ fn shutdown_logged(id: &Receipt, logs: &Path) -> bool {
     let Some(time) = modified(&cef).filter(|&t| t >= id.started) else {
         return false;
     };
-    let pid = format!("[{}:", id.pid);
-    if !tail(&cef, 0).is_some_and(|lines| {
-        lines
-            .lines()
-            .any(|line| line.starts_with(&pid) && line.contains("found at shutdown"))
-    }) {
-        return false;
-    }
     let Ok(entries) = fs::read_dir(logs) else {
         return false;
     };
-    entries.flatten().any(|file| {
+    let network_stopped = entries.flatten().any(|file| {
         let name = file.file_name();
         let name = name.to_string_lossy();
         name.starts_with("netsilver_")
@@ -373,5 +391,25 @@ fn shutdown_logged(id: &Receipt, logs: &Path) -> bool {
                 .is_some_and(|t| t >= id.started && t.abs_diff(time) <= 10 * 10_000_000)
             && tail(&file.path(), 0)
                 .is_some_and(|text| text.contains("SilverNet::ShutdownAllWorkers"))
-    })
+    });
+    if !network_stopped {
+        return false;
+    }
+    // CEF may append hundreds of KiB of histograms after the PID-specific
+    // shutdown message. Stream up to the matching line, wherever it occurs.
+    let Ok(file) = File::open(cef) else {
+        return false;
+    };
+    let pid = format!("[{}:", id.pid);
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    while let Ok(1..) = reader.read_until(b'\n', &mut line) {
+        if line.starts_with(pid.as_bytes())
+            && String::from_utf8_lossy(&line).contains("found at shutdown")
+        {
+            return true;
+        }
+        line.clear();
+    }
+    false
 }

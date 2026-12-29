@@ -34,7 +34,8 @@ use windows_sys::{
             },
         },
         UI::WindowsAndMessaging::{
-            EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
+            EnumWindows, GW_OWNER, GetClassNameW, GetWindow, GetWindowThreadProcessId,
+            IsWindowVisible, PostMessageW, WM_CLOSE,
         },
     },
 };
@@ -206,6 +207,37 @@ pub fn has_window(pid: u32) -> Option<bool> {
     // SAFETY: visit borrows state only for this synchronous enumeration.
     let ok = unsafe { EnumWindows(Some(visit), (&raw mut state) as LPARAM) };
     (ok != 0 || state.1).then_some(state.1)
+}
+
+/// Ask the recorded launcher's visible main window to close before retiring its tray process.
+pub fn request_window_close(pid: u32, started: i64, path: &Path) -> bool {
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+        // SAFETY: EnumWindows borrows the tuple synchronously. WM_CLOSE carries no pointers.
+        unsafe {
+            let (target, sent) = &mut *(data as *mut (u32, bool));
+            let mut owner = 0;
+            GetWindowThreadProcessId(window, &mut owner);
+            if owner == *target
+                && IsWindowVisible(window) != 0
+                && GetWindow(window, GW_OWNER).is_null()
+                && PostMessageW(window, WM_CLOSE, 0, 0) != 0
+            {
+                *sent = true;
+            }
+            1
+        }
+    }
+    let Some(handle) = open(pid, 0) else {
+        return false;
+    };
+    let h = handle.as_raw_handle();
+    if ticks(h) != Some(started) || !image(h).is_some_and(|file| same(&file, path)) {
+        return false;
+    }
+    let mut state = (pid, false);
+    // SAFETY: Keep this process handle and state alive throughout enumeration.
+    unsafe { EnumWindows(Some(visit), (&raw mut state) as LPARAM) };
+    state.1
 }
 
 pub fn start_ticks(pid: u32) -> Option<i64> {
