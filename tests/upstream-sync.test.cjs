@@ -177,6 +177,18 @@ test('a dependency is referenced where it is published, over HTTPS from GitHub, 
   assert.throws(() => verifyDownstream(directory, 'EFF'), /outside GitHub/);
 });
 
+test('a file the fork keeps its own version of stays whole when upstream changes its own', t => {
+  const f = fixture(t);
+  f.save('README.md', '# Upstream\n\nOld text\n'); f.run(['add', 'README.md']); f.commit();
+  f.run(['branch', '-f', 'upstream']);
+  f.save('README.md', 'Ours\n'); f.commit();
+  f.run(['checkout', 'upstream']); f.save('README.md', '# Upstream\n\nNew text\n'); f.save('feature.txt', 'new\n'); f.run(['add', 'feature.txt']); f.commit(); f.run(['checkout', 'main']);
+  assert.equal(mergeUpstream(f.git, f.directory, 'upstream', undefined, 'Merge upstream', ['README.md']), true);
+  assert.equal(fs.readFileSync(path.join(f.directory, 'README.md'), 'utf8'), 'Ours\n');
+  assert.equal(fs.readFileSync(path.join(f.directory, 'feature.txt'), 'utf8'), 'new\n');
+  assert.equal(f.run(['status', '--porcelain']), '');
+});
+
 test('a disagreement over a submodule the sync sets itself is settled, any other conflict still stops the merge', t => {
   const f = fixture(t);
   const pin = revision => { f.run(['update-index', '--add', '--cacheinfo', `160000,${revision},engine`]); f.run(['commit', '-m', 'Pin the engine']); };

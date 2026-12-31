@@ -92,15 +92,15 @@ function publishVersionTags(git, directory, refs, revision = 'HEAD') {
   if (missing.length) git(directory, ['push', 'origin', ...missing]);
 }
 
-// `managed` names the submodules whose revision the sync sets itself right after the merge,
-// so a disagreement over one of them is not a conflict anyone has to settle.
+// `managed` names the submodules whose revision the sync sets itself right after the merge, and the
+// files a fork keeps its own version of, so a disagreement over one is not a conflict anyone has to settle.
 function mergeUpstream(git, directory, upstreamRef, verify = () => {}, message = 'Merge ' + upstreamRef, managed = []) {
   if (contains(git, directory, upstreamRef, 'HEAD')) { verify(false); return false; }
   const result = git(directory, ['merge', '--no-commit', upstreamRef], { allowed: [0, 1] });
   if (result.status) {
     const unmerged = git(directory, ['diff', '--name-only', '--diff-filter=U']).stdout.split(/\r?\n/).filter(Boolean);
     if (!unmerged.length || unmerged.some(file => !managed.includes(file))) throw Error('Upstream merge conflict in ' + (unmerged.join(', ') || 'the tree') + '; the review checkout is preserved at ' + directory);
-    git(directory, ['reset', '-q', 'HEAD', '--', ...unmerged]);
+    git(directory, ['checkout', '-q', 'HEAD', '--', ...unmerged]);
   }
   git(directory, ['diff', '--check']);
   verify(true);
@@ -318,7 +318,7 @@ async function advance(git, node, state, states, { api, verify, official, check 
   if (node.kind === 'tracked') return advanceTracked(git, node);
   if (node.kind === 'copy') return advanceCopy(git, node, states.get(node.source).revision);
   settle(git, node);
-  const managed = node.children.map(child => relative(directory, child.directory));
+  const managed = [...node.children.map(child => relative(directory, child.directory)), ...(node.own || [])];
   if (node.kind === 'fork' && !node.pinned) state.tags = mergeSources(git, node, managed);
   if (node.officialRuntime) {
     // Only a merge or a release tag the organization has not seen can bring a runtime that is not recorded yet.

@@ -101,7 +101,7 @@ async function publish({ directory, component, repository, branch, api, upload, 
     for (const release of releases.filter(release => release.draft || release.tag_name === tag)) await remove(release);
     const draft = await api('POST', `/repos/${repository}/releases`, {
       tag_name: tag, target_commitish: manifest.sourceCommit, name: `${component} ${manifest.version}`, draft: true,
-      body: `Built from ${manifest.sourceCommit} and checked by the build's own tests. Mira offers this package under Settings, next to the build it ships with.`
+      body: `Built from ${manifest.sourceCommit}. Mira offers this package under Settings, next to the build it ships with.`
     });
     await upload(draft, 'component.json', manifestBytes, 'application/json');
     await upload(draft, component + '.zip', zip, 'application/zip');
