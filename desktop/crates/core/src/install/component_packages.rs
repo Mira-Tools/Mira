@@ -134,7 +134,7 @@ impl Component {
                 name: "spf",
                 label: "SPF",
                 repository: "SPF",
-                files: &["SPF.asi"],
+                files: &["SPF.asi", "xinput1_4.dll"],
                 accepts: |_, _| true,
                 version: numbered,
             },
@@ -219,7 +219,7 @@ mod tests {
                 ["0.1.0.3", "0.1.0.4"],
             ),
             Component::Spf => (
-                vec![("SPF.asi", b"spf".into()), ("licenses/imgui.txt", b"MIT".into())],
+                vec![("SPF.asi", b"spf".into()), ("xinput1_4.dll", b"pad".into()), ("licenses/imgui.txt", b"MIT".into())],
                 json!({}),
                 ["1.0.6.2", "1.0.7.1"],
             ),

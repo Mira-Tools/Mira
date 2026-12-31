@@ -1,4 +1,4 @@
-//! HID input and motor reports. The Steam Controller layout matches EFMR's Triton mapping.
+//! HID input reports, and what goes back: motors, adaptive triggers and light. The Steam Controller layout matches EFMR's Triton mapping.
 //! Packet layouts: SDL's hidapi/steam/controller_structs.h and SDL_hidapi_ps5.c.
 
 use vigem_client::{XButtons as Key, XGamepad};
@@ -51,9 +51,9 @@ impl Mapping {
             },
             Device::DualSense | Device::Edge => match report {
                 // The short Bluetooth state can be padded by the Windows HID stack.
-                [1, data @ ..] if matches!(report.len(), 10 | 78) => sony(data, 4, 7),
-                [1, data @ ..] if report.len() == 64 => sony(data, 7, 4),
-                [0x31, _, data @ ..] if report.len() == 78 => sony(data, 7, 4),
+                [1, data @ ..] if matches!(report.len(), 10 | 78) => sony(data, 4, 7, false),
+                [1, data @ ..] if report.len() == 64 => sony(data, 7, 4, device == Device::Edge),
+                [0x31, _, data @ ..] if report.len() == 78 => sony(data, 7, 4, device == Device::Edge),
                 _ => Report::Other,
             },
         }
@@ -116,7 +116,8 @@ impl Mapping {
     }
 }
 
-fn sony(data: &[u8], hat: usize, triggers: usize) -> Report {
+/// `paddles` for a report that has the back buttons of an Edge. The short one counts packets in their bits.
+fn sony(data: &[u8], hat: usize, triggers: usize, paddles: bool) -> Report {
     let face = data[hat];
     let keys = data[hat + 1];
     let special = data[hat + 2];
@@ -143,6 +144,8 @@ fn sony(data: &[u8], hat: usize, triggers: usize) -> Report {
         (keys & 0x40, Key::LTHUMB),
         (keys & 0x80, Key::RTHUMB),
         (special & 2, Key::BACK),
+        (special & if paddles { 0x40 } else { 0 }, Key::LTHUMB),
+        (special & if paddles { 0x80 } else { 0 }, Key::RTHUMB),
     ] {
         if held != 0 {
             buttons |= button;
@@ -171,13 +174,87 @@ pub(super) struct Motors {
     pub high: u8,
 }
 
-impl Motors {
+/// An effect of an adaptive trigger. Positions run from 0 to 9, strengths and amplitudes from 0 to 8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Trigger {
+    #[default]
+    Off,
+    /// The same resistance from a position on.
+    Feedback { position: u8, strength: u8 },
+    /// Resistance that changes on the way from `start` to `end` and stays.
+    Slope { start: u8, from: u8, end: u8, to: u8 },
+    Vibration { position: u8, amplitude: u8, frequency: u8 },
+}
+
+impl Trigger {
+    /// The controller's own form: a mode and ten bytes. Each of the ten zones has a bit that turns it on and, in three
+    /// bits, one less than its strength.
+    fn encode(self) -> [u8; 11] {
+        let zones = |mode: u8, strength: &dyn Fn(u8) -> u8| {
+            let (mut on, mut strengths) = (0_u16, 0_u32);
+            for zone in 0..10 {
+                let strength = strength(zone).min(8);
+                if strength > 0 {
+                    on |= 1 << zone;
+                    strengths |= u32::from(strength - 1) << (3 * zone);
+                }
+            }
+            let mut bytes = [0; 11];
+            if on == 0 {
+                bytes[0] = 5;
+                return bytes;
+            }
+            bytes[0] = mode;
+            bytes[1..3].copy_from_slice(&on.to_le_bytes());
+            bytes[3..7].copy_from_slice(&strengths.to_le_bytes());
+            bytes
+        };
+        match self {
+            Self::Off => zones(5, &|_| 0),
+            Self::Feedback { position, strength } => zones(0x21, &|zone| if zone < position { 0 } else { strength }),
+            Self::Slope { start, from, end, to } => zones(0x21, &|zone| {
+                if zone < start {
+                    0
+                } else if zone >= end {
+                    to
+                } else {
+                    let (part, whole) = (i32::from(zone - start), i32::from(end - start));
+                    ((i32::from(from) * (whole - part) + i32::from(to) * part + whole / 2) / whole) as u8
+                }
+            }),
+            Self::Vibration { frequency: 0, .. } => Self::Off.encode(),
+            Self::Vibration { position, amplitude, frequency } => {
+                let mut bytes = zones(0x26, &|zone| if zone < position { 0 } else { amplitude });
+                if bytes[0] == 0x26 {
+                    bytes[9] = frequency;
+                }
+                bytes
+            }
+        }
+    }
+}
+
+/// All that a controller is told. What is `None` is left as it was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Output {
+    pub motors: Motors,
+    pub triggers: Option<[Trigger; 2]>,
+    pub light: Option<[u8; 3]>,
+}
+
+impl Output {
+    /// At rest, with the triggers let go if they were in use.
+    pub fn rest(self) -> Self {
+        Self { triggers: self.triggers.map(|_| Default::default()), ..Default::default() }
+    }
+
     pub fn packet(self, device: Device, bluetooth: bool, sequence: u8, bytes: &mut [u8; 78]) -> &[u8] {
+        let Self { motors, triggers, light } = self;
         bytes.fill(0);
         if device == Device::Steam {
             bytes[0] = 0x80;
-            bytes[4..6].fill(self.low);
-            bytes[7..9].fill(self.high);
+            bytes[4..6].fill(motors.low);
+            bytes[7..9].fill(motors.high);
             return &bytes[..10];
         }
         let at = if bluetooth {
@@ -187,9 +264,18 @@ impl Motors {
             bytes[0] = 2;
             1
         };
-        // DualSense compatibility rumble only. The other output fields (light, speaker,
-        // microphone and triggers) have independent enable bits which stay clear.
-        bytes[at..at + 4].copy_from_slice(&[3, 0, self.high >> 1, self.low >> 1]);
+        // Compatibility rumble. Every other part has an enable bit of its own; those of the speaker, the
+        // microphone and the player lights stay clear.
+        bytes[at..at + 4].copy_from_slice(&[3, 0, motors.high >> 1, motors.low >> 1]);
+        if let Some([left, right]) = triggers {
+            bytes[at] |= 0x0c;
+            bytes[at + 10..at + 21].copy_from_slice(&right.encode());
+            bytes[at + 21..at + 32].copy_from_slice(&left.encode());
+        }
+        if let Some(light) = light {
+            bytes[at + 1] |= 4;
+            bytes[at + 44..at + 47].copy_from_slice(&light);
+        }
         if bluetooth {
             let mut crc = crc32fast::Hasher::new();
             crc.update(&[0xa2]);

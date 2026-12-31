@@ -184,6 +184,11 @@ pub fn spf_status() -> spf::SpfStatus {
     spf::status(&SILVER_PALACE_SERVICE.enabled_folders())
 }
 
+/// Whether SPF hands the controller to Silver Palace in the run that was just started.
+pub(super) fn has_controller() -> bool {
+    SILVER_PALACE_SERVICE.in_run().is_some_and(|(folder, _)| spf::has_controller(&folder))
+}
+
 /// Has SPF in the running game read the Mods again. Nothing without it.
 pub fn reload(game_id: &str) -> Result<Option<ReloadReply>> {
     let Some(control) = spf::control::control_for(game_id) else { return Ok(None) };

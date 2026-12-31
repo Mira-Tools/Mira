@@ -1,11 +1,13 @@
-//! A per-launch helper for games without EFMR. No DLLs go into the game.
-//! Only a live pad in the foreground game gets a virtual Xbox device.
+//! A per-launch helper for games without EFMR. It reads the controllers while the game is in front and hands them on:
+//! to SPF, which is in the game, or as a virtual Xbox device of the ViGEmBus driver. The driver also stands in when
+//! the game does not take the controller from SPF.
 
 use std::{
     collections::HashMap,
     ffi::CString,
     os::windows::io::{FromRawHandle, OwnedHandle},
     pin::Pin,
+    rc::Rc,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -24,7 +26,8 @@ use windows::{
 
 use super::{
     Direct,
-    reports::{Device, Mapping, Motors, Report},
+    link::Link,
+    reports::{Device, Mapping, Motors, Output, Report},
 };
 use crate::{
     games::{definitions::SILVER_PALACE, running_programs::running_client},
@@ -36,6 +39,8 @@ use crate::{
 pub(crate) const HELPER: &str = "controllers";
 const SCAN: Duration = Duration::from_secs(2);
 const STALE: Duration = Duration::from_millis(250);
+/// A controller that is gone this long is gone for the game. Coming back to the game takes less.
+const LOST: Duration = Duration::from_secs(3);
 
 /// The helper never opens a manager profile. The path is the game, not the launcher's working directory.
 #[derive(Serialize, Deserialize)]
@@ -43,11 +48,15 @@ struct Request {
     id: String,
     program: PathBuf,
     pads: Direct,
+    /// SPF is in this run and takes the controller.
+    native: bool,
 }
 
-pub(super) fn start(id: &str, program: &Path, pads: Direct) -> Result<()> {
-    Client::connect().context(t!("desktop.controllers.driverMissing"))?;
-    let request = Request { id: id.into(), program: program.into(), pads };
+pub(super) fn start(id: &str, program: &Path, pads: Direct, native: bool) -> Result<()> {
+    if !native {
+        Client::connect().context(t!("desktop.controllers.driverMissing"))?;
+    }
+    let request = Request { id: id.into(), program: program.into(), pads, native };
     Program::new(std::env::current_exe()?)
         .args([helpers::ARGUMENT, HELPER])
         .arg(serde_json::to_string(&request)?)
@@ -63,7 +72,7 @@ fn foreground() -> u32 {
 }
 
 pub(crate) fn run(argument: &str) -> Result<()> {
-    let Request { id, program, mut pads } = serde_json::from_str(argument)?;
+    let Request { id, program, mut pads, native } = serde_json::from_str(argument)?;
     if id != SILVER_PALACE {
         pads.sony = None;
     }
@@ -93,18 +102,28 @@ pub(crate) fn run(argument: &str) -> Result<()> {
         }
         owned
     };
+    // Also without SPF taking the controller: it shows the pictures of the one that is connected.
+    let link = (id == SILVER_PALACE).then(|| Link::open(game.pid, native)).transpose()?.map(Rc::new);
     let mut ports = HashMap::new();
+    let mut lost = None;
     let mut scan = None;
     let mut next_scan = Instant::now();
     let mut next_check = Instant::now();
     loop {
         let now = Instant::now();
         let focused = foreground() == game.pid;
+        if let Some(link) = &link {
+            link.beat();
+        }
         if !focused {
             // Drop sends neutral input, stops the motors and releases any pending HID reads.
             ports.clear();
             scan = None;
             next_scan = now;
+            lost = None;
+            if let Some(link) = &link {
+                link.pause();
+            }
         }
         // A foreground PID cannot have exited. Avoid walking all processes on the input path.
         if !focused && now >= next_check {
@@ -134,7 +153,7 @@ pub(crate) fn run(argument: &str) -> Result<()> {
         if let Some(rx) = &scan {
             match rx.try_recv() {
                 Ok(Ok(api)) => {
-                    discover(&mut ports, &api, pads);
+                    discover(&mut ports, &api, pads, link.as_ref());
                     scan = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -143,6 +162,19 @@ pub(crate) fn run(argument: &str) -> Result<()> {
         }
         ports.retain(|_, port| port.poll(Instant::now()).is_ok());
         let active = ports.values().any(|port| port.pad.is_some());
+        if let Some(link) = &link {
+            if active {
+                lost = None;
+            } else if now.duration_since(*lost.get_or_insert(now)) >= LOST {
+                link.connect(None, false);
+            }
+            if link.is_ignored(now) && Client::connect().is_ok() {
+                warn!("The game does not take the controller from SPF, so the driver does it");
+                link.give_up();
+                ports.clear();
+                next_scan = now;
+            }
+        }
         thread::sleep(Duration::from_millis(if active { 3 } else { 20 }));
     }
 }
@@ -151,7 +183,7 @@ fn device(info: &DeviceInfo) -> Option<Device> {
     Device::identify(info.vendor_id(), info.product_id(), info.usage_page(), info.usage(), info.path().to_str().ok()?)
 }
 
-fn discover(ports: &mut HashMap<CString, Port>, api: &HidApi, pads: Direct) {
+fn discover(ports: &mut HashMap<CString, Port>, api: &HidApi, pads: Direct, link: Option<&Rc<Link>>) {
     for info in api.device_list() {
         let Some(device) = device(info).filter(|kind| pads.accepts(*kind)) else { continue };
         if !ports.contains_key(info.path())
@@ -163,11 +195,12 @@ fn discover(ports: &mut HashMap<CString, Port>, api: &HidApi, pads: Direct) {
                     hid,
                     device,
                     bluetooth: matches!(info.bus_type(), BusType::Bluetooth),
+                    link: link.cloned(),
                     mapping: Mapping::default(),
                     pad: None,
                     last: None,
                     maintenance: None,
-                    motors: Motors::default(),
+                    output: Output::default(),
                     sent: None,
                     sequence: 0,
                 },
@@ -180,11 +213,12 @@ struct Port {
     hid: HidDevice,
     device: Device,
     bluetooth: bool,
+    link: Option<Rc<Link>>,
     mapping: Mapping,
     pad: Option<Pad>,
     last: Option<Instant>,
     maintenance: Option<Instant>,
-    motors: Motors,
+    output: Output,
     sent: Option<Instant>,
     sequence: u8,
 }
@@ -202,7 +236,7 @@ impl Port {
                 Report::Disconnected => self.reset(),
                 Report::State(state) => {
                     if self.pad.is_none() {
-                        self.pad = Some(Pad::connect()?);
+                        self.pad = Some(Pad::connect(self.device, self.link.as_ref())?);
                     }
                     if let Some(pad) = &mut self.pad {
                         pad.latest = state;
@@ -224,28 +258,36 @@ impl Port {
             self.maintenance = Some(now + Duration::from_secs(3));
         }
         let motors = pad.rumble();
+        // Only effects of the game's own. Without any, triggers and light stay as they are.
+        let effects = self.link.as_ref().filter(|_| self.device != Device::Steam).map(|link| link.effects());
+        let output = Output {
+            motors,
+            triggers: effects.and_then(|effects| effects.triggers),
+            light: effects.and_then(|effects| effects.light),
+        };
         let resend = self.device == Device::Steam
             && motors != Motors::default()
             && self.sent.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(40));
-        if motors != self.motors || resend {
-            self.vibrate(motors);
+        if output != self.output || resend {
+            self.send(output);
             self.sent = Some(now);
         }
         Ok(())
     }
 
-    fn vibrate(&mut self, motors: Motors) {
+    fn send(&mut self, output: Output) {
         let mut bytes = [0; 78];
-        let packet = motors.packet(self.device, self.bluetooth, self.sequence, &mut bytes);
+        let packet = output.packet(self.device, self.bluetooth, self.sequence, &mut bytes);
         let _ = self.hid.write(packet);
         self.sequence = self.sequence.wrapping_add(1);
-        self.motors = motors;
+        self.output = output;
     }
 
     fn reset(&mut self) {
         self.pad = None;
-        if self.motors != Motors::default() {
-            self.vibrate(Motors::default());
+        let rest = self.output.rest();
+        if self.output != rest {
+            self.send(rest);
         }
         self.last = None;
         self.maintenance = None;
@@ -259,17 +301,37 @@ impl Drop for Port {
     }
 }
 
+/// What the game sees.
 struct Pad {
-    // Cancel the outstanding notification before unplugging the target.
-    feedback: Option<Pin<Box<XRequestNotification>>>,
-    target: XTarget,
+    way: Way,
     latest: XGamepad,
     sent: XGamepad,
     motors: Motors,
 }
 
+enum Way {
+    Native(Rc<Link>),
+    Driver {
+        // Cancel the outstanding notification before unplugging the target.
+        feedback: Option<Pin<Box<XRequestNotification>>>,
+        target: XTarget,
+    },
+}
+
 impl Pad {
-    fn connect() -> Result<Self> {
+    fn connect(device: Device, link: Option<&Rc<Link>>) -> Result<Self> {
+        let native = link.filter(|link| link.take()).cloned();
+        let is_native = native.is_some();
+        let way = native.map_or_else(Self::plug_in, |link| Ok(Way::Native(link)))?;
+        let mut pad = Self { way, latest: XGamepad::default(), sent: XGamepad::default(), motors: Motors::default() };
+        if let Some(link) = link {
+            pad.flush()?;
+            link.connect(Some(device), is_native);
+        }
+        Ok(pad)
+    }
+
+    fn plug_in() -> Result<Way> {
         let mut target = XTarget::new(Client::connect()?, TargetId::XBOX360_WIRED);
         target.plugin()?;
         target.wait_ready()?;
@@ -277,12 +339,20 @@ impl Pad {
         if let Some(request) = &mut feedback {
             request.as_mut().request();
         }
-        Ok(Self { feedback, target, latest: XGamepad::default(), sent: XGamepad::default(), motors: Motors::default() })
+        Ok(Way::Driver { feedback, target })
     }
 
     fn flush(&mut self) -> Result<()> {
         if self.latest != self.sent {
-            match self.target.update(&self.latest) {
+            let target = match &mut self.way {
+                Way::Native(link) => {
+                    link.write(&self.latest);
+                    self.sent = self.latest;
+                    return Ok(());
+                }
+                Way::Driver { target, .. } => target,
+            };
+            match target.update(&self.latest) {
                 Ok(()) => self.sent = self.latest,
                 // ViGEmBus may have no pending USB read, even just after wait_ready.
                 // Keep the target and retry the latest state on the next poll.
@@ -294,16 +364,21 @@ impl Pad {
     }
 
     fn rumble(&mut self) -> Motors {
-        if let Some(feedback) = &mut self.feedback {
-            match feedback.as_mut().poll(false) {
-                Ok(Some(data)) => {
-                    self.motors = Motors { low: data.large_motor, high: data.small_motor };
-                    feedback.as_mut().request();
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    self.motors = Motors::default();
-                    self.feedback = None;
+        match &mut self.way {
+            Way::Native(link) => self.motors = link.motors(),
+            Way::Driver { feedback, .. } => {
+                if let Some(request) = feedback {
+                    match request.as_mut().poll(false) {
+                        Ok(Some(data)) => {
+                            self.motors = Motors { low: data.large_motor, high: data.small_motor };
+                            request.as_mut().request();
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            self.motors = Motors::default();
+                            *feedback = None;
+                        }
+                    }
                 }
             }
         }
@@ -315,6 +390,9 @@ impl Drop for Pad {
     fn drop(&mut self) {
         self.latest = XGamepad::default();
         let _ = self.flush();
+        if let Way::Native(link) = &self.way {
+            link.give_back();
+        }
     }
 }
 
@@ -348,6 +426,42 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Needs the built SPF component in local-components"]
+    fn spf_round_trip() -> Result<()> {
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+        type Get = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
+        type Set = unsafe extern "system" fn(u32, *const XINPUT_VIBRATION) -> u32;
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\..\local-components\spf\xinput1_4.dll").canonicalize()?;
+        let file = file.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        // SAFETY: the two entries have the signatures of <xinput.h>, and the module stays loaded.
+        let (get, set) = unsafe {
+            let module = LoadLibraryExW(&HSTRING::from(file), None, LOAD_WITH_ALTERED_SEARCH_PATH)?;
+            let entry = |ordinal: usize| GetProcAddress(module, windows::core::PCSTR(ordinal as *const u8)).context("Missing entry");
+            (std::mem::transmute::<_, Get>(entry(2)?), std::mem::transmute::<_, Set>(entry(3)?))
+        };
+        let state = |i| {
+            let mut out = XINPUT_STATE::default();
+            (unsafe { get(i, &mut out) } == 0).then_some(out.Gamepad)
+        };
+        let vacant = (0..4).find(|&i| state(i).is_none()).context("No available XInput slot")?;
+        let link = Rc::new(Link::open(std::process::id(), true)?);
+        let mut pad = Pad::connect(Device::Edge, Some(&link))?;
+        pad.latest = XGamepad { thumb_lx: 243, thumb_ry: -311, right_trigger: 7, ..Default::default() };
+        pad.flush()?;
+        let seen = state(vacant).context("The game does not see the controller")?;
+        assert_eq!((seen.sThumbLX, seen.sThumbRY, seen.bRightTrigger), (243, -311, 7));
+        let vibration = XINPUT_VIBRATION { wLeftMotorSpeed: 0x4444, wRightMotorSpeed: 0x2222 };
+        assert_eq!(unsafe { set(vacant, &vibration) }, 0);
+        assert_eq!(pad.rumble(), Motors { low: 0x44, high: 0x22 });
+        // Leaving the game puts it at rest; unplugging takes it away.
+        drop(pad);
+        assert_eq!(state(vacant).map(|pad| (pad.sThumbLX, pad.bRightTrigger)), Some((0, 0)));
+        link.connect(None, false);
+        assert!(state(vacant).is_none());
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "Temporarily plugs a virtual Xbox pad into the local ViGEmBus"]
     fn xinput_round_trip() -> Result<()> {
         let state = |i| {
@@ -356,7 +470,7 @@ mod tests {
         };
         let vacant: Vec<_> = (0..4).filter(|&i| state(i).is_none()).collect();
         ensure!(!vacant.is_empty(), "No available XInput slot");
-        let mut pad = Pad::connect()?;
+        let mut pad = Pad::connect(Device::DualSense, None)?;
         // Keep the sample below the dead zone. Only send feedback to our own virtual slot.
         pad.latest = XGamepad { thumb_lx: 243, thumb_ry: -311, ..Default::default() };
         let mut index = None;

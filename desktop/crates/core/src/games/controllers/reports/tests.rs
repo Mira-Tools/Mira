@@ -76,7 +76,7 @@ fn usb_and_both_bluetooth_formats_keep_the_same_sony_layout() {
 
 #[test]
 fn motor_reports_leave_speaker_trigger_and_light_flags_alone() {
-    let motors = Motors { low: 200, high: 50 };
+    let motors = Output { motors: Motors { low: 200, high: 50 }, ..Default::default() };
     let mut out = [255; 78];
     assert_eq!(motors.packet(Device::Steam, false, 0, &mut out), [0x80, 0, 0, 0, 200, 200, 0, 50, 50, 0]);
     let usb = motors.packet(Device::Edge, false, 0, &mut out);
@@ -85,4 +85,45 @@ fn motor_reports_leave_speaker_trigger_and_light_flags_alone() {
     let bt = motors.packet(Device::DualSense, true, 0x13, &mut out);
     assert_eq!(&bt[..7], &[0x31, 0x30, 0x10, 3, 0, 25, 100]);
     assert_eq!(bt[74..], crc32fast::hash(&[&[0xa2], &bt[..74]].concat()).to_le_bytes());
+}
+
+#[test]
+fn only_the_full_report_of_an_edge_has_back_buttons() {
+    let mut mapping = Mapping::default();
+    let mut read = |device, report: &[u8]| {
+        let Report::State(pad) = mapping.read(device, report) else { panic!() };
+        pad.buttons.raw
+    };
+    let mut usb = [0; 64];
+    usb[..11].copy_from_slice(&[1, 128, 128, 128, 128, 0, 0, 0, 8, 0, 0x40]);
+    assert_eq!((read(Device::Edge, &usb), read(Device::DualSense, &usb)), (Key::LTHUMB, 0));
+    usb[10] = 0x80;
+    assert_eq!(read(Device::Edge, &usb), Key::RTHUMB);
+    // The short report counts its packets there.
+    assert_eq!(read(Device::Edge, &[1, 128, 128, 128, 128, 8, 0, 0xc4, 0, 0]), 0);
+}
+
+#[test]
+fn trigger_effects_and_the_light_go_to_their_places() {
+    let slope = Trigger::Slope { start: 2, from: 1, end: 6, to: 5 };
+    let shake = Trigger::Vibration { position: 8, amplitude: 3, frequency: 40 };
+    let output = Output { triggers: Some([slope, shake]), light: Some([1, 2, 3]), ..Default::default() };
+    let mut out = [0; 78];
+    let usb = output.packet(Device::DualSense, false, 0, &mut out).to_vec();
+    assert_eq!(&usb[..5], &[2, 0x0f, 4, 0, 0]);
+    // Right first. Zones 8 and 9 with strength 3, stored as 2, and the frequency at the end.
+    assert_eq!(usb[11..22], [0x26, 0, 3, 0, 0, 0, 0x12, 0, 0, 40, 0]);
+    // Zones 2 to 9 with strengths 1, 2, 3, 4, 5, 5, 5, 5.
+    let strengths = [0, 1, 2, 3, 4, 4, 4, 4].iter().enumerate().fold(0_u32, |all, (i, s)| all | s << (3 * (i + 2)));
+    assert_eq!(usb[22..25], [0x21, 0xfc, 3]);
+    assert_eq!(usb[25..29], strengths.to_le_bytes());
+    assert_eq!(usb[45..48], [1, 2, 3]);
+    let bluetooth = output.packet(Device::Edge, true, 1, &mut out);
+    assert_eq!(bluetooth[3..50], usb[1..]);
+
+    for off in [Trigger::Off, Trigger::Feedback { position: 0, strength: 0 }] {
+        assert_eq!(off.encode(), [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    assert_eq!(output.rest(), Output { triggers: Some([Trigger::Off; 2]), ..Default::default() });
+    assert_eq!(Output::default().rest(), Output::default());
 }

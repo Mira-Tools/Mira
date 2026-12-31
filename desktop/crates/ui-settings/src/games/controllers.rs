@@ -120,7 +120,18 @@ impl Render for Controllers {
                 SettingGroup::new(text("sony"))
                     .description(text("sonyHint"))
                     .child(self.switch("ds", ControllerField::DualSense, sony.dual_sense, false, cx))
-                    .child(self.switch("edge", ControllerField::DualSenseEdge, sony.edge, false, cx)),
+                    .child(
+                        self.switch("edge", ControllerField::DualSenseEdge, sony.edge, false, cx)
+                            .description(text("edgeHint")),
+                    )
+                    .when(sony.any(), |group| {
+                        let hint = if state.native { "iconsHint" } else { "iconsNeedSpf" };
+                        group.child(
+                            self.switch("icons", ControllerField::PlayStationIcons, sony.icons, !state.native, cx)
+                                .description(text(hint))
+                                .disabled(!state.native),
+                        )
+                    }),
             );
         }
         if let Some(ready) = state.driver_ready {
@@ -137,9 +148,10 @@ impl Render for Controllers {
             };
             page = page.child(SettingGroup::new("").child(row));
         }
-        if settings.steam_controller && settings.steam_input && state.driver_ready.is_some() {
+        let sony = settings.sony.is_some_and(|sony| sony.any());
+        if settings.steam_controller && settings.steam_input && sony {
             page = page.child(Notice::new(Tone::Warning, text("mixed")));
-        } else if state.driver_ready.is_some() || (settings.steam_controller && !settings.steam_input) {
+        } else if sony || (settings.steam_controller && !settings.steam_input) {
             page = page.child(Notice::new(Tone::Neutral, text("directHint")));
         }
         page

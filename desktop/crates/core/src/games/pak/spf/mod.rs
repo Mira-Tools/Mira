@@ -11,7 +11,12 @@ use std::fs;
 
 use super::aurora;
 use crate::{
-    games::{definitions::SILVER_PALACE, importer_launch::set_ini_value, settings},
+    games::{
+        controllers::{self, ForSpf},
+        definitions::SILVER_PALACE,
+        importer_launch::set_ini_value,
+        settings,
+    },
     install::{
         component_packages::{Component, active_package, component_package},
         component_updates::PackageUpdates,
@@ -24,6 +29,8 @@ use crate::{
 
 pub(super) const STATUS_FILE: &str = "runtime-status.json";
 pub(super) const MODULE: &str = "SPF.asi";
+/// Answers the game with the controller that `controllers` reads (`native/spf/docs/gamepad.md`).
+const GAMEPAD: &str = "xinput1_4.dll";
 const SETTINGS: &str = "spf.ini";
 /// What Aurora calls the game.
 const AURORA: &str = "sp";
@@ -38,7 +45,7 @@ pub(crate) fn root() -> PathBuf {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SpfMode {
-    /// When an enabled Mod is made for it.
+    /// When an enabled Mod is made for it, or a controller is read for the game.
     #[default]
     Auto,
     Always,
@@ -86,6 +93,8 @@ pub struct SpfStatus {
     pub mode: SpfMode,
     /// An enabled Mod is made for it.
     pub needed: bool,
+    /// A controller goes through it.
+    pub controller: bool,
     pub version: Option<String>,
     /// The short source commit.
     pub build: Option<String>,
@@ -138,6 +147,7 @@ pub(super) fn status(mods: &[PathBuf]) -> SpfStatus {
     SpfStatus {
         mode: mode(),
         needed: mods.iter().any(|folder| manifest::is_used_by(folder)),
+        controller: controllers::for_spf().is_some(),
         updates: component_package(Component::Spf).state(version.as_deref()),
         build: package.as_ref().ok().map(|(bundle, _)| bundle.manifest.build()),
         error: package.err().map(|error| error.to_string()),
@@ -177,10 +187,12 @@ fn link(aurora_mods: &Path) -> PathBuf {
     aurora_mods.join("_SPF").join("manager.txt")
 }
 
-fn write_link(aurora_mods: &Path, data: &Path, mods: &[PathBuf]) -> Result<()> {
+/// `options` are lines with `=`, which SPF reads once.
+fn write_link(aurora_mods: &Path, data: &Path, mods: &[PathBuf], options: Vec<String>) -> Result<()> {
     let mods = mods.iter().filter(|folder| manifest::is_used_by(folder)).map(PathBuf::as_path);
     let lines = std::iter::once(data).chain(mods).map(|path| path.to_string_lossy().into_owned());
-    let text: String = std::iter::once("spf-manager 1".to_owned()).chain(lines).map(|line| line + "\n").collect();
+    let lines = std::iter::once("spf-manager 1".to_owned()).chain(lines).chain(options);
+    let text: String = lines.map(|line| line + "\n").collect();
     let file = link(aurora_mods);
     fs::create_dir_all(file.parent().unwrap_or(aurora_mods))?;
     json_store::write_text(&file, &text)
@@ -196,11 +208,48 @@ fn remove_link(aurora_mods: &Path, data: &Path) {
     let _ = fs::remove_file(data.join(STATUS_FILE));
 }
 
+fn options(aurora_mods: &Path) -> Vec<String> {
+    let text = fs::read_to_string(link(aurora_mods)).unwrap_or_default();
+    text.lines().skip(2).filter(|line| is_option(line)).map(str::to_owned).collect()
+}
+
+fn is_option(line: &str) -> bool {
+    [GAMEPAD_LINE, ICONS_LINE].iter().any(|option| line.starts_with(option))
+}
+
+const GAMEPAD_LINE: &str = "gamepad=";
+const ICONS_LINE: &str = "icons=playstation";
+
+/// The game gets a copy, so that the package can change while it runs.
+fn controller_options(module: &Path, wanted: ForSpf) -> Result<Vec<String>> {
+    let copy = root().join(GAMEPAD);
+    let bytes = fs::read(module)?;
+    if fs::read(&copy).ok().as_ref() != Some(&bytes) {
+        fs::write(&copy, bytes).with_context(|| copy.display().to_string())?;
+    }
+    let mut lines = vec![format!("{GAMEPAD_LINE}{}", copy.display())];
+    if wanted.icons {
+        lines.push(ICONS_LINE.into());
+    }
+    Ok(lines)
+}
+
+/// Whether controllers can go to the game through SPF.
+pub(in crate::games) fn takes_controllers() -> bool {
+    mode() != SpfMode::Off && active_package(Component::Spf).is_ok_and(|(bundle, _)| bundle.files.contains_key(GAMEPAD))
+}
+
+/// Whether SPF takes the controller in the run of this folder.
+pub(super) fn has_controller(aurora_mods: &Path) -> bool {
+    options(aurora_mods).iter().any(|line| line.starts_with(GAMEPAD_LINE))
+}
+
 /// Has Aurora take SPF along for this start when it is wanted. The answer is what to tell the user when it cannot.
 pub(super) fn attach(aurora_mods: &Path, mods: &[PathBuf]) -> Option<String> {
     detach(aurora_mods);
+    let controller = controllers::for_spf();
     let wanted = match mode() {
-        SpfMode::Auto => mods.iter().any(|folder| manifest::is_used_by(folder)),
+        SpfMode::Auto => controller.is_some() || mods.iter().any(|folder| manifest::is_used_by(folder)),
         SpfMode::Always => true,
         SpfMode::Off => false,
     };
@@ -211,7 +260,14 @@ pub(super) fn attach(aurora_mods: &Path, mods: &[PathBuf]) -> Option<String> {
         let (bundle, _) = active_package(Component::Spf)?;
         let module = bundle.files.get(MODULE).context(MODULE)?;
         fs::create_dir_all(root())?;
-        write_link(aurora_mods, &root(), mods)?;
+        let gamepad = controller.zip(bundle.files.get(GAMEPAD));
+        // The driver stands in for it, so the Mods still get their switches.
+        let options = gamepad.map_or(Ok(vec![]), |(wanted, module)| controller_options(module, wanted));
+        let options = options.unwrap_or_else(|error| {
+            warn!("[SPF] No controller in this run: {error:#}");
+            vec![]
+        });
+        write_link(aurora_mods, &root(), mods, options)?;
         aurora::set_module(AURORA, MODULE, Some(module))
     };
     let error = load().err()?;
@@ -232,7 +288,7 @@ pub(super) fn detach(aurora_mods: &Path) {
 pub(super) fn relink(aurora_mods: &Path, mods: &[PathBuf]) -> Result<bool> {
     let is_linked = link(aurora_mods).is_file();
     if is_linked {
-        write_link(aurora_mods, &root(), mods)?;
+        write_link(aurora_mods, &root(), mods, options(aurora_mods))?;
     }
     Ok(is_linked)
 }
@@ -243,6 +299,7 @@ mod tests {
     use crate::{
         games::test_files::{list, write},
         install::{component_packages::downloads_folder, mi_forks::sha256},
+        support::testing,
     };
 
     #[test]
@@ -254,24 +311,27 @@ mod tests {
         write(folder.path(), "data/SPF/runtime-status.json", "{}");
         write(folder.path(), "Paks/AuroraMods/_SPF/own.txt", "");
         let mods = ["Coat; #1", "Plain"].map(|name| folder.path().join("lib/甲").join(name));
-        write_link(&game, &data, &mods).unwrap();
+        write_link(&game, &data, &mods, vec![]).unwrap();
         let text = fs::read_to_string(link(&game)).unwrap();
         assert_eq!(text.lines().collect::<Vec<_>>(), ["spf-manager 1", &data.to_string_lossy(), &mods[0].to_string_lossy()]);
         remove_link(&game, &data);
         assert_eq!(list(&game), ["_SPF", "_SPF/own.txt"]);
         assert!(!data.join(STATUS_FILE).exists());
         fs::remove_file(game.join(r"_SPF\own.txt")).unwrap();
-        write_link(&game, &data, &[]).unwrap();
+        write_link(&game, &data, &[], vec![]).unwrap();
         remove_link(&game, &data);
         assert!(list(&game).is_empty());
     }
 
     #[test]
     fn aurora_takes_spf_along_only_for_a_run_that_needs_it() {
+        // The controllers of the game count, too.
+        let _guard = testing::exclusive();
         let package = downloads_folder().join("spf").join("a".repeat(40));
         write(&package, "SPF.asi", "module");
+        write(&package, GAMEPAD, "gamepad");
         let manifest = json!({ "source": "https://github.com/Mira-Tools/SPF", "sourceCommit": "a".repeat(40),
-            "version": "999.0.0.1", "files": { "SPF.asi": sha256(b"module") } });
+            "version": "999.0.0.1", "files": { "SPF.asi": sha256(b"module"), "xinput1_4.dll": sha256(b"gamepad") } });
         write(&package, "component.json", &manifest.to_string());
         let folder = tempfile::tempdir().unwrap();
         let game = folder.path().join("AuroraMods");
@@ -295,6 +355,36 @@ mod tests {
 
         detach(&game);
         assert!(listed().is_empty() && list(&game).is_empty());
+
+        // A controller needs it without any Mod, and keeps it when the Mods change.
+        let old = config::current();
+        let with = |fields: Value| {
+            let mut entry = json!({ "id": SILVER_PALACE });
+            entry.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            config::update(|config| {
+                config.set("games", json!([entry]));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(attach(&game, &[]), None);
+            assert_eq!(relink(&game, &[coat.clone()]).unwrap(), listed().len() == 1);
+            let lines = options(&game);
+            detach(&game);
+            lines
+        };
+        let gamepad = format!("gamepad={}", root().join(GAMEPAD).display());
+        let on = with(json!({ "dualSenseEdgeXInput": true }));
+        let plain_pictures = with(json!({ "dualSenseXInput": true, "playStationIcons": false }));
+        let steam = with(json!({ "steamController": true, "steamInput": false }));
+        let off = with(json!({ "dualSenseXInput": true, "spfMode": "off" }));
+        config::update(|config| {
+            *config = (*old).clone();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(on, [gamepad.clone(), "icons=playstation".into()]);
+        assert_eq!((plain_pictures, steam, off), (vec![gamepad.clone()], vec![gamepad], vec![]));
+        assert_eq!(fs::read(root().join(GAMEPAD)).unwrap(), b"gamepad");
     }
 
     #[test]

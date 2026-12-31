@@ -78,6 +78,7 @@ impl SpfSettings {
     fn mode(&self, status: &SpfStatus, cx: &mut Context<Self>) -> SettingRow {
         let hint = match (status.mode, status.needed) {
             (SpfMode::Auto, true) => "mode.autoNeeded",
+            (SpfMode::Auto, false) if status.controller => "mode.autoController",
             (SpfMode::Auto, false) => "mode.autoIdle",
             (SpfMode::Always, _) => "mode.alwaysHint",
             (SpfMode::Off, _) => "mode.offHint",

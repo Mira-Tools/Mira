@@ -39,7 +39,7 @@ const PACKAGES = {
   }),
   "wwmi-dx12-qaqr": described("Mira-Tools/wwmi-dx12", ["wwmi_dx12.addon64"]),
   eff: described("Mira-Tools/EFF", ["EFFLoader.exe", "plugin/eff.dll"]),
-  spf: described("Mira-Tools/SPF", ["SPF.asi"]),
+  spf: described("Mira-Tools/SPF", ["SPF.asi", "xinput1_4.dll"]),
   "endfield-hdr": described("Mira-Tools/renodx", ["dxgi.dll", "renodx-endfield.addon64"])
 };
 
