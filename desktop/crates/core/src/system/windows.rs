@@ -495,7 +495,8 @@ mod tests {
         let folder = system("drivers");
         let refused = io::Error::from_raw_os_error(5);
         let error = describe_file_error(refused.into(), Some(&folder), "rename").to_string();
-        assert!(error.contains("EPERM，rename") && error.contains("Program Files/Windows") && error.contains("drivers"), "{error}");
+        let advice = crate::t!("backend.system.windows.protectedPathAdvice");
+        assert!(error.contains("EPERM，rename") && error.contains(&*advice) && error.contains("drivers"), "{error}");
         let error = describe_file_error(Error::new(io::Error::from_raw_os_error(32)).context("a.ini"), None, "");
         assert_eq!(error.to_string(), crate::t!("backend.system.windows.fileBusy", targetSuffix = ""));
         assert!(crate::error::is_canceled(&describe_file_error(crate::error::canceled(), None, "")));

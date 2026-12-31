@@ -97,6 +97,19 @@ impl FakePipe {
         Self { name, lines, stop, thread: Some(thread) }
     }
 
+    /// Takes the only instance, which is busy until the server waits for a client again.
+    fn hold(&self) -> std::io::Result<File> {
+        let deadline = Instant::now() + quick().connect;
+        loop {
+            match File::options().read(true).write(true).open(&self.name) {
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                opened => return opened,
+            }
+        }
+    }
+
     /// The requests since the last call, without protocol and id.
     pub fn requests(&self) -> Vec<String> {
         self.lines.try_iter().map(|line| line.splitn(3, ' ').nth(2).unwrap_or_default().to_owned()).collect()
@@ -116,7 +129,7 @@ impl Drop for FakePipe {
     fn drop(&mut self) {
         let _ = self.stop.send(());
         // Wakes a server that waits for a client.
-        let _ = File::options().read(true).write(true).open(&self.name);
+        let _ = self.hold();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -221,7 +234,7 @@ fn a_pipe_that_cannot_be_used_says_which_way() {
     assert_eq!(code(version(Some("1.1.0.248"))), "unavailable");
     assert_eq!(code(version(None)), "unavailable");
     // Someone else holds the only instance for longer than the wait.
-    let _held = File::options().read(true).write(true).open(&pipe.name).unwrap();
+    let _held = pipe.hold().unwrap();
     let timeouts = Timeouts { connect: Duration::from_millis(120), ..quick() };
     assert_eq!(code(with(Overrides { timeouts, ..pipe.overrides() })), "busy");
 }
