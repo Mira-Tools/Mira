@@ -130,8 +130,10 @@ impl Render for LoaderFiles {
         let program = Some(loader.component.loader.as_path()).filter(|_| loader.component.loader_ready);
         let folder = program.and_then(|file| file.parent()).map(|folder| folder.to_path_buf());
         let destination = loader.destination.clone();
+        let hint = [Some(t!("arknights.settings.loaderHint").to_string()), loader.component.version.clone(), loader.component.build.clone()];
+        let hint = hint.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let mut row = PathRow::new("loader", t!("arknights.settings.loader"), program)
-            .description(t!("arknights.settings.loaderHint"))
+            .description(hint)
             .action(
                 Button::new("prepare", t!("arknights.settings.prepare"))
                     .loading(self.acting.is("prepare"))

@@ -62,6 +62,9 @@ pub struct ComponentState {
     pub worker_ready: bool,
     pub single_mod_reload_supported: bool,
     pub source: String,
+    pub version: Option<String>,
+    /// The short source commit.
+    pub build: Option<String>,
     /// Source commits by project.
     pub dependencies: BTreeMap<String, String>,
     pub experimental: bool,
@@ -122,6 +125,8 @@ pub fn state() -> ComponentState {
             loader_ready: true,
             worker_ready: true,
             single_mod_reload_supported: package.has("single-mod-reload-v2"),
+            version: package.manifest["version"].as_str().map(str::to_owned),
+            build: package.manifest["sourceCommit"].as_str().and_then(|commit| commit.get(..12)).map(str::to_owned),
             dependencies: Deserialize::deserialize(&package.manifest["dependencies"]).unwrap_or_default(),
             experimental: package.manifest["gameRuntimeValidated"] != true,
             ..ComponentState::default()
