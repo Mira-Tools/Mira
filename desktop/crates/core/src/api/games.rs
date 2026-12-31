@@ -20,7 +20,7 @@ pub use crate::games::{
     definitions::LaunchMode,
     launch::{LaunchRequest, LaunchResult},
     loader_hotkeys::{Chord, HotkeyGroup, HotkeyLoader, HotkeyRow, LoaderHotkeys},
-    pak::{Check, PakClient, PakLoader, PakMods, PakSession, PakStatus},
+    pak::{Check, PakClient, PakLoader, PakMods, PakSession, PakStatus, spf::{SpfMode, SpfOption, SpfOptions, SpfStatus}},
     promilia::{ApmiPaths, ApmiStatus, ComponentVersion},
     running_programs::RunningGame,
     settings::{GAMES_CHANGED, GameInfo, GamesChanged, ModLoaderInfo, ModsFolder},
@@ -511,6 +511,23 @@ pub fn pak_open_loader_page(game_id: &str) -> Result<()> {
         ensure!(definitions::is_pak_game(game_id), t!("backend.pak.unsupported"));
         system::files::open_url(pak::aurora::PAGE)
     })
+}
+
+pub fn spf_status() -> SpfStatus {
+    pak::spf_status()
+}
+
+pub fn spf_set_mode(mode: SpfMode) -> Result<()> {
+    operation_log::run("spf:set-mode", mode, || pak::spf::set_mode(mode))
+}
+
+pub fn spf_set_option(option: SpfOption, on: bool) -> Result<()> {
+    operation_log::run("spf:set-option", (option, on), || pak::spf::set_option(option, on))
+}
+
+/// The answer is the version that is there now.
+pub fn spf_update() -> Result<String> {
+    operation_log::run("spf:update", (), pak::spf::update)
 }
 
 /// Takes Mods that were left in the game's folder out of it.

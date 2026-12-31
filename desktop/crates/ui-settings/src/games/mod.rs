@@ -9,6 +9,7 @@ pub mod importer;
 pub mod overview;
 pub mod pak;
 pub mod promilia;
+pub mod spf;
 pub mod steam;
 pub mod tuning;
 
@@ -67,7 +68,7 @@ pub fn pages() -> Vec<PageDef> {
         PageDef::game("wuwa-tuning", |_, window, cx| cx.new(|cx| tuning::TuningPage::new(window, cx)).into())
             .finds("", &["settings.wuwaTuning.profilesPlan"]),
         PageDef::game("pak", |game, window, cx| cx.new(|cx| pak::PakPage::new(game, window, cx)).into())
-            .finds("", &["settings.game.modsFolder", "settings.pak.leftovers"]),
+            .finds("", &["settings.game.modsFolder", "settings.pak.leftovers", "desktop.spf.title"]),
         PageDef::game("apmi", |game, window, cx| cx.new(|cx| promilia::ApmiPage::new(game, window, cx)).into())
             .finds("", &["settings.apmi.dataFolder", "settings.game.modsFolder"]),
         PageDef::game("steam-bridge", |game, window, cx| cx.new(|cx| steam::SteamPage::new(game, window, cx)).into())

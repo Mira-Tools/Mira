@@ -148,6 +148,18 @@
       }
     }
   },
+  "spf": {
+    "source": "native/spf",
+    "repository": "Mira-Tools/SPF",
+    "branch": "main",
+    "build": "qaqr/build.cjs",
+    "release": true,
+    "targets": {
+      "spf": {
+        "output": "local-components/spf"
+      }
+    }
+  },
   "endfield-hdr": {
     "source": "native/renodx",
     "repository": "Mira-Tools/renodx",

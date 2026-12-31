@@ -12,12 +12,12 @@ use crate::{
     games::{
         definitions,
         endfield::{
-            control_pipe::{Control, Failure, prefer_channel},
+            control_pipe::{Control, Failure, ReloadReply, prefer_channel},
             eff_control, efmr_control,
             native_runtime::LocalRuntime,
             native_runtime_reader::RuntimeReader,
         },
-        loader_hotkeys, settings,
+        loader_hotkeys, pak, settings,
     },
     helpers::keys,
     support::config::{self, Fields},
@@ -73,7 +73,7 @@ impl Reload {
 
 /// Reloads the Mods of a game, the current one without an id. EFMR reloads through its control
 /// pipe and answers when the reload has settled, or fails with the reason it kept the old
-/// scripts. Other loaders, and an EFMR the pipe cannot reach, get the reload key.
+/// scripts, and so does SPF for a game that loads packages. Other loaders, and an EFMR the pipe cannot reach, get the reload key.
 pub fn trigger_reload(game_id: Option<&str>) -> Result<Reload> {
     trigger_reload_after(game_id, &|| {})
 }
@@ -83,7 +83,8 @@ pub fn trigger_reload_after(game_id: Option<&str>, before_keys: &dyn Fn()) -> Re
     let game_id = game_id.map_or_else(settings::active_game_id, str::to_owned);
     // A key would only reach whatever the game itself binds to it.
     if definitions::is_pak_game(&game_id) {
-        return Ok(Reload::None);
+        let report = |reply: ReloadReply| ReloadReport { scripts: reply.mods, failures: reply.failed, eff_failed: None };
+        return Ok(pak::reload(&game_id)?.map_or(Reload::None, |reply| Reload::Channel(report(reply))));
     }
     activity::invalidate();
     activity::prepare(None);

@@ -1,4 +1,4 @@
-//! The buttons, sliders and keys that loaded Mods declare, used through EFMR and EFF. The game is
+//! The buttons, sliders and keys that loaded Mods declare, used through EFMR, EFF and SPF. The game is
 //! asked only when the open overlay asks; nothing polls it.
 
 use std::{cell::RefCell, collections::HashMap, fs, path::{Path, PathBuf}};
@@ -9,16 +9,19 @@ use serde::{Deserialize, Serialize};
 use crate::{
     characters::shelves::{self, Item},
     games::{
+        definitions::{DISABLED_PREFIX, SILVER_PALACE},
         endfield::{
             control_pipe::{Control, ControlError, Failure, Listed},
             controls::{ControlGroup, ControlSource, ControlUse},
             eff_control,
-            eff_control_list::{self, EffModControls},
+            eff_control_list,
             efmr_control,
             efmr_control_list::{self, ScriptGroup},
         },
+        pak::spf::control as spf_control,
         settings,
     },
+    mods::loaders,
     support::error::{Error, coded},
 };
 
@@ -82,11 +85,14 @@ impl FolderNames {
     }
 }
 
-/// An EFF Mod is named by its item and folder in EFF's library, else by its id.
-fn eff_title(library: &Path, item: &EffModControls) -> String {
-    match shelves::identify(library, Path::new(&item.root)) {
-        Some(place) => std::iter::once(place.name).chain(place.rest).collect::<Vec<_>>().join(" / "),
-        None => item.id.clone(),
+/// A Mod is named by its item and folder in the library, else by what it calls itself.
+fn folder_title(library: &Path, root: &str, own: &str) -> String {
+    match shelves::identify(library, Path::new(root)) {
+        Some(place) => {
+            let rest = place.rest.iter().map(|name| name.strip_prefix(DISABLED_PREFIX).unwrap_or(name).to_owned());
+            std::iter::once(place.name).chain(rest).collect::<Vec<_>>().join(" / ")
+        }
+        None => own.to_owned(),
     }
 }
 
@@ -100,7 +106,11 @@ fn groups(source: ControlSource, control: &Control, listed: &Listed) -> Vec<Cont
             let depth = |levels: &[&str]| shelves::mod_depth(levels, sorted);
             efmr_control_list::organize(&listed.list, hidden, depth, |group| names.title(group))
         }
-        ControlSource::Eff => eff_control_list::organize(&listed.list, hidden, |item| eff_title(&mods, item)),
+        ControlSource::Eff => eff_control_list::organize(&listed.list, hidden, |item| folder_title(&mods, &item.root, &item.id)),
+        ControlSource::Spf => {
+            let library = loaders::loader_mods_root(SILVER_PALACE, "pak");
+            spf_control::organize(listed, |program| folder_title(&library, &program.root, &program.name))
+        }
     }
 }
 
@@ -111,7 +121,8 @@ fn active() -> Vec<Source> {
     let game_id = settings::active_game_id();
     let efmr = efmr_control::control_for(&game_id).map(|control| (ControlSource::Efmr, control));
     let eff = eff_control::control_for(&game_id).map(|control| (ControlSource::Eff, control));
-    efmr.into_iter().chain(eff).collect()
+    let spf = spf_control::control_for(&game_id).map(|control| (ControlSource::Spf, control));
+    efmr.into_iter().chain(eff).chain(spf).collect()
 }
 
 /// Both runtimes' controls in one list. One that is not in this game is left out; one that cannot be
@@ -125,6 +136,9 @@ fn collect(answers: Vec<(Source, ControlResult<Listed>)>) -> Result<ModControls>
                 listed = true;
                 truncated |= source == ControlSource::Efmr && answer.list.truncated;
                 controls.hidden |= answer.status.hidden;
+                if answer.status.paused {
+                    controls.notes.push(t!("desktop.spf.controls.paused"));
+                }
                 controls.groups.extend(groups(source, &control, &answer));
             }
             Err(error) => {
@@ -201,7 +215,7 @@ mod tests {
     use super::*;
     use crate::games::endfield::{
         control_pipe::ControlListReply,
-        eff_control_list::EffValue,
+        eff_control_list::{EffModControls, EffValue},
         efmr_control_list::{MenuAction, MenuControl, MenuControls},
     };
 
@@ -273,9 +287,10 @@ mod tests {
         assert_eq!(names.title(&group("x", Some(&["gone", "mod"]))), "gone / mod");
         assert_eq!(names.title(&group("author\\pack", None)), "author\\pack");
         let root = folder.path();
-        let item = |path: &Path| EffModControls { id: "id".to_owned(), root: path.to_string_lossy().into_owned(), ..Default::default() };
-        assert_eq!(eff_title(root, &item(&root.join("Lifeng/Red Coat"))), "Lifeng / Red Coat");
-        assert_eq!(eff_title(root, &item(Path::new("C:\\elsewhere"))), "id");
-        assert_eq!(eff_title(root, &item(root)), "id");
+        let title = |path: &Path| folder_title(root, &path.to_string_lossy(), "id");
+        assert_eq!(title(&root.join("Lifeng/Red Coat")), "Lifeng / Red Coat");
+        assert_eq!(title(&root.join("Lifeng/DISABLED_Red Coat")), "Lifeng / Red Coat");
+        assert_eq!(title(Path::new("C:\\elsewhere")), "id");
+        assert_eq!(title(root), "id");
     }
 }

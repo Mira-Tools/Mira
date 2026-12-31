@@ -18,6 +18,7 @@ pub enum Component {
     WwmiDx12,
     Eff,
     EndfieldHdr,
+    Spf,
 }
 
 const RUNTIME: &str = "d3d11.dll";
@@ -60,7 +61,7 @@ fn is_efmr(bundle: &Bundle, _downloaded: bool) -> bool {
 }
 
 impl Component {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::XxmiRuntime,
         Self::EfmiCore,
         Self::Efmr,
@@ -68,6 +69,7 @@ impl Component {
         Self::WwmiDx12,
         Self::Eff,
         Self::EndfieldHdr,
+        Self::Spf,
     ];
 
     pub fn kind(self) -> &'static PackageKind {
@@ -125,6 +127,14 @@ impl Component {
                 label: "Endfield HDR",
                 repository: "renodx",
                 files: &["dxgi.dll", "renodx-endfield.addon64"],
+                accepts: |_, _| true,
+                version: numbered,
+            },
+            Self::Spf => &PackageKind {
+                name: "spf",
+                label: "SPF",
+                repository: "SPF",
+                files: &["SPF.asi"],
                 accepts: |_, _| true,
                 version: numbered,
             },
@@ -207,6 +217,11 @@ mod tests {
                 vec![("dxgi.dll", b"ReShade".into()), ("renodx-endfield.addon64", b"RenoDX".into())],
                 json!({}),
                 ["0.1.0.3", "0.1.0.4"],
+            ),
+            Component::Spf => (
+                vec![("SPF.asi", b"spf".into()), ("licenses/imgui.txt", b"MIT".into())],
+                json!({}),
+                ["1.0.6.2", "1.0.7.1"],
             ),
         }
     }

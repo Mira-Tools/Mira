@@ -1,5 +1,5 @@
-//! The controls that loaded Mods declare, in the form the in-game window shows them. EFMR and EFF fill
-//! the same shape. Every text comes from Mod authors and is shown as plain text.
+//! The controls that loaded Mods declare, in the form the in-game window shows them. EFMR, EFF and SPF
+//! fill the same shape. Every text comes from Mod authors and is shown as plain text.
 
 use crate::prelude::*;
 
@@ -8,6 +8,7 @@ use crate::prelude::*;
 pub enum ControlSource {
     Efmr,
     Eff,
+    Spf,
 }
 
 /// What a control is to its runtime.
@@ -19,9 +20,11 @@ pub enum TargetKind {
     Button,
     Slider,
     Animation,
-    /// An action or value of a Mod of EFF.
+    /// An action or value of a Mod of EFF or SPF.
     Action,
     Value,
+    /// A toggle group of a Mod of SPF.
+    Group,
 }
 
 /// How the runtime finds a control again. Valid until its Mods are reloaded.
@@ -29,10 +32,10 @@ pub enum TargetKind {
 #[serde(rename_all = "camelCase")]
 pub struct ControlTarget {
     pub source: ControlSource,
-    pub(super) generation: Option<u32>,
-    pub(super) kind: TargetKind,
+    pub(in crate::games) generation: Option<u32>,
+    pub(in crate::games) kind: TargetKind,
     /// The menu or Mod before the control within it.
-    pub(super) indices: Vec<u32>,
+    pub(in crate::games) indices: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +112,13 @@ pub enum ControlKind {
         secondary: bool,
         /// Every value it would assign is in place. Nothing when it assigns none.
         selected: Option<bool>,
+    },
+    /// One of several named states.
+    Choice {
+        /// The keys that step through it in the game.
+        chords: Vec<String>,
+        options: Vec<String>,
+        current: usize,
     },
     #[serde(rename_all = "camelCase")]
     Slider { value: f64, min: f64, max: f64, step: Option<f64> },

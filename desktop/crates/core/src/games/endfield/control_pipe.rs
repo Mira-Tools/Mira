@@ -1,7 +1,7 @@
-//! The control pipes that EFMR and EFF serve inside the game, seen from the client.
+//! The control pipes that EFMR, EFF and SPF serve inside their game, seen from the client.
 //!
-//! Both share framing, reply fields, error names and security; `native/efmr/docs/control.md` and
-//! `native/eff/docs/control-pipe.md` describe them. A pipe serves one client at a time. Each batch of
+//! They share framing, reply fields, error names and security; `native/efmr/docs/control.md`,
+//! `native/eff/docs/control-pipe.md` and `native/spf/docs/control-pipe.md` describe them. A pipe serves one client at a time. Each batch of
 //! requests opens its own short connection, one request is under way at a time, and every reply is
 //! checked against the request it answers.
 
@@ -42,7 +42,7 @@ use super::{
     efmr_control_list::{AnimationTrack, MenuControls, ScriptKey},
     runtime_version::{Version, older_than},
 };
-use crate::{i18n, json_store, prelude::*, support::js};
+use crate::{games::pak::spf::control::ProgramControls, i18n, json_store, prelude::*, support::js};
 
 const MAX_REQUEST: usize = 1024;
 const MAX_REPLY: usize = 1 << 20;
@@ -53,9 +53,9 @@ const MAX_DECIMAL: usize = 32;
 #[derive(Debug)]
 pub struct Spec {
     pub name: &'static str,
-    pub(super) prefix: &'static str,
+    pub(in crate::games) prefix: &'static str,
     /// The process id follows.
-    pub(super) pipe_name: &'static str,
+    pub(in crate::games) pipe_name: &'static str,
     /// The loader's report, in the runtime's folder.
     pub status_file: &'static str,
     pub runtime_file: &'static str,
@@ -63,9 +63,9 @@ pub struct Spec {
     /// The first runtime that serves the pipe.
     pub first_version: Version,
     /// Commands that are answered only when a reload has settled.
-    pub(super) long: &'static [&'static str],
+    pub(in crate::games) long: &'static [&'static str],
     /// The group of its texts.
-    pub(super) texts: &'static str,
+    pub(in crate::games) texts: &'static str,
 }
 
 /// Why a runtime did not do what it was asked.
@@ -198,7 +198,7 @@ fn is_running(pid: u32) -> bool {
 /// How long to wait. The runtimes answer `timeout` themselves after 10 seconds for a request and 120
 /// for a reload; these only catch a pipe that is stuck.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Timeouts {
+pub(in crate::games) struct Timeouts {
     pub connect: Duration,
     pub reply: Duration,
     pub reload: Duration,
@@ -262,7 +262,7 @@ impl ReplyReader {
 
 /// A reply that belongs to its request. It may still be a refusal.
 #[derive(Clone, Debug)]
-pub(super) struct Reply(Map<String, Value>);
+pub(in crate::games) struct Reply(Map<String, Value>);
 
 impl Reply {
     fn check(bytes: &[u8], id: &str) -> Option<Self> {
@@ -304,7 +304,7 @@ impl Drop for Event {
 }
 
 /// An open pipe to one runtime.
-pub(super) struct Connection {
+pub(in crate::games) struct Connection {
     spec: &'static Spec,
     pipe: File,
     event: Event,
@@ -499,12 +499,14 @@ pub struct ControlStatus {
     pub ready: bool,
     pub generation: Option<u32>,
     pub hidden: bool,
+    /// SPF takes no input until its own key is pressed again.
+    pub paused: bool,
     pub menu_only: Option<bool>,
     pub reloading: bool,
     pub failures: u64,
 }
 
-/// What a settled reload did. EFMR fills the scripts, EFF the Mods.
+/// What a settled reload did. EFMR fills the scripts, EFF and SPF the Mods.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReloadReply {
@@ -527,7 +529,7 @@ pub struct HiddenReply {
     pub changed: bool,
 }
 
-/// Every control of the loaded Mods: keys and menus of EFMR, or Mods of EFF.
+/// Every control of the loaded Mods: keys and menus of EFMR, Mods of EFF, or programs of SPF.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ControlListReply {
@@ -539,6 +541,7 @@ pub struct ControlListReply {
     pub menus: Vec<MenuControls>,
     pub animations: Vec<AnimationTrack>,
     pub mods: Vec<EffModControls>,
+    pub programs: Vec<ProgramControls>,
 }
 
 #[derive(Clone, Debug)]
@@ -556,7 +559,7 @@ pub struct Used {
 
 /// Stand-ins of tests.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Overrides {
+pub(in crate::games) struct Overrides {
     pub pipe_name: Option<String>,
     pub process: Option<Option<u32>>,
     pub version: Option<Option<String>>,
@@ -576,7 +579,7 @@ impl Control {
         Self::with(spec, root, Overrides::default())
     }
 
-    pub(super) fn with(spec: &'static Spec, root: impl Into<PathBuf>, overrides: Overrides) -> Self {
+    pub(in crate::games) fn with(spec: &'static Spec, root: impl Into<PathBuf>, overrides: Overrides) -> Self {
         Self { spec, root: root.into(), overrides }
     }
 
@@ -595,7 +598,7 @@ impl Control {
     }
 
     /// Runs `work` with one connection, after the sessions that came before.
-    pub(super) fn session<T>(&self, work: impl FnOnce(&mut Connection) -> ControlResult<T>) -> ControlResult<T> {
+    pub(in crate::games) fn session<T>(&self, work: impl FnOnce(&mut Connection) -> ControlResult<T>) -> ControlResult<T> {
         let _turn = Turn::take(&self.root);
         let pid = self.process().ok_or_else(|| self.spec.error(Failure::NotRunning))?;
         let name = self.overrides.pipe_name.clone().unwrap_or_else(|| format!("{}{pid}", self.spec.pipe_name));
@@ -684,7 +687,7 @@ impl Control {
         use TargetKind::*;
         let target = &action.target;
         let number = |value: f64| Some(js::number(value)).filter(|text| value.is_finite() && text.len() <= MAX_DECIMAL);
-        let efmr = self.spec.name == "EFMR";
+        let (efmr, spf) = (self.spec.name == "EFMR", self.spec.name == "SPF");
         let (command, last) = match (target.kind, action.how) {
             (Key, UseKind::Press) => ("key", None),
             (Button, UseKind::Press) => ("button", None),
@@ -693,6 +696,8 @@ impl Control {
             (Button, UseKind::Secondary) => ("button", Some("secondary".to_owned())),
             (Slider, UseKind::Set(value)) => ("slider", Some(number(value)?)),
             (Value, UseKind::Set(value)) => ("value", Some(number(value)?)),
+            (Group, UseKind::Set(state)) => ("group", Some(number(state)?)),
+            (Animation, UseKind::Set(playing)) if spf => ("animation", Some(number(playing)?)),
             (Animation, UseKind::Play) if efmr => ("play", None),
             (Animation, UseKind::Pause) if efmr => ("pause", None),
             (Animation, UseKind::Set(value)) if efmr && (0.1..=4.).contains(&value) => ("speed", Some(number(value)?)),
@@ -718,4 +723,4 @@ pub fn prefer_channel<T>(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::games) mod tests;

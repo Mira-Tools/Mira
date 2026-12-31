@@ -421,6 +421,9 @@ fn loader_sources() -> Vec<Source> {
     for file in ["eff_log.previous.txt", "loader-status.json", "eff.ini", "state.json"] {
         add(format!("loaders/EFF/{file}"), eff.join(file), true);
     }
+    for file in ["spf.log", "runtime-status.json", "spf.ini", "state.ini"] {
+        add(format!("loaders/SPF/{file}"), data.join("SPF").join(file), true);
+    }
     // Each importer's own log, in the default folder and in the one the game's Mods are in.
     for game in &BUILTIN_GAMES {
         let Some(name) = game.importer else { continue };

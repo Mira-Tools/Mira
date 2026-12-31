@@ -90,6 +90,8 @@ pub enum QuickOutcome {
 #[derive(Clone, Debug, Default)]
 struct Info {
     loader_id: Option<String>,
+    /// SPF may be in the game, which lists what the Mods offer.
+    controls: bool,
     /// EFMR's shortcut that hides all Mods, or nothing when its options cannot be read.
     mods_key: Option<String>,
     /// Mods keep their choices while they are switched off.
@@ -231,7 +233,7 @@ impl<E: Environment> QuickActions<E> {
             paused: live.unwrap_or(record.all.is_some()),
             paused_count: record.all.as_ref().map_or(0, |entry| entry.mods.len()),
             interrupted: record.entries().filter(elsewhere).map(|entry| entry.mods.len()).sum(),
-            controls: info.loader_id.as_deref() == Some(EFMR) || self.environment.companion(game_id).is_some(),
+            controls: info.controls || info.loader_id.as_deref() == Some(EFMR) || self.environment.companion(game_id).is_some(),
             characters: record.characters.into_keys().collect(),
         })
     }

@@ -59,7 +59,7 @@ pub fn is_eligible(name: &str, original: &BTreeMap<String, FileEntry>) -> bool {
     static COMPONENT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"^local-components/(?:xxmi-installer|arknights-tools|efmi-core|efmr|xxmi-runtime-vulkan|wwmi-dx12-qaqr|",
-            r"xxmi-runtime|eff|endfield-hdr|efmi-vulkan|wwmi-dx12|optiscaler|apmi-core)/"
+            r"xxmi-runtime|eff|spf|endfield-hdr|efmi-vulkan|wwmi-dx12|optiscaler|apmi-core)/"
         ))
         .unwrap()
     });

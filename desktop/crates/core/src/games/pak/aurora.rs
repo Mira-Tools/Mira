@@ -155,37 +155,89 @@ pub(super) fn install(current: Option<&Path>) -> Result<()> {
     })
 }
 
+/// Where Aurora keeps its settings. Tests leave the player's alone.
+pub(super) fn app_data() -> PathBuf {
+    if cfg!(test) { paths::profile_dir().join("appdata") } else { env::var_os("APPDATA").unwrap_or_default().into() }
+}
+
 /// Quick start skips Aurora's own window. The game's launcher can still appear. Aurora reads the selected game
 /// and its folder at startup and keeps the settings in memory, so set both before starting it.
 ///
 /// `game` is what Aurora calls the game.
 pub fn select_game(game: &str, root: &Path) -> Result<()> {
-    select_game_in(Path::new(&env::var_os("APPDATA").unwrap_or_default()), game, root)
+    select_game_in(&app_data(), game, root)
 }
 
-fn select_game_in(app_data: &Path, game: &str, root: &Path) -> Result<()> {
+type Fields = Map<String, Value>;
+
+fn fields(value: Option<&Value>) -> Fields {
+    value.and_then(Value::as_object).cloned().unwrap_or_default()
+}
+
+/// Changes what Aurora remembers of a game. A file that is there but cannot be read holds the player's settings.
+fn change_profile(app_data: &Path, game: &str, change: impl FnOnce(&mut Fields, &mut Fields)) -> Result<()> {
     let file = app_data.join(r"Aurora\UserData\config.json");
-    // A file that is there but cannot be read holds the player's settings.
     let mut config = match std::fs::read_to_string(&file) {
-        Ok(text) => serde_json::from_str::<Map<String, Value>>(&text).with_context(|| file.display().to_string())?,
+        Ok(text) => serde_json::from_str::<Fields>(&text).with_context(|| file.display().to_string())?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
         Err(error) => return Err(error).with_context(|| file.display().to_string()),
     };
-    let object = |value: Option<Value>| match value {
-        Some(Value::Object(fields)) => fields,
-        _ => Map::new(),
-    };
-    let mut games = object(config.get("games").cloned());
-    let mut profile = object(games.get(game).cloned());
-    let path = Value::from(root.to_string_lossy());
-    if config.get("selected_game").and_then(Value::as_str) == Some(game) && profile.get("game_path") == Some(&path) {
-        return Ok(());
+    let before = config.clone();
+    let mut games = fields(config.get("games"));
+    let mut profile = fields(games.get(game));
+    change(&mut config, &mut profile);
+    if !profile.is_empty() || games.contains_key(game) {
+        games.insert(game.into(), profile.into());
+        config.insert("games".into(), games.into());
     }
-    profile.insert("game_path".into(), path);
-    games.insert(game.into(), profile.into());
-    config.insert("selected_game".into(), game.into());
-    config.insert("games".into(), games.into());
-    json_store::write_pretty(&file, &config)
+    if config == before { Ok(()) } else { json_store::write_pretty(&file, &config) }
+}
+
+fn select_game_in(app_data: &Path, game: &str, root: &Path) -> Result<()> {
+    change_profile(app_data, game, |config, profile| {
+        profile.insert("game_path".into(), root.to_string_lossy().into());
+        config.insert("selected_game".into(), game.into());
+    })
+}
+
+const MODULES: &str = "custom_addons";
+/// The switch above all modules.
+const MODULES_ON: &str = "custom_addons_toggled";
+
+/// Has Aurora load a module of the manager's along with the game, or takes it out of the list again. It copies
+/// modules into the game at a start and removes them at its end.
+///
+/// The player's own modules load as they did. With their switch off, Aurora forgets the list for this start, and
+/// reads their folder again when its window opens.
+pub fn set_module(game: &str, name: &str, module: Option<&Path>) -> Result<()> {
+    set_module_in(&app_data(), game, name, module)
+}
+
+fn set_module_in(app_data: &Path, game: &str, name: &str, module: Option<&Path>) -> Result<()> {
+    change_profile(app_data, game, |_, profile| {
+        let is_on = profile.get(MODULES_ON).and_then(Value::as_bool).unwrap_or(false);
+        let listed: Vec<Value> = profile.get(MODULES).and_then(Value::as_array).cloned().unwrap_or_default();
+        let is_ours = |item: &Value| {
+            let file = item.as_str().map(Path::new).and_then(Path::file_name);
+            file.is_some_and(|file| file.eq_ignore_ascii_case(name))
+        };
+        let had = listed.iter().any(is_ours);
+        let mut kept: Vec<Value> = listed.into_iter().filter(|item| !is_ours(item)).collect();
+        match module {
+            Some(module) => {
+                if !is_on {
+                    kept.clear();
+                }
+                kept.push(module.to_string_lossy().into());
+                profile.insert(MODULES_ON.into(), true.into());
+            }
+            None if had && is_on => {
+                profile.insert(MODULES_ON.into(), (!kept.is_empty()).into());
+            }
+            None => return,
+        }
+        profile.insert(MODULES.into(), kept.into());
+    })
 }
 
 #[cfg(test)]
@@ -232,6 +284,27 @@ mod tests {
             json!({ "theme": "light", "selected_game": "sp",
                 "games": { "nte": { "game_path": "N" }, "sp": { "engine_method": 2, "game_path": "D:/SP" } } })
         );
+
+        // A module of the manager's for one start, beside what the player has.
+        let modules = |module: Option<&str>| {
+            set_module_in(folder.path(), "sp", "SPF.asi", module.map(Path::new)).unwrap();
+            let profile = json_store::read::<Value>(&file).unwrap()["games"]["sp"].clone();
+            (profile["custom_addons"].clone(), profile["custom_addons_toggled"].clone())
+        };
+        assert_eq!(modules(None), (Value::Null, Value::Null));
+        assert_eq!(modules(Some("D:/spf/SPF.asi")), (json!(["D:/spf/SPF.asi"]), json!(true)));
+        assert_eq!(modules(None), (json!([]), json!(false)));
+        let with = |list: Value, on: bool| {
+            let mut config: Value = json_store::read(&file).unwrap();
+            (config["games"]["sp"]["custom_addons"], config["games"]["sp"]["custom_addons_toggled"]) = (list, json!(on));
+            fs::write(&file, config.to_string()).unwrap();
+        };
+        with(json!(["C:/own.asi", "C:/spf.asi"]), true);
+        assert_eq!(modules(Some("D:/spf/SPF.asi")).0, json!(["C:/own.asi", "D:/spf/SPF.asi"]));
+        assert_eq!(modules(None), (json!(["C:/own.asi"]), json!(true)));
+        // What the player switched off does not start with ours.
+        with(json!(["C:/own.asi"]), false);
+        assert_eq!(modules(Some("D:/spf/SPF.asi")).0, json!(["D:/spf/SPF.asi"]));
 
         fs::write(&file, "{broken").unwrap();
         assert!(select_game_in(folder.path(), "sp", Path::new("D:/SP")).is_err());

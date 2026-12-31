@@ -12,7 +12,7 @@ use crate::{
     games::{
         definitions,
         endfield::{control_pipe::Control, eff_control, efmr_control, efmr_shortcuts::Shortcut, native_settings},
-        settings,
+        pak, settings,
     },
     mods::{
         library::{self, ModToggle},
@@ -76,6 +76,7 @@ impl Environment for Manager {
         let loader = settings::primary_loader(game_id);
         let mut info = Info {
             loader_id: loader.map(|loader| loader.id.to_owned()),
+            controls: game_id == definitions::SILVER_PALACE && pak::spf::mode() != pak::spf::SpfMode::Off,
             keeps_state: game_id == definitions::ARKNIGHTS
                 || definitions::is_pak_game(game_id)
                 || tracking::is_persist_bridge_enabled(game_id),

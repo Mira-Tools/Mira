@@ -16,14 +16,14 @@ use super::*;
 use crate::games::endfield::{controls::*, eff_control, eff_control_list, efmr_control, efmr_control_list};
 
 /// A request as a runtime sees it.
-pub(in crate::games::endfield) struct Request {
+pub(in crate::games) struct Request {
     pub line: String,
     pub id: String,
     pub command: String,
     pub arguments: Vec<String>,
 }
 
-pub(in crate::games::endfield) enum Answer {
+pub(in crate::games) enum Answer {
     /// Sent with the protocol number and the request's id, unless it has its own.
     Json(Value),
     /// Pieces as they are, with a pause between them.
@@ -33,7 +33,7 @@ pub(in crate::games::endfield) enum Answer {
 }
 
 /// A stand-in for a runtime's pipe in this process, so the server check sees our own process id.
-pub(in crate::games::endfield) struct FakePipe {
+pub(in crate::games) struct FakePipe {
     pub name: String,
     lines: Receiver<String>,
     stop: Sender<()>,

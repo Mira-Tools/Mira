@@ -67,6 +67,8 @@ pub struct Toggled {
     pub reload: ReloadState,
     /// The Mod belongs to this loader, which reads it when the game starts.
     pub loader: Option<String>,
+    /// The running game keeps what it has; the switch counts from its next start.
+    pub next_start: bool,
     /// Set while the batch still has to settle this result.
     pub(crate) ticket: Option<Ticket>,
 }

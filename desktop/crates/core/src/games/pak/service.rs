@@ -81,6 +81,13 @@ pub(super) trait Host: Send + Sync {
     /// Readies the loader for the game and returns the words to start it with.
     fn prepare(&self, client: &PakClient) -> Result<Vec<String>>;
     fn start(&self, loader: &Path, args: &[String]) -> Result<()>;
+    /// Readies what goes into the game beside the packages, before the loader starts. `folder` holds the manager's own
+    /// and `mods` are the folders of the enabled Mods. The answer is what to tell the user.
+    fn attach(&self, _folder: &Path, _mods: &[PathBuf]) -> Option<String> {
+        None
+    }
+    /// Takes that out again.
+    fn detach(&self, _folder: &Path) {}
     /// The official launcher may need a separate Start action after the loader opens it.
     fn start_game(&self, _client: &PakClient, _cancel: CancelToken) {}
     fn wait(&self, time: Duration) {
@@ -139,7 +146,8 @@ impl Service {
         })
     }
 
-    fn mods(&self) -> Vec<DeployedMod> {
+    /// The enabled Mods, those without packages among them.
+    fn enabled(&self) -> Vec<DeployedMod> {
         let hidden = self.host.hidden();
         let items = shelves::items(&self.host.mods_root()).unwrap_or_default();
         let of_character = |Item { name: character, root: folder, .. }: Item| {
@@ -149,8 +157,30 @@ impl Service {
                 name: entry,
             })
         };
-        items.into_iter().filter(|item| !hidden(&item.name)).flat_map(of_character)
-            .filter(|item| files::has_packages(&item.path)).collect()
+        items.into_iter().filter(|item| !hidden(&item.name)).flat_map(of_character).collect()
+    }
+
+    pub fn enabled_folders(&self) -> Vec<PathBuf> {
+        self.enabled().into_iter().map(|item| item.path).collect()
+    }
+
+    /// The folder of the run that is under way and the Mods in it, wherever they are in the library now. Packages stay
+    /// in the game until it ends, and new ones need another start; a Mod without any comes and goes as it is switched.
+    pub fn in_run(&self) -> Option<(PathBuf, Vec<PathBuf>)> {
+        let record = self.deployment.read()?;
+        let place = |path: PathBuf| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let off = path.with_file_name(format!("{DISABLED_PREFIX}{name}"));
+            [path, off].into_iter().find(|path| path.is_dir())
+        };
+        let mut mods: Vec<_> = record.mods.into_iter().filter_map(place).collect();
+        mods.extend(self.enabled_folders().into_iter().filter(|folder| !files::has_packages(folder)));
+        Some((record.target.parent()?.to_path_buf(), mods))
+    }
+
+    /// Whether switching this Mod changes nothing before the next start.
+    pub fn waits_for_start(&self, folder: &Path) -> bool {
+        self.deployment.read().is_some() && files::has_packages(folder) && self.game_running().unwrap_or(false)
     }
 
     fn game_running(&self) -> Result<bool> {
@@ -209,6 +239,14 @@ impl Service {
 
     fn clear(&self) -> Result<usize> {
         let _files = lock(&self.files);
+        self.take_out()
+    }
+
+    /// With the lock of the files held.
+    fn take_out(&self) -> Result<usize> {
+        if let Some(folder) = self.deployment.read().as_ref().and_then(|record| record.target.parent()) {
+            self.host.detach(folder);
+        }
         self.deployment.clear()
     }
 
@@ -235,20 +273,28 @@ impl Service {
         Ok(())
     }
 
-    fn deploy_and_start(&self, client: &PakClient, loader: &Path, mods: &[DeployedMod]) -> Result<Vec<String>> {
+    /// The answer is what to say about what was left out.
+    fn deploy_and_start(&self, client: &PakClient, loader: &Path) -> Result<Vec<String>> {
         let args = self.host.prepare(client)?;
+        let enabled = self.enabled();
+        let folders: Vec<_> = enabled.iter().map(|item| item.path.clone()).collect();
+        let mods: Vec<_> = enabled.into_iter().filter(|item| files::has_packages(&item.path)).collect();
         let result = (|| {
             let deployed = {
                 let _files = lock(&self.files);
-                self.deployment.deploy(&client.paks, mods).map_err(|error| match error_code(&error) {
+                self.deployment.deploy(&client.paks, &mods).map_err(|error| match error_code(&error) {
                     Some(TARGET_TAKEN) => Error::msg(t!("backend.pak.targetTaken", path = error)),
                     _ => error,
                 })?
             };
+            let folder = self.deployment.read().and_then(|record| Some(record.target.parent()?.to_path_buf()));
+            let note = folder.and_then(|folder| self.host.attach(&folder, &folders));
             let start = self.host.start(loader, &args);
             start.map_err(|error| Error::msg(t!("backend.pak.loaderFailed", reason = format!("{error:#}"))))?;
             self.wait_for_launcher(&loader.file_name().unwrap_or_default().to_string_lossy())?;
-            Ok(deployed.skipped)
+            let skipped = deployed.skipped;
+            let incomplete = (!skipped.is_empty()).then(|| t!("backend.pak.incomplete", names = skipped.join("、")));
+            Ok(incomplete.into_iter().chain(note).collect())
         })();
         if result.is_err()
             && let Err(error) = self.clear()
@@ -266,15 +312,14 @@ impl Service {
             let loader = self.host.loader().0.filter(|file| file.is_file()).ok_or_else(|| failure("loaderMissing"))?;
             ensure!(!self.game_running()?, failure("gameRunning"));
             self.stop();
-            let mods = self.mods();
             // Leave a launcher the player already had open alone.
             let fresh = self.host.running(self.launchers).is_ok_and(|running| running.is_empty());
-            let skipped = self.deploy_and_start(&client, &loader, &mods)?;
+            let notes = self.deploy_and_start(&client, &loader)?;
             let cancel = self.follow(false);
             if fresh {
                 self.host.start_game(&client, cancel);
             }
-            Ok((!skipped.is_empty()).then(|| t!("backend.pak.incomplete", names = skipped.join("、"))))
+            Ok((!notes.is_empty()).then(|| notes.join("\n")))
         })
     }
 
@@ -319,7 +364,7 @@ impl Service {
         if token.is_canceled() {
             return true;
         }
-        if self.deployment.clear().is_err() {
+        if self.take_out().is_err() {
             return false;
         }
         lock(&self.session).take();
@@ -366,6 +411,7 @@ mod tests {
         refuse: AtomicBool,
         /// Programs end with the first wait.
         ends: AtomicBool,
+        attached: Mutex<Vec<String>>,
     }
 
     struct Fixture(PathBuf, Arc<State>);
@@ -398,6 +444,15 @@ mod tests {
             }
             Ok(())
         }
+        fn attach(&self, folder: &Path, mods: &[PathBuf]) -> Option<String> {
+            assert!(folder.ends_with("MOD"));
+            *lock(&self.1.attached) = names(mods);
+            Some("note".into())
+        }
+        fn detach(&self, folder: &Path) {
+            assert!(folder.ends_with("MOD"));
+            lock(&self.1.attached).clear();
+        }
         fn start_game(&self, _client: &PakClient, cancel: CancelToken) {
             *lock(&self.1.opening) = Some(cancel);
         }
@@ -406,6 +461,10 @@ mod tests {
                 lock(&self.1.running).clear();
             }
         }
+    }
+
+    fn names(mods: &[PathBuf]) -> Vec<String> {
+        mods.iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect()
     }
 
     fn fixture() -> (tempfile::TempDir, Arc<State>, Arc<Service>) {
@@ -430,13 +489,34 @@ mod tests {
     #[test]
     fn a_launch_puts_in_the_enabled_mods_of_visible_characters_only() {
         let (folder, state, service) = fixture();
-        assert_eq!(service.launch().unwrap(), None);
+        assert_eq!(service.launch().unwrap().as_deref(), Some("note"));
         assert_eq!(list(&folder.path().join("game/Paks/MOD/QAQR")), ["甲 - 开着", "甲 - 开着/a_P.pak"]);
         assert_eq!(*lock(&state.started), ["--quick-start"]);
         let status = service.status();
         assert_eq!((status.mods.total, status.mods.enabled, status.session.deployed), (3, 2, 1));
         assert_eq!(service.restore().unwrap().session.deployed, 0);
         assert!(!folder.path().join("game/Paks/MOD").exists());
+    }
+
+    #[test]
+    fn a_run_keeps_the_packages_it_started_with_while_the_rest_is_switched() {
+        let (folder, state, service) = fixture();
+        write(folder.path(), "lib/甲/开关/mod.ini", "");
+        service.launch().unwrap();
+        assert_eq!(*lock(&state.attached), ["开关", "开着"]);
+        lock(&state.running).insert("game.exe".into());
+        let library = folder.path().join("lib/甲");
+        for (from, to) in [("开着", "DISABLED_开着"), ("DISABLED_关着", "关着"), ("开关", "DISABLED_开关")] {
+            fs::rename(library.join(from), library.join(to)).unwrap();
+        }
+        let (place, mods) = service.in_run().unwrap();
+        assert!(place.ends_with(r"Paks\MOD"));
+        assert_eq!(names(&mods), ["DISABLED_开着"]);
+        assert!(service.waits_for_start(&library.join("关着")) && !service.waits_for_start(&library.join("DISABLED_开关")));
+        service.stop();
+        lock(&state.running).clear();
+        service.recover().unwrap();
+        assert!(lock(&state.attached).is_empty() && service.in_run().is_none());
     }
 
     #[test]

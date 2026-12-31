@@ -37,6 +37,7 @@ use crate::{
             appearance::{AppearanceScope, ContentType},
         },
         definitions::{self, ARKNIGHTS, DISABLED_PREFIX},
+        pak::{self, spf::manifest},
         settings::{self, AddedTimes},
     },
     overlay::helper,
@@ -420,9 +421,11 @@ pub fn mod_details(character_name: &str, mod_name: &str, refresh: bool, game_id:
     let (found, character_key) = preview_with_key(character_name, mod_name, &game_id)?;
     let gallery = preview_gallery::list_images(&found.path, &found.options);
     let preview = gallery.selected_image().cloned();
-    // Another loader binds its own keys; the page shows them from the Mod. Packages have none.
+    // Another loader binds its own keys; the page shows them from the Mod. Packages have none, but SPF does.
     if found.companion.is_some() || definitions::is_pak_game(&game_id) {
-        return Ok(ModDetails { gallery, preview, hotkey_groups: Vec::new() });
+        let is_spf = found.companion.is_none() && game_id == definitions::SILVER_PALACE;
+        let hotkey_groups = if is_spf { manifest::hotkey_groups(&found.path, mod_name) } else { Vec::new() };
+        return Ok(ModDetails { gallery, preview, hotkey_groups });
     }
     let preview = preview.or_else(|| old_preview(&character_key, mod_name));
     // The scripts are read again whenever the details open.
@@ -618,6 +621,7 @@ pub fn toggle_mods(character_name: &str, switches: Vec<ModSwitch>, overlay: bool
         Ok(context) => context,
         Err(error) => return switches.iter().map(|_| Err(Error::msg(error.to_string()))).collect(),
     };
+    let names: Vec<_> = switches.iter().map(|switch| switch.mod_name.trim().to_owned()).collect();
     let mut requests = Vec::new();
     // `None` stands for the next result of the queue.
     let direct: Vec<Option<Result<Toggled>>> = switches
@@ -637,10 +641,24 @@ pub fn toggle_mods(character_name: &str, switches: Vec<ModSwitch>, overlay: bool
         })
         .collect();
     let mut queued = selection::request_all(requests).into_iter();
-    direct
-        .into_iter()
-        .map(|result| result.or_else(|| queued.next()).unwrap_or_else(|| Err(mod_not_found())))
-        .collect()
+    let results = direct.into_iter().map(|result| result.or_else(|| queued.next()).unwrap_or_else(|| Err(mod_not_found())));
+    let results = results.collect();
+    note_next_start(&context, &names, results)
+}
+
+/// The packages of a running game stay as they were at its start.
+fn note_next_start(context: &ToggleContext, names: &[String], mut results: Vec<Result<Toggled>>) -> Vec<Result<Toggled>> {
+    if !definitions::is_pak_game(&context.game_id) {
+        return results;
+    }
+    let folder = directories::resolve_character_path(&context.character_name, &context.game_id);
+    for (name, result) in names.iter().zip(&mut results) {
+        let Ok(toggled) = result else { continue };
+        let places = folder.iter().flat_map(|folder| [folder.join(name), folder.join(format!("{DISABLED_PREFIX}{name}"))]);
+        toggled.next_start = toggled.state == ToggleState::Applied
+            && places.filter(|place| place.is_dir()).any(|place| pak::waits_for_start(&context.game_id, &place));
+    }
+    results
 }
 
 /// Switches another loader's Mod. That loader reads its Mods when the game starts, so there is

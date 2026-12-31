@@ -63,6 +63,7 @@ impl Environment for Game {
 
     fn inspect(&self, _: &str) -> Info {
         Info {
+            controls: false,
             loader_id: Some((*self.loader.borrow()).to_owned()),
             mods_key: self.mods_key.borrow().map(str::to_owned),
             keeps_state: !self.forgets,

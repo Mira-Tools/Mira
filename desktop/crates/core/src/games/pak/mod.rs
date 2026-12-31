@@ -1,7 +1,7 @@
 //! The games whose Mods are Unreal packages: Neverness to Everness and Silver Palace.
 //!
 //! Both run on the player's Aurora. Its engine loads from `AuroraMods` and shows a folder with the prefix `AU GRP - `
-//! as a group.
+//! as a group. For Silver Palace it takes SPF along, which runs what the Mods declare in the game.
 
 pub mod aurora;
 pub mod deployment;
@@ -9,20 +9,26 @@ pub mod files;
 mod quick_start;
 pub mod service;
 pub mod session;
+pub mod spf;
 
 pub use service::{PakClient, PakLoader, PakMods, PakSession, PakStatus};
 
 use std::{
     collections::HashSet,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use super::{
     definitions::{NEVERNESS, SILVER_PALACE, is_pak_game},
+    endfield::control_pipe::ReloadReply,
     neverness, running_programs, settings, silver_palace,
 };
 use crate::{
     characters::{catalog, hidden, libraries, shelves},
+    desktop::notifications::{ChangeReason, MODS_CHANGED, ModsChanged},
     mods::{loaders, store},
     prelude::*,
 };
@@ -77,6 +83,14 @@ impl Host for AuroraGame {
     }
     fn start(&self, loader: &Path, args: &[String]) -> Result<()> {
         super::steam::bridge::start_elevated(self.game_id, loader, loader.parent().unwrap_or(loader), args)
+    }
+    fn attach(&self, folder: &Path, mods: &[PathBuf]) -> Option<String> {
+        (self.game_id == SILVER_PALACE).then(|| spf::attach(folder, mods)).flatten()
+    }
+    fn detach(&self, folder: &Path) {
+        if self.game_id == SILVER_PALACE {
+            spf::detach(folder);
+        }
     }
     fn start_game(&self, client: &PakClient, cancel: CancelToken) {
         quick_start::request(self.game_id, &client.root, cancel);
@@ -166,9 +180,43 @@ pub fn select_loader(game_id: &str, file: Option<&Path>) -> Result<PakStatus> {
     Ok(service.status())
 }
 
-/// Refuses a folder without packages for a game that loads nothing else.
+pub fn spf_status() -> spf::SpfStatus {
+    spf::status(&SILVER_PALACE_SERVICE.enabled_folders())
+}
+
+/// Has SPF in the running game read the Mods again. Nothing without it.
+pub fn reload(game_id: &str) -> Result<Option<ReloadReply>> {
+    let Some(control) = spf::control::control_for(game_id) else { return Ok(None) };
+    let Some((folder, mods)) = service(game_id)?.in_run() else { return Ok(None) };
+    // Also for a game that has yet to open.
+    let is_linked = spf::relink(&folder, &mods)?;
+    if is_linked && control.is_running() { Ok(Some(control.reload()?)) } else { Ok(None) }
+}
+
+/// Whether switching this Mod changes nothing before the next start.
+pub fn waits_for_start(game_id: &str, folder: &Path) -> bool {
+    service(game_id).is_ok_and(|service| service.waits_for_start(folder))
+}
+
+/// Folders change their names when Mods are switched, so SPF is told where they are.
+fn follow_library(change: &ModsChanged) {
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    let concerns = change.game_id == SILVER_PALACE && change.reason != ChangeReason::Preview;
+    if !concerns || WAITING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    task::detach("spf-library", || {
+        WAITING.store(false, Ordering::Release);
+        if let Err(error) = reload(SILVER_PALACE) {
+            warn!("[SPF] The game still has the Mods as they were: {error:#}");
+        }
+    });
+}
+
+/// Refuses a folder without packages for a game that loads nothing else. SPF also runs Mods that only have a manifest.
 pub fn assert_packages(game_id: &str, folder: &Path) -> Result<()> {
-    if is_pak_game(game_id) && !files::has_packages(folder) {
+    let is_mod = || files::has_packages(folder) || game_id == SILVER_PALACE && spf::manifest::is_used_by(folder);
+    if is_pak_game(game_id) && !is_mod() {
         bail!(t!("backend.pak.packagesMissing"));
     }
     Ok(())
@@ -177,6 +225,8 @@ pub fn assert_packages(game_id: &str, folder: &Path) -> Result<()> {
 /// Takes the Mods of a run that ended with the manager closed out of the game, and moves the Mods of earlier versions
 /// into the library.
 pub fn initialize() {
+    static FOLLOWING: LazyLock<Subscription> = LazyLock::new(|| MODS_CHANGED.listen(follow_library));
+    LazyLock::force(&FOLLOWING);
     task::detach("pak-recovery", || {
         for service in [&*NEVERNESS_SERVICE, &*SILVER_PALACE_SERVICE] {
             if let Err(error) = service.recover() {

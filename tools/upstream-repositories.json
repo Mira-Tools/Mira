@@ -12,6 +12,7 @@
     { "name": "XXMI-Libs-Vulkan", "upstream": "myparsleycat/XXMI-Libs-Package-Forked", "branch": "master", "also": ["XXMI-Libs-Package@master"], "versionTags": "upstream", "path": "native/xxmi-runtime-vulkan", "verify": ["qaqr/build.cjs", "--verify-only"] },
     { "name": "wwmi-dx12", "upstream": "lekarsenten/wwmi-dx12", "branch": "main", "versionTags": "upstream", "path": "native/wwmi-dx12", "verify": ["qaqr/build.cjs", "--verify-only"] },
     { "name": "EFF", "upstream": "ssice-a/EFF", "branch": "main", "path": "native/eff", "verify": ["qaqr/build.cjs", "--verify-only"] },
+    { "name": "SPF", "upstream": "ssice-a/SPF", "branch": "main", "path": "native/spf", "verify": ["qaqr/build.cjs", "--verify-only"] },
     { "name": "renodx", "upstream": "clshortfuse/renodx", "branch": "main", "path": "native/renodx" },
     { "name": "reshade", "upstream": "crosire/reshade", "branch": "renodx-sdk", "pinned": true, "path": "native/renodx/external/reshade" }
   ],

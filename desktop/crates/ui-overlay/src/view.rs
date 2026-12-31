@@ -147,6 +147,10 @@ impl OverlayView {
         if page == Page::Diagnostics {
             self.refresh_diagnostics(cx);
         }
+        // Mods may have been switched since it was last open.
+        if let (Page::Controls, Some(controls)) = (page, &self.pages.controls) {
+            controls.update(cx, |controls, cx| controls.read(cx));
+        }
         self.page = page;
         window.focus(&self.focus, cx);
         cx.notify();

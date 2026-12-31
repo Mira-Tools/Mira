@@ -21,6 +21,7 @@ const SAMPLES = {
   'xxmi-runtime-vulkan': { files: { 'd3d11.dll': Buffer.concat([Buffer.from('vulkan runtime'), FORK_MARK, VULKAN_MARK]), 'dxcompiler.dll': 'dxc' }, extra: { backend: 'vulkan' }, versions: ['1.3.4-nhd.44.76', '2.0.0.77'] },
   'wwmi-dx12-qaqr': { files: { 'wwmi_dx12.addon64': 'add-on', 'wwmi_dx12/dxc/dxil.dll': 'dxil' }, extra: {}, versions: ['2026.11.2.5', '2026.11.3.1'] },
   eff: { files: { 'EFFLoader.exe': 'loader', 'plugin/eff.dll': 'eff', 'plugin/LICENSE': 'AGPL' }, extra: {}, versions: ['2.0.14.9', '2.0.15.1'] },
+  spf: { files: { 'SPF.asi': 'spf', 'licenses/imgui.txt': 'MIT' }, extra: {}, versions: ['1.0.6.2', '1.0.7.1'] },
   'endfield-hdr': { files: { 'dxgi.dll': 'ReShade', 'renodx-endfield.addon64': 'RenoDX', 'licenses/ReShade.txt': 'license' }, extra: {}, versions: ['0.1.0.3', '0.1.0.4'] }
 };
 

@@ -26,6 +26,9 @@ pub struct Record {
     pub target: PathBuf,
     #[serde(default)]
     pub files: usize,
+    /// The folders of the Mods in the library as they were called at the start.
+    #[serde(default)]
+    pub mods: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -126,7 +129,7 @@ impl Deployment {
             }
             remove_folder(&target)?;
         }
-        let mut record = Record { target: target.clone(), files: 0 };
+        let mut record = Record { target: target.clone(), files: 0, mods: mods.iter().map(|item| item.path.clone()).collect() };
         // Written before anything is put in, so an interrupted run is still taken out.
         json_store::write_pretty(&self.record(), &record)?;
         let mut skipped = Vec::new();
@@ -189,7 +192,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let kept = write(root, "elsewhere/keep.pak", "");
-        let record = Record { target: root.join("elsewhere"), files: 1 };
+        let record = Record { target: root.join("elsewhere"), files: 1, ..Default::default() };
         json_store::write(&root.join("state/deployment.json"), &record).unwrap();
         Deployment::new(root.join("state"), FOLDER).clear().unwrap();
         assert!(kept.exists());

@@ -4,11 +4,12 @@
 use qaqr_core::{
     api::{games::{self, GameInfo, PakStatus}, install::{self, ComponentSource}},
     error::Result,
+    games::definitions::SILVER_PALACE,
     task,
 };
 use qaqr_ui::prelude::*;
 
-use super::placeholder_rows;
+use super::{placeholder_rows, spf::SpfSettings};
 use crate::{
     registry::{Head, SettingsPart, groups},
     status::{Acting, Acts, Status, act, handler, say},
@@ -18,6 +19,7 @@ pub struct PakPage {
     game_id: String,
     status: Entity<Status<PakStatus>>,
     acting: Acting,
+    spf: Option<Entity<SpfSettings>>,
 }
 
 impl Acts for PakPage {
@@ -66,6 +68,7 @@ impl PakPage {
             game_id: game.id.clone(),
             status: Status::new(&[ComponentSource::Aurora], move || games::pak_status(&id), window, cx),
             acting: Acting::default(),
+            spf: (game.id == SILVER_PALACE).then(|| cx.new(|cx| SpfSettings::new(window, cx))),
         }
     }
 
@@ -101,6 +104,9 @@ impl SettingsPart for PakPage {
     fn shown(&mut self, shown: bool, _: Option<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
         self.acting.clear();
         self.status.update(cx, |status, cx| status.show(shown, cx));
+        if let Some(spf) = &self.spf {
+            spf.update(cx, |spf, cx| spf.show(shown, cx));
+        }
     }
 }
 
@@ -219,6 +225,7 @@ impl Render for PakPage {
             ));
         page.child(SettingGroup::new(title).child(div().py(px(10.)).child(list)))
             .child(aurora.child(program))
+            .children(self.spf.clone())
             .child(folders)
             .child(Notice::new(Tone::Warning, t!("settings.pak.risk")))
     }

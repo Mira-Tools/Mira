@@ -233,11 +233,22 @@ static DX12: Source = Source {
     },
 };
 
+static SPF: Source = Source {
+    id: ComponentSource::Spf,
+    check: pak::spf::check_updates,
+    items: || {
+        let versions = pak::spf::update_versions();
+        Ok(versions.map(|versions| component_item("spf", ComponentSource::Spf, "SPF", None, "pak", versions)).into_iter().collect())
+    },
+    update: |_| pak::spf::update().map(drop),
+};
+
 /// The components of a game besides its importer.
 fn sources(game_id: &str) -> Vec<&'static Source> {
     match game_id {
         "endfield" => vec![&EFMR, &VULKAN, &EFF, &HDR],
         "wuthering-waves" => vec![&DX12],
+        SILVER_PALACE => vec![&SPF],
         _ => Vec::new(),
     }
 }

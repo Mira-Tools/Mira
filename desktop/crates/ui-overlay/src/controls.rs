@@ -157,6 +157,26 @@ impl ControlsPage {
                 }
                 row.into_any_element()
             }
+            ControlKind::Choice { chords, options, current } => {
+                let target = item.clone();
+                let choose = cx.listener(move |this, state: &usize, window, cx| {
+                    this.apply(place, target.using(UseKind::Set(*state as f64)), window, cx);
+                });
+                let row = if chords.is_empty() { row } else { row.description(chords.join(" / ")) };
+                let names = options.iter().cloned().enumerate();
+                // Few short names fit beside the label.
+                if options.len() <= 3 && options.iter().map(|name| name.chars().count()).sum::<usize>() <= 12 {
+                    let choices = names.fold(Segmented::new(id("choice"), *current), |choices, (state, name)| {
+                        choices.option(state, name).disabled(is_off)
+                    });
+                    row.control(choices.on_change(choose)).into_any_element()
+                } else {
+                    let choices = names.fold(Select::new(id("choice"), *current), |choices, (state, name)| {
+                        choices.option(state, name)
+                    });
+                    row.control(choices.width(px(150.)).locked(is_off).on_change(choose)).into_any_element()
+                }
+            }
             ControlKind::Slider { value, min, max, step } => {
                 let target = item.clone();
                 let step = step.unwrap_or(if max > min { (max - min) / 100. } else { 1. });

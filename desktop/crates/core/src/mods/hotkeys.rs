@@ -173,6 +173,11 @@ pub fn parse_hotkeys(script: &str) -> Vec<Hotkey> {
     hotkeys
 }
 
+/// A key that another kind of script binds, with its author's words for it.
+pub fn bound_key(section: &str, description: &str, expression: &str) -> Option<Hotkey> {
+    Section { name: section, description, expressions: vec![expression] }.finish()
+}
+
 /// Merges sections that bind the same keys, whatever order or names they write them in.
 pub fn dedupe_hotkeys(hotkeys: Vec<Hotkey>) -> Vec<Hotkey> {
     let mut merged: Vec<Hotkey> = Vec::new();

@@ -180,6 +180,9 @@ impl CharacterMods {
         if let Some(error) = answers.values().filter_map(|answer| answer.as_ref().ok()?.reload.error.as_ref()).next() {
             return say::error(t!("arknights.reloadToggleFailed", error = error), cx);
         }
+        if answers.values().any(|answer| answer.as_ref().is_ok_and(|toggled| toggled.next_start)) {
+            say::info(t!("desktop.spf.nextStart"), cx);
+        }
         match purpose {
             Purpose::One { name, displaced } => match answers.get(name.as_str()) {
                 Some(Err(_)) => Self::say_queued(false, cx),

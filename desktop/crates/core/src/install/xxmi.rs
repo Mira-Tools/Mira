@@ -46,6 +46,8 @@ pub enum ComponentSource {
     /// `wwmi-dx12` and ReShade for Wuthering Waves.
     Dx12,
     Aurora,
+    /// The switches and keys of Silver Palace's Mods.
+    Spf,
     Dlss5,
 }
 

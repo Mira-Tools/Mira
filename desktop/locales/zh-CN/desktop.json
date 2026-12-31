@@ -617,5 +617,64 @@
     "addNotes": "添加备注",
     "copied": "已复制",
     "liftExclusive": "点击取消限制"
+  },
+  "spf": {
+    "title": "游戏内开关（SPF）",
+    "summary": "让 Mod 在游戏里切换部件、调节滑块并响应快捷键",
+    "mode": {
+      "title": "载入方式",
+      "auto": "自动",
+      "always": "始终",
+      "off": "关闭",
+      "autoNeeded": "已启用的 Mod 需要它，下次启动时载入",
+      "autoIdle": "启用的 Mod 需要时才载入，当前没有",
+      "alwaysHint": "每次启动都载入，可用游戏内面板调整任意角色 Mod",
+      "offHint": "不载入，Mod 的游戏内开关和快捷键不可用",
+      "saved": "已保存，下次启动游戏时生效"
+    },
+    "panelHint": "游戏中按 Insert 打开 SPF 面板",
+    "running": "正在游戏中运行",
+    "options": {
+      "hideUid": "隐藏游戏画面中的 UID",
+      "keepClose": "镜头靠近时角色不变透明",
+      "hint": "SPF 运行时生效，游戏中可立即切换",
+      "firstRun": "SPF 首次随游戏运行后可在这里设置"
+    },
+    "folder": "SPF 数据目录",
+    "folderHint": "包含设置、Mod 状态和日志",
+    "updated": "SPF 已更新到 {{version}}，下次启动游戏时生效",
+    "notLoaded": "本次未能载入 SPF，Mod 的游戏内开关不可用：{{reason}}",
+    "nextStart": "游戏正在运行，更改将在下次启动时生效",
+    "controls": {
+      "stopped": "停止",
+      "playing": "播放",
+      "paused": "SPF 已暂停，在游戏中按 F11 恢复后才能操作"
+    },
+    "control": {
+      "notRunning": "游戏没有运行，或本次启动没有载入 SPF",
+      "tooOld": "游戏里的 SPF 版本较旧，更新后重启游戏即可使用",
+      "unavailable": "连不上游戏里的 SPF，详情见 SPF 数据目录里的 spf.log",
+      "notElevated": "Mira 没有以管理员身份运行，连不上游戏。请以管理员身份重新打开 Mira",
+      "busy": "另一个程序正在操作游戏里的 SPF，请稍后再试",
+      "foreign": "应答的不是游戏进程，已停止连接",
+      "timeout": "游戏没有及时应答",
+      "disconnected": "和游戏的连接中断了",
+      "protocol": "游戏返回了无法识别的应答",
+      "remote": {
+        "malformed": "游戏里的 SPF 不认识这个请求，请更新 Mira",
+        "version": "游戏里的 SPF 不认识这个请求，请更新 Mira",
+        "too_long": "游戏里的 SPF 不认识这个请求，请更新 Mira",
+        "unknown_command": "游戏里的 SPF 不认识这个请求，请更新 SPF",
+        "not_ready": "游戏画面还没开始，进入游戏后再试",
+        "stale": "Mod 刚重新加载过，列表已刷新，请再试一次",
+        "not_found": "找不到这个控件，刷新后再试",
+        "range": "数值超出作者设定的范围",
+        "paused": "SPF 已暂停，在游戏中按 F11 恢复",
+        "too_large": "控件太多，无法一次列出",
+        "timeout": "游戏没有及时处理，请回到游戏后再试",
+        "closing": "游戏正在退出",
+        "other": "游戏里的 SPF 拒绝了这次操作（{{error}}）"
+      }
+    }
   }
 }

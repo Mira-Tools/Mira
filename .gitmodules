@@ -34,6 +34,10 @@
 	path = native/eff
 	url = https://github.com/Mira-Tools/EFF.git
 	branch = main
+[submodule "native/spf"]
+	path = native/spf
+	url = https://github.com/Mira-Tools/SPF.git
+	branch = main
 [submodule "native/renodx"]
 	path = native/renodx
 	url = https://github.com/Mira-Tools/renodx.git
