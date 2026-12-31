@@ -284,7 +284,7 @@
   "window": {
     "title": "Game window",
     "label": "Resize with fixed aspect ratio",
-    "hint": "Launch through QAQR, then drag a window edge or corner to resize while keeping the current aspect ratio. Switch while the game is closed; takes effect next launch.",
+    "hint": "Launch through QAQR, then drag a window edge or corner to scale the picture while the resolution chosen in the game stays the same. Switch while the game is closed; takes effect next launch.",
     "enabled": "Aspect ratio resizing enabled for the next launch through QAQR.",
     "disabled": "Original window behavior will return on the next launch.",
     "gameRunning": "Close Arknights before switching window resizing.",
