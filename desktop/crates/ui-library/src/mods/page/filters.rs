@@ -1,77 +1,104 @@
 //! What narrows and orders the list: the loader, tags, sorting, and how enabling behaves.
 
-use qaqr_core::view::{mod_list::ModSort, overlap::ExclusiveMode};
+use qaqr_core::view::{loaders::LoaderFilter, mod_list::ModSort, overlap::ExclusiveMode};
 use qaqr_ui::prelude::*;
 use qaqr_ui_extras::preview3d;
 
 use super::ModsView;
 use crate::mods::dialogs;
 
+/// A loader, or all of them, as the bar offers it.
+struct Choice {
+    id: String,
+    label: SharedString,
+    hint: String,
+    count: usize,
+    /// Whether a launch loads it.
+    on: bool,
+}
+
 impl ModsView {
-    /// The loader and the tags, everything beside the outfit and the search.
-    pub(super) fn filter_panel(&self) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
+    /// Whose Mods are listed, in the forms from wide to narrow. Nothing in games with one loader.
+    pub(super) fn loader_forms(&self, cx: &App) -> Vec<AnyElement> {
+        let data = self.mods.read(cx);
+        let loaders = data.loaders();
+        if loaders.loaders.len() < 2 {
+            return Vec::new();
+        }
+        let (total, per_loader) = data.counts();
+        let all = Choice {
+            id: String::new(),
+            label: t!("mods.loaders.all").into(),
+            hint: t!("mods.loaders.allHint"),
+            count: total.mod_count,
+            on: true,
+        };
+        let own = loaders.loaders.iter().map(|loader| {
+            let counts = LoaderFilter { filter: loader.id.clone(), ..loaders.clone() }.counts(*total, per_loader);
+            let (enabled, total) = (counts.enabled_count, counts.mod_count);
+            let mut hint = t!("mods.loaders.countHint", loader = loader.label, enabled = enabled, total = total);
+            if !loader.enabled {
+                hint = format!("{hint}\n{}", t!("mods.loaders.offHint", loader = loader.label));
+            }
+            let label = loader.label.clone().into();
+            Choice { id: loader.id.clone(), label, hint, count: total, on: loader.enabled }
+        });
+        let choices: Vec<_> = std::iter::once(all).chain(own).collect();
+        let row = |id: &'static str, counted: bool| {
+            let mods = self.mods.clone();
+            let row = Segmented::new(id, loaders.filter.clone())
+                .on_change(move |id: &String, _, cx| mods.update(cx, |mods, cx| mods.choose_loader(id, cx)));
+            choices.iter().fold(row, |row, choice| {
+                let row = row.option(choice.id.clone(), choice.label.clone()).hint(choice.hint.clone());
+                if counted && choice.count > 0 { row.count(choice.count.to_string()) } else { row }
+            })
+        };
+        let wide = [row("loaders", true).into_any_element(), row("loader-names", false).into_any_element()];
+        let current = choices.iter().find(|choice| choice.id == loaders.filter).map(|choice| choice.label.clone());
+        let (mods, filter) = (self.mods.clone(), loaders.filter.clone());
+        let narrow = Button::new("loader", current.unwrap_or_default())
+            .trailing(Lucide::ChevronDown)
+            .tooltip(t!("mods.loaders.label"))
+            .menu(move |_, _| {
+                Menu::new().heading(t!("mods.loaders.label")).items(choices.iter().map(|choice| {
+                    let (mods, id) = (mods.clone(), choice.id.clone());
+                    let item = MenuItem::choice(choice.label.clone(), choice.id == filter)
+                        .trailing(choice.count.to_string())
+                        .on_click(move |_, _, cx| mods.update(cx, |mods, cx| mods.choose_loader(&id, cx)));
+                    if choice.on { item } else { item.description(t!("mods.loaders.offHint", loader = choice.label)) }
+                }))
+            });
+        wide.into_iter().chain([narrow.into_any_element()]).collect()
+    }
+
+    /// The tags to filter by.
+    pub(super) fn tag_panel(&self) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
         let mods = self.mods.clone();
         move |_, cx| {
-            let tokens = cx.tokens().clone();
+            let quiet = cx.tokens().fg3;
             let data = mods.read(cx);
-            let loaders = data.loaders().clone();
-            let (total, per_loader) = data.counts().clone();
-            let tags = data.tags().clone();
             let chosen = data.tag_filter().clone();
-            let heading = |text: String| div().text_size(text::SMALL).text_color(tokens.fg3).child(text);
-            let clear = |id: &'static str| {
+            let clear = {
                 let mods = mods.clone();
-                Button::new(id, t!("mods.library.clearFilters"))
+                Button::new("clear", t!("mods.library.clearFilters"))
                     .ghost()
                     .small()
-                    .on_click(move |_, _, cx| mods.update(cx, |mods, cx| mods.clear_filters(cx)))
+                    .on_click(move |_, _, cx| mods.update(cx, |mods, cx| mods.clear_tags(cx)))
             };
-
-            let mut choice = Segmented::new("loader", loaders.filter.clone());
-            if loaders.loaders.len() > 1 {
-                let count = |id: &str| {
-                    let filter = qaqr_core::view::loaders::LoaderFilter { filter: id.into(), ..loaders.clone() };
-                    let counts = filter.counts(total, &per_loader);
-                    format!("{}/{}", counts.enabled_count, counts.mod_count)
-                };
-                choice = choice
-                    .option(String::new(), t!("mods.loaders.all"))
-                    .count(count(""))
-                    .hint(t!("mods.loaders.allHint"));
-                for loader in &loaders.loaders {
-                    let hint = if loader.enabled { "mods.loaders.onlyHint" } else { "mods.loaders.offHint" };
-                    choice = choice
-                        .option(loader.id.clone(), loader.label.clone())
-                        .count(count(&loader.id))
-                        .hint(t!(hint, loader = loader.label));
-                }
-                let mods = mods.clone();
-                choice = choice.on_change(move |id: &String, _, cx| {
-                    mods.update(cx, |mods, cx| mods.choose_loader(id, cx));
-                });
-            }
             div()
                 .w(px(348.))
                 .p(px(14.))
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .when(loaders.loaders.len() > 1, |panel| {
-                    panel.child(heading(t!("mods.loaders.label"))).child(div().flex().child(choice))
-                })
-                .when(!tags.is_empty(), |panel| {
-                    panel.child(heading(t!("mods.library.selectTags"))).child(chips().children(tags.iter().map(
-                        |(key, name)| {
-                            let (mods, tag) = (mods.clone(), key.clone());
-                            Chip::new(SharedString::from(key.clone()), name.clone())
-                                .selected(chosen.contains(key))
-                                .on_click(move |_, _, cx| mods.update(cx, |mods, cx| mods.toggle_tag(&tag, cx)))
-                        },
-                    )))
-                })
-                .when(!loaders.filter.is_empty() || !chosen.is_empty(), |panel| {
-                    panel.child(div().flex().justify_end().child(clear("clear")))
-                })
+                .child(div().text_size(text::SMALL).text_color(quiet).child(t!("mods.library.selectTags")))
+                .child(chips().children(data.tags().iter().map(|(key, name)| {
+                    let (mods, tag) = (mods.clone(), key.clone());
+                    Chip::new(SharedString::from(key.clone()), name.clone())
+                        .selected(chosen.contains(key))
+                        .on_click(move |_, _, cx| mods.update(cx, |mods, cx| mods.toggle_tag(&tag, cx)))
+                })))
+                .when(!chosen.is_empty(), |panel| panel.child(div().flex().justify_end().child(clear)))
                 .into_any_element()
         }
     }

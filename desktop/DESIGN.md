@@ -26,7 +26,7 @@ The program is a manager for pictures of characters. The pictures are the colour
 2. Accent marks what is selected, in use, or the main action. Green, amber, red and blue say done, attention, failure, information. Nothing is coloured to decorate.
 3. Icons are Lucide outlines at 16 (in controls), 20 (rail) or 12–14 (in badges). A state changes the colour of an icon, never its shape to a filled one. An icon alone always has a tooltip.
 4. Text: page titles 20 display semibold, headings 15 semibold, body 13, secondary 12 in `fg2` or `fg3`. Chinese has only regular and bold on Windows, so use semibold for titles and selected names only. Say what a thing is, not how the program works; a line of explanation appears only where the name is not enough.
-5. **One row of filters**: the main choice as a segmented control, further filters as one menu at its end. Never two rows of tabs.
+5. **One row of filters**: the main choice as a segmented control, further filters as one menu at its end. Never two rows of tabs. What is filtered by is named where it is filtered, never only counted. Where the segments do not fit, a button with the name of the chosen one takes their place (`FitRow`).
 6. **Menus show all their entries** and do not scroll, unless there are more than fit in the window.
 7. **Dialogs do not scroll.** A question is short. A long list, a form with many fields or a preview is a sheet (from the right, full height) or a page. Questions come one at a time and never while an answer to the last one is still being carried out.
 8. A view changes by clicking what names it. A pressed or hovered shape stays inside the shape that is drawn.

@@ -39,7 +39,8 @@ impl Render for Frame {
 }
 
 fn main() {
-    if let Err(error) = games::settings::initialize() {
+    // The page tells the loaders of Endfield apart.
+    if let Err(error) = games::settings::initialize().and_then(|_| games::endfield::service::initialize()) {
         eprintln!("{error:#}");
     }
     gpui_kit::application().with_assets(qaqr_ui::Assets).run(|cx| {

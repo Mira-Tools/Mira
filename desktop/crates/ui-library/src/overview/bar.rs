@@ -116,8 +116,11 @@ impl Overview {
     /// Everything besides the tabs that decides what is listed.
     fn filters(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let library = self.library.read(cx);
-        let active = !library.loaders().filter.is_empty() || !library.preferences().show_all;
-        FilterMenu::new("filters", view_menu(cx, Self::filter_menu)).active(usize::from(active)).on_clear(cx.listener(
+        let loaders = library.loaders();
+        let loader = loaders.loaders.iter().find(|loader| loader.id == loaders.filter);
+        let with_mods = || (!library.preferences().show_all).then(|| t!("characters.filter.withContent"));
+        let chosen = loader.map(|loader| loader.label.clone()).or_else(with_mods);
+        FilterMenu::new("filters", view_menu(cx, Self::filter_menu)).chosen(chosen).on_clear(cx.listener(
             |this, _, _, cx| {
                 this.library.update(cx, |library, cx| {
                     library.select_loader("", cx);

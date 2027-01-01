@@ -16,6 +16,7 @@ pub mod dialog;
 pub mod feedback;
 pub mod field;
 pub mod file_drop;
+pub mod fit;
 pub mod focus;
 pub mod game;
 pub mod gpu;
@@ -62,6 +63,7 @@ pub mod prelude {
         feedback::{EmptyState, InlineError, Notice, ProgressBar, ProgressRing, Skeleton, StatusDot},
         field::{InputState, Labeled, SearchField, TextArea, TextField, TextareaState},
         file_drop::{DropPlan, FileDrop},
+        fit::FitRow,
         game::GameIcon,
         icon::{Lucide, icon},
         keys::{Chord, KeyCapture},

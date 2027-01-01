@@ -797,6 +797,7 @@ impl RenderOnce for SuggestField {
 pub struct FilterMenu {
     id: ElementId,
     label: SharedString,
+    chosen: Option<SharedString>,
     active: usize,
     small: bool,
     build: Rc<dyn Fn(&mut Window, &mut App) -> Menu>,
@@ -809,6 +810,7 @@ impl FilterMenu {
         Self {
             id: id.into(),
             label: t!("desktop.lists.filter").into(),
+            chosen: None,
             active: 0,
             small: false,
             build: Rc::new(build),
@@ -822,6 +824,12 @@ impl FilterMenu {
     /// How many filters are on.
     pub fn active(mut self, count: usize) -> Self {
         self.active = count;
+        self
+    }
+    /// Names the filter that is on, where there can only be one. The button says that and no number.
+    pub fn chosen(mut self, name: Option<String>) -> Self {
+        self.active = usize::from(name.is_some());
+        self.chosen = name.map(Into::into);
         self
     }
     pub fn small(mut self) -> Self {
@@ -838,7 +846,11 @@ impl FilterMenu {
 impl RenderOnce for FilterMenu {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let (active, build, clear) = (self.active, self.build, self.on_clear);
-        let label: SharedString = if active > 0 { format!("{} {active}", self.label).into() } else { self.label };
+        let label: SharedString = match self.chosen {
+            Some(chosen) => chosen,
+            None if active > 0 => format!("{} {active}", self.label).into(),
+            None => self.label,
+        };
         let button = Button::new(self.id, label).icon(Lucide::ListFilter).selected(active > 0).align_end();
         let button = if self.small { button.small() } else { button };
         button.menu(move |window, cx| {

@@ -9,6 +9,9 @@ use qaqr_ui::{label::tooltip, prelude::*, strip::ThumbStrip};
 use super::{Look, ModsView};
 use crate::mods::{dialogs, menu};
 
+/// How wide the search is, from the least to the most.
+const SEARCH: std::ops::Range<Pixels> = px(150.)..px(200.);
+
 impl ModsView {
     pub(super) fn bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let choosing = self.mods.read(cx).is_choosing();
@@ -33,6 +36,7 @@ impl ModsView {
         div()
             .flex_none()
             .max_w(px(260.))
+            .mr(px(8.))
             .flex()
             .items_baseline()
             .gap(px(10.))
@@ -72,10 +76,13 @@ impl ModsView {
             .flex()
             .items_center()
             .gap(px(6.))
-            // The name has priority; the search gives way.
+            // The name has priority, then whose Mods these are; the search gives way.
             .child(self.title(cx))
-            .child(div().flex_1())
-            .child(div().w(px(200.)).min_w(px(120.)).mr(px(2.)).child(self.search_field()))
+            .child(
+                self.loader_forms(cx)
+                    .into_iter()
+                    .fold(FitRow::new(self.search_field(), SEARCH), FitRow::form),
+            )
             .when(exclusive != ExclusiveMode::Off, |row| {
                 let part = exclusive == ExclusiveMode::Part;
                 let name = if part { "mods.library.exclusivePart" } else { "mods.library.exclusiveCharacter" };
@@ -93,21 +100,22 @@ impl ModsView {
             )
     }
 
-    fn tools(&mut self, cx: &mut Context<Self>) -> [IconButton; 3] {
+    fn tools(&mut self, cx: &mut Context<Self>) -> impl Iterator<Item = IconButton> + use<> {
         let mods = self.mods.read(cx);
-        let filters = usize::from(!mods.loaders().filter.is_empty()) + mods.tag_filter().len();
-        let can_filter = mods.loaders().loaders.len() > 1 || !mods.tags().is_empty();
-        [
-            IconButton::new("filter", Lucide::ListFilter, t!("desktop.lists.filter"))
-                .active(filters > 0)
-                .disabled(!can_filter)
-                .when(filters > 0, |button| button.badge(count_badge(filters, cx)))
-                .popover(self.filter_panel()),
+        let chosen = mods.tag_filter().len();
+        let tags = (!mods.tags().is_empty()).then(|| {
+            IconButton::new("filter", Lucide::ListFilter, t!("mods.library.selectTags"))
+                .active(chosen > 0)
+                .when(chosen > 0, |button| button.badge(count_badge(chosen, cx)))
+                .popover(self.tag_panel())
+        });
+        let others = [
             IconButton::new("sort", Lucide::ArrowUpDown, t!("mods.library.sortLabel"))
                 .menu(view_menu(cx, |this, _, cx| this.sort_menu(cx))),
             IconButton::new("add", Lucide::Plus, t!("desktop.mods.add"))
                 .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
-        ]
+        ];
+        tags.into_iter().chain(others)
     }
 
     /// The outfits as tabs. Mods can be dropped on one. Nothing while there is only the original.
