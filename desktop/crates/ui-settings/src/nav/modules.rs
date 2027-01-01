@@ -170,7 +170,7 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
     } else if pak {
         modules.push(module("pak", "Pak", vec![overview("pak", "Pak")]));
     } else if promilia {
-        let resources = page("engine-resources", Lucide::MemoryStick, t!("desktop.engine.pages.resources"));
+        let resources = page("engine-resources", Lucide::Layers, t!("desktop.engine.pages.resources"));
         let matches = page("engine-matches", Lucide::SearchCheck, t!("desktop.engine.pages.matches"));
         let keys = hotkeys("loader-hotkeys", "APMI");
         modules.push(module("apmi", "APMI", vec![overview("apmi", "APMI"), resources, matches, keys]));
@@ -181,11 +181,11 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
         if importer(game_id).is_some() {
             loader.push(page("loader-components", Lucide::Package, t!("settings.game.components")));
             if game_id == "wuthering-waves" {
-                loader.push(engine("engine-view", Lucide::Monitor, "view"));
+                loader.push(engine("engine-view", Lucide::Palette, "view"));
                 loader.push(engine("engine-camera", Lucide::Camera, "camera"));
                 loader.push(engine("engine-motion", Lucide::Music, "motion"));
             }
-            loader.push(engine("engine-resources", Lucide::MemoryStick, "resources"));
+            loader.push(engine("engine-resources", Lucide::Layers, "resources"));
             loader.push(engine("engine-matches", Lucide::SearchCheck, "matches"));
             loader.push(hotkeys("loader-hotkeys", &name));
         }

@@ -178,28 +178,32 @@ impl MatchesPage {
         SettingGroup::new("").child(remap).child(forget)
     }
 
-    /// What the engine says about itself: whether it looks at meshes at all, and how far bone counts can be trusted.
-    fn trust(&self, report: &MatchReport) -> AnyElement {
+    /// What keeps the engine from following meshes: it does not look at them, or bone counts tell nothing here.
+    fn trouble(&self, report: &MatchReport) -> Option<AnyElement> {
         if let Some(reason) = &report.disabled {
             let is_ours = reason == "watch";
             let notice = Notice::new(Tone::Info, text(if is_ours { "matches.watchOff" } else { "matches.trackRegions" }));
             let engine = self.engine.downgrade();
-            return match is_ours {
+            return Some(match is_ours {
                 true => notice
                     .action(Button::new("watch", text("matches.watchOn")).small().on_click(move |_, _, cx| {
                         let _ = engine.update(cx, |engine, cx| engine.set(EngineField::Watch, true, cx));
                     }))
                     .into_any_element(),
                 false => notice.into_any_element(),
-            };
+            });
         }
-        let (tone, key, bones) = match report.bones {
-            BoneTrust::Waiting(bones) => (Tone::Neutral, "bonesWaiting", bones),
-            BoneTrust::Good(bones) => (Tone::Success, "bonesGood", bones),
-            BoneTrust::Useless(bones) => (Tone::Warning, "bonesUseless", bones),
-        };
-        let words = t!(format!("desktop.engine.matches.{key}"), compared = bones.compared, agree = bones.agree);
-        Notice::new(tone, words).title(text("matches.bones")).into_any_element()
+        let BoneTrust::Useless(bones) = report.bones else { return None };
+        let words = t!("desktop.engine.matches.bonesUseless", compared = bones.compared);
+        Some(Notice::new(Tone::Warning, words).title(text("matches.bones")).into_any_element())
+    }
+
+    /// Below the list, while the engine has compared too few meshes to trust their bones.
+    fn progress(report: &MatchReport, tokens: &Tokens) -> Option<Div> {
+        let BoneTrust::Waiting(bones) = report.bones else { return None };
+        let words = t!("desktop.engine.matches.bonesWaiting", compared = bones.compared);
+        let shows = report.disabled.is_none() && !report.mods.is_empty();
+        shows.then(|| div().text_size(text::SMALL).text_color(tokens.fg3).child(words))
     }
 
     fn row(index: usize, own: &ModMatches) -> SettingRow {
@@ -311,7 +315,9 @@ impl Render for MatchesPage {
             }
             Some(Ok(report)) => {
                 let report = report.clone();
-                Some(groups().child(self.trust(&report)).child(self.list(&report, cx)).into_any_element())
+                let progress = Self::progress(&report, cx.tokens());
+                let list = groups().gap(px(14.)).child(self.list(&report, cx)).children(progress);
+                Some(groups().children(self.trouble(&report)).child(list).into_any_element())
             }
         };
         groups()

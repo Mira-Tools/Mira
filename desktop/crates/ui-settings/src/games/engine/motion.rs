@@ -396,14 +396,17 @@ impl MotionPage {
             row = row.note(Tone::Warning, error.clone());
         }
         if live {
-            let id = work.id.clone();
+            let (words, icon, command) = match current {
+                true => ("motion.stop", Lucide::Square, StageCommand::Stop),
+                false => ("motion.play", Lucide::Play, StageCommand::Play(work.id.clone())),
+            };
             row = row.control(
-                Button::new(("play", index), text("motion.play"))
+                Button::new(("play", index), text(words))
                     .small()
-                    .icon(Lucide::Play)
+                    .icon(icon)
                     .selected(current)
-                    .disabled(work.error.is_some())
-                    .on_click(cx.listener(move |page, _, _, cx| page.send(StageCommand::Play(id.clone()), cx))),
+                    .disabled(work.error.is_some() && !current)
+                    .on_click(cx.listener(move |page, _, _, cx| page.send(command.clone(), cx))),
             );
         }
         let (page, work) = (cx.weak_entity(), work.clone());

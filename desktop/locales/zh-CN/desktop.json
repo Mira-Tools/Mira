@@ -2663,10 +2663,9 @@
       "forgetNothing": "还没有适配结果",
       "forgetNow": "清除之前的适配结果，马上重新检查",
       "forgottenNow": "已清除，正在重新检查",
-      "bones": "骨骼核对",
-      "bonesGood": "比对了 {{compared}} 个没有变化的模型，{{agree}} 个骨骼数一致，可以放心用来判断变过的模型",
-      "bonesWaiting": "正在收集样本（{{compared}}/3），多换几个用了 Mod 的角色就好",
-      "bonesUseless": "比对了 {{compared}} 个没有变化的模型，没有一个骨骼数一致，所以不会自动适配需要骨骼的 Mod",
+      "bones": "更新后的模型不会自动适配",
+      "bonesWaiting": "正在核对骨骼（{{compared}}/3），多换几个用了 Mod 的角色后结果更准",
+      "bonesUseless": "比对了 {{compared}} 个没有变化的模型，骨骼数都对不上，无法判断变过的模型能不能用。失效的 Mod 要等作者更新",
       "filters": {
         "all": "全部",
         "suspected": "需要留意",
