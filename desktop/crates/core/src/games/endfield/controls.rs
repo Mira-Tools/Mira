@@ -46,6 +46,13 @@ pub struct ControlTarget {
     pub(in crate::games) indices: Vec<u32>,
 }
 
+impl ControlTarget {
+    /// A number that a script keeps, without a control of its own.
+    pub fn is_variable(&self) -> bool {
+        self.kind == TargetKind::Variable
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UseKind {

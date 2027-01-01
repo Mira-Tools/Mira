@@ -259,7 +259,10 @@ pub fn organize(
             add(&menu.scope, named, enabled, Some(name.clone()), target, vec![menu.index, control.id]);
         }
     }
-    let mut known = HashSet::new();
+    // What a cycle or a toggle sets is on the page with that key already.
+    let steps = |key: &&ScriptKey| matches!(key.trigger, KeyTrigger::Cycle | KeyTrigger::Toggle);
+    let stepped = list.keys.iter().flatten().filter(steps).flat_map(|key| &key.variables);
+    let mut known: HashSet<u32> = stepped.map(|variable| variable.index).collect();
     for key in list.keys.iter().flatten() {
         for variable in key.variables.iter().filter(|variable| known.insert(variable.index)) {
             let label = variable_name(&variable.name).to_owned();

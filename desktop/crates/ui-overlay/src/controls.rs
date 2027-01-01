@@ -35,11 +35,22 @@ enum Line {
     Mod(usize),
     /// The part of the Mod that begins with this control.
     Part(usize, usize),
+    /// The numbers of the Mod, which begin with this control and are folded.
+    Values(usize, usize),
     Control(usize, usize),
     Refresh,
 }
 
-fn lines(controls: &ModControls, is_open: impl Fn(&ControlGroup) -> bool) -> Vec<Line> {
+/// What a Mod keeps in variables, which one seldom sets by hand.
+fn is_value(item: &ControlItem) -> bool {
+    item.target.is_variable()
+}
+
+fn lines(
+    controls: &ModControls,
+    is_open: impl Fn(&ControlGroup) -> bool,
+    shows_values: impl Fn(&ControlGroup) -> bool,
+) -> Vec<Line> {
     let mut lines = Vec::new();
     lines.extend(controls.hidden.then_some(Line::Hidden));
     lines.extend((0..controls.notes.len()).map(Line::Note));
@@ -52,9 +63,12 @@ fn lines(controls: &ModControls, is_open: impl Fn(&ControlGroup) -> bool) -> Vec
         for (item, control) in group.items.iter().enumerate() {
             if control.section != part {
                 part = &control.section;
-                lines.extend((!part.is_empty()).then_some(Line::Part(index, item)));
+                let head = if is_value(control) { Line::Values(index, item) } else { Line::Part(index, item) };
+                lines.extend((!part.is_empty()).then_some(head));
             }
-            lines.push(Line::Control(index, item));
+            if !is_value(control) || shows_values(group) {
+                lines.push(Line::Control(index, item));
+            }
         }
     }
     lines.push(Line::Refresh);
@@ -76,6 +90,8 @@ pub struct ControlsPage {
     reading: Option<Task<()>>,
     /// Mods that were opened or closed by hand.
     turned: HashSet<String>,
+    /// Mods whose numbers show.
+    values: HashSet<String>,
     lines: Vec<Line>,
     list: ListState,
     _follow: Task<()>,
@@ -113,6 +129,7 @@ impl ControlsPage {
             using: None,
             reading: None,
             turned: HashSet::new(),
+            values: HashSet::new(),
             lines: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(300.)),
             _follow: follow,
@@ -127,7 +144,9 @@ impl ControlsPage {
 
     /// Lays the page out for the controls as they are now. What one looks at stays where it is.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        let lines = self.controls.as_ref().map(|controls| lines(controls, |group| self.is_open(group))).unwrap_or_default();
+        let shows_values = |group: &ControlGroup| self.values.contains(&group.id);
+        let lines = self.controls.as_ref().map(|controls| lines(controls, |group| self.is_open(group), shows_values));
+        let lines = lines.unwrap_or_default();
         if lines.len() == self.lines.len() {
             self.list.remeasure();
         } else {
@@ -142,6 +161,13 @@ impl ControlsPage {
     fn turn(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.turned.remove(id) {
             self.turned.insert(id.to_owned());
+        }
+        self.arrange(cx);
+    }
+
+    fn turn_values(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.values.remove(id) {
+            self.values.insert(id.to_owned());
         }
         self.arrange(cx);
     }
@@ -307,6 +333,28 @@ impl ControlsPage {
                 let part = of(group, item).map(|item| item.section.join(" › ")).unwrap_or_default();
                 div().pt(px(12.)).pb(px(4.)).text_size(text::SMALL).text_color(tokens.fg3).child(part).into_any_element()
             }
+            Line::Values(group, item) => match controls.groups.get(group) {
+                Some(own) => {
+                    let (id, is_open) = (own.id.clone(), self.values.contains(&own.id));
+                    let title = own.items.get(item).map(|item| item.section.join(" › ")).unwrap_or_default();
+                    let count = own.items.iter().filter(|item| is_value(item)).count();
+                    let tokens = &tokens;
+                    div()
+                        .id(ElementId::Name(format!("values-{id}").into()))
+                        .h(px(40.))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .text_color(tokens.fg2)
+                        .on_click(cx.listener(move |this, _, _, cx| this.turn_values(&id, cx)))
+                        .child(icon(if is_open { Lucide::ChevronDown } else { Lucide::ChevronRight }, px(16.), tokens.fg3))
+                        .child(div().flex_1().child(title))
+                        .when(!is_open, |row| row.child(div().text_size(text::SMALL).text_color(tokens.fg3).child(count.to_string())))
+                        .into_any_element()
+                }
+                None => div().into_any_element(),
+            },
             Line::Control(group, item) => match of(group, item).cloned() {
                 Some(control) => {
                     div().child(hairline(&tokens)).child(self.item((group, item), &control, cx)).into_any_element()
@@ -587,9 +635,17 @@ mod tests {
         let group = |id: &str, items| ControlGroup { id: id.into(), items, ..Default::default() };
         let groups = vec![group("a", vec![item(&[]), item(&["x"]), item(&["x"]), item(&["x", "y"])]), group("b", vec![item(&[])])];
         let controls = ModControls { groups, notes: vec!["n".into()], ..Default::default() };
-        let shown = lines(&controls, |group| group.id == "a");
+        let shown = lines(&controls, |group| group.id == "a", |_| false);
         use Line::*;
         let first = [Note(0), Mod(0), Control(0, 0), Part(0, 1), Control(0, 1), Control(0, 2), Part(0, 3), Control(0, 3)];
         assert_eq!(shown, [&first[..], &[Mod(1), Refresh]].concat());
+        // The numbers of a Mod stay behind their name.
+        let number: ControlTarget =
+            serde_json::from_value(serde_json::json!({ "source": "xxmi", "generation": 1, "kind": "variable", "indices": [0] })).unwrap();
+        let number = ControlItem { target: number, ..item(&["numbers"]) };
+        let controls = ModControls { groups: vec![group("a", vec![item(&[]), number.clone(), number])], ..Default::default() };
+        let of = |shown: bool| lines(&controls, |_| true, move |_| shown);
+        assert_eq!(of(false), [Mod(0), Control(0, 0), Values(0, 1), Refresh]);
+        assert_eq!(of(true), [Mod(0), Control(0, 0), Values(0, 1), Control(0, 1), Control(0, 2), Refresh]);
     }
 }

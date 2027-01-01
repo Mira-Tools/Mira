@@ -61,7 +61,11 @@ mod tests {
                     "steps": 2, "current": null, "on": true,
                     "variables": [{ "index": 7, "name": "$\\mods\\role\\coat\\mod.ini\\coat", "value": 1 },
                         { "index": 8, "name": "$\\mods\\role\\coat\\mod.ini\\hat", "value": 0.25 }] },
-                { "index": 6, "scope": "mods\\role\\coat\\mod.ini", "section": "keyheld", "type": "hold", "keys": ["x"] }] });
+                { "index": 6, "scope": "mods\\role\\coat\\mod.ini", "section": "keyheld", "type": "hold", "keys": ["x"],
+                    "variables": [{ "index": 8, "name": "$\\mods\\role\\coat\\mod.ini\\hat", "value": 0.25 },
+                        { "index": 9, "name": "$\\mods\\role\\coat\\mod.ini\\glow", "value": 0.5 }] },
+                { "index": 7, "scope": "mods\\role\\coat\\mod.ini", "section": "keyglow", "type": "activate", "keys": ["y"],
+                    "variables": [{ "index": 9, "name": "$\\mods\\role\\coat\\mod.ini\\glow", "value": 0.5 }] }] });
         let pipe = FakePipe::serve(move |request| match request.command.as_str() {
             "status" => Answer::Json(json!({ "ok": true, "ready": true, "generation": 2, "features": ["set", "animation"] })),
             "list" => Answer::Json(list.clone()),
@@ -73,8 +77,8 @@ mod tests {
         assert_eq!((groups.len(), groups[0].title.as_str()), (1, "mods\\role\\coat"));
         let items = &groups[0].items;
         let shown: Vec<_> = items.iter().map(|item| (item.label.as_str(), item.section.len())).collect();
-        // The silenced key works from here, the held one cannot, and a variable of two keys is there once.
-        assert_eq!(shown, [("Idle", 0), ("Pulse", 0), ("coat", 0), ("hat", 0), ("coat", 1), ("hat", 1)]);
+        // The silenced key works from here and the held one cannot. A variable is there once, unless a key steps it.
+        assert_eq!(shown, [("Idle", 0), ("Pulse", 0), ("coat", 0), ("hat", 0), ("glow", 0), ("glow", 1)]);
         assert!(matches!(&items[2].kind, ControlKind::Key { chords, .. } if chords[..] == ["f8"]));
         let ends = |item: usize| matches!(items[item].kind, ControlKind::Animation { stops: true, .. });
         assert_eq!((ends(0), ends(1)), (false, true));
@@ -89,7 +93,7 @@ mod tests {
         assert_eq!(sent(1, UseKind::Stop), "stop 2 1");
         assert_eq!(sent(2, UseKind::Back), "key 2 4 back");
         assert_eq!(sent(3, UseKind::Press), "key 2 5");
-        assert_eq!(sent(5, UseKind::Set(-0.5)), "set 2 8=-0.5");
+        assert_eq!(sent(5, UseKind::Set(-0.5)), "set 2 9=-0.5");
         assert!(control.use_control(&items[5].using(UseKind::Press)).is_err());
     }
 
