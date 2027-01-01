@@ -19,11 +19,11 @@ pub use crate::games::{
         Applied, Backend, Saved,
         binds::{Bind, BindAction, BindScript, BindTarget},
         camera::{label as camera_label, standard_pad},
-        faces::{COMMON as COMMON_EXPRESSIONS, Expressions, FaceKey, MOST_KEYS},
+        faces::{COMMON as COMMON_EXPRESSIONS, Expressions, FaceKey, FaceMark, MOST_KEYS},
         library::ModName,
         matches::{FORGET as FORGET_MATCHES, BoneTrust, MatchReport, MatchState, ModMatches},
-        pipe::{Bones, CameraCommand, CameraState, Face, Phase, StageCommand, StageSet, StageState},
-        settings::{EngineField, EngineFile, EngineProblem, EngineSettings, EngineValue},
+        pipe::{Bones, CameraCommand, CameraState, Face, Guess, GuessBy, Phase, StageCommand, StageSet, StageState},
+        settings::{EngineField, EngineFile, EngineProblem, EngineSettings, EngineValue, WidgetRule},
         support::Support,
         works::{Imported, Work},
     },
@@ -212,9 +212,10 @@ pub fn faces(game_id: &str) -> Result<Vec<Face>> {
     Ok(pipe::faces(&Engine::required(game_id)?.control())?)
 }
 
-/// Shows one shape key of a face by itself, or gives the face back.
-pub fn try_face(game_id: &str, face: &str, key: Option<FaceKey>) -> Result<()> {
-    Ok(pipe::try_face(&Engine::required(game_id)?.control(), face, key.map(|key| (key.number, key.weight)))?)
+/// Shows shape keys of a face by themselves, or gives the face back without any.
+pub fn try_face(game_id: &str, face: &str, keys: &[FaceKey]) -> Result<()> {
+    let keys: Vec<_> = keys.iter().map(|key| (key.number, key.weight)).collect();
+    Ok(pipe::try_face(&Engine::required(game_id)?.control(), face, &keys)?)
 }
 
 /// What is written down for each face.
@@ -222,11 +223,11 @@ pub fn expressions(game_id: &str) -> Result<std::collections::BTreeMap<String, E
     written::read(&library::folder(&Engine::required(game_id)?))
 }
 
-/// Writes down which shape keys show an expression. Without any it is forgotten.
-pub fn set_expression(game_id: &str, face: &str, expression: &str, keys: &[FaceKey]) -> Result<Applied> {
+/// Writes down what shows an expression.
+pub fn set_expression(game_id: &str, face: &str, expression: &str, mark: &FaceMark) -> Result<Applied> {
     operation_log::run("engine:face", json!({ "gameId": game_id, "name": expression }), || {
         let engine = Engine::required(game_id)?;
-        written::set(&library::folder(&engine), face, expression, keys)?;
+        written::set(&library::folder(&engine), face, expression, mark)?;
         Ok(works_changed(&engine))
     })
 }

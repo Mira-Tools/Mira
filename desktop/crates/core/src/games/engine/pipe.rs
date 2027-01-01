@@ -247,6 +247,33 @@ pub(super) fn set_movement(control: &Control, changes: &[(EngineField, String)])
     })
 }
 
+/// Who says which keys show an expression.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GuessBy {
+    #[default]
+    Guess,
+    /// A tool confirmed the guess, or took it out.
+    Accepted,
+    Rejected,
+    /// The player, in `faces.ini`.
+    File,
+}
+
+/// What the engine found out about an expression of a face by itself.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Guess {
+    /// As motions call it.
+    pub expression: String,
+    /// 0 to 1.
+    pub confidence: f64,
+    /// Performances show it.
+    pub used: bool,
+    pub by: GuessBy,
+    pub keys: BTreeMap<u32, f64>,
+}
+
 /// A face on screen and the shape keys the game uses on it at the moment.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -256,6 +283,10 @@ pub struct Face {
     pub keys: u32,
     /// Weights by the number of their key.
     pub weights: BTreeMap<u32, f64>,
+    /// Nothing before the face was looked at, which happens during a dance with expressions, and in older builds.
+    pub guesses: Option<Vec<Guess>>,
+    /// Why nothing was found out, in English.
+    pub problem: Option<String>,
 }
 
 /// The first question only starts the watch, so a second one follows a moment later.
@@ -274,14 +305,11 @@ pub fn faces(control: &Control) -> Answer<Vec<Face>> {
     Ok(ask()?.faces)
 }
 
-/// Shows one shape key of a face by itself, or ends that without one.
-pub fn try_face(control: &Control, face: &str, key: Option<(u32, f64)>) -> Answer<()> {
+/// Shows shape keys of a face by themselves, or ends that without any.
+pub fn try_face(control: &Control, face: &str, keys: &[(u32, f64)]) -> Answer<()> {
     control.session(|connection| {
         done(connection, "motion", &["face", "off"])?;
-        match key {
-            Some((key, weight)) => done(connection, "motion", &["face", face, &key.to_string(), &number(weight)]),
-            None => Ok(()),
-        }
+        keys.iter().try_for_each(|(key, weight)| done(connection, "motion", &["face", face, &key.to_string(), &number(*weight)]))
     })
 }
 
@@ -497,15 +525,20 @@ mod tests {
             asked += u32::from(request.arguments == ["faces"]);
             Reply::Json(match asked {
                 0 | 1 => json!({ "ok": true, "faces": [] }),
-                _ => json!({ "ok": true, "faces": [{ "face": "0123456789abcdef", "keys": 52, "weights": { "3": 0.5, "12": 1 } }] }),
+                _ => json!({ "ok": true, "faces": [{ "face": "0123456789abcdef", "keys": 52, "weights": { "3": 0.5, "12": 1 },
+                    "guesses": [{ "expression": "まばたき", "confidence": 0.97, "used": true, "by": "guess", "keys": { "3": 1, "4": 1 } }],
+                    "problem": null }] }),
             })
         });
         let control = pipe.control(&SPEC);
         let faces = faces(&control).unwrap();
         assert_eq!((faces.len(), faces[0].keys, faces[0].weights[&12]), (1, 52, 1.));
+        let guess = &faces[0].guesses.as_ref().unwrap()[0];
+        assert_eq!((guess.by, guess.used, guess.keys[&4]), (GuessBy::Guess, true, 1.));
         pipe.requests();
-        try_face(&control, &faces[0].face, Some((3, 0.8))).unwrap();
-        try_face(&control, &faces[0].face, None).unwrap();
-        assert_eq!(pipe.requests(), ["motion face off", "motion face 0123456789abcdef 3 0.8", "motion face off"]);
+        try_face(&control, &faces[0].face, &[(3, 0.8), (4, 1.)]).unwrap();
+        try_face(&control, &faces[0].face, &[]).unwrap();
+        let both = ["motion face 0123456789abcdef 3 0.8", "motion face 0123456789abcdef 4 1"];
+        assert_eq!(pipe.requests(), ["motion face off", both[0], both[1], "motion face off"]);
     }
 }

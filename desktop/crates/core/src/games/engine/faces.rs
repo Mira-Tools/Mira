@@ -27,8 +27,22 @@ pub struct FaceKey {
     pub weight: f64,
 }
 
-/// The expressions of a face by the name motions have for them.
+/// The expressions of a face by the name motions have for them. One without keys is never shown, and not guessed either.
 pub type Expressions = BTreeMap<String, Vec<FaceKey>>;
+
+/// What is written down for an expression.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FaceMark {
+    /// These shape keys show it.
+    Keys(Vec<FaceKey>),
+    /// It is left out, which only a build that guesses understands.
+    Never,
+    /// Nothing, so it is guessed where the build can.
+    Forget,
+}
+
+const NEVER: &str = "off";
 
 fn parse(text: &str) -> Vec<FaceKey> {
     let keys = text.split(',').filter_map(|item| {
@@ -62,15 +76,24 @@ pub fn read(works: &Path) -> Result<BTreeMap<String, Expressions>> {
         let Some(face) = face_of(section) else { continue };
         let own = faces.entry(face).or_default();
         for entry in entries {
-            own.entry(entry.key.to_owned()).or_default().extend(parse(entry.value));
+            let keys = parse(entry.value);
+            if !keys.is_empty() || entry.value == NEVER {
+                own.entry(entry.key.to_owned()).or_default().extend(keys);
+            }
         }
     }
     Ok(faces)
 }
 
-/// Writes down the keys of an expression. Without any the entry goes.
-pub(crate) fn set(works: &Path, face: &str, expression: &str, keys: &[FaceKey]) -> Result<()> {
+/// Writes down what shows an expression.
+pub(crate) fn set(works: &Path, face: &str, expression: &str, mark: &FaceMark) -> Result<()> {
     let expression = expression.trim();
+    let keys: &[FaceKey] = if let FaceMark::Keys(keys) = mark { keys } else { &[] };
+    let value = match mark {
+        FaceMark::Keys(keys) if !keys.is_empty() => Some(text(keys)),
+        FaceMark::Never => Some(NEVER.to_owned()),
+        _ => None,
+    };
     let is_name = !expression.is_empty() && !expression.contains(['\r', '\n', '=', '[', ';', '#']);
     let fits = keys.iter().all(|key| key.number < MOST_KEYS && key.weight.abs() <= MOST_WEIGHT);
     let face = face_of(&format!("face {face}")).filter(|_| is_name && fits);
@@ -80,15 +103,14 @@ pub(crate) fn set(works: &Path, face: &str, expression: &str, keys: &[FaceKey]) 
     let file = works.join(FILE);
     let mut ini = match Ini::read(&file, DIALECT)? {
         Some(ini) => ini,
-        None if keys.is_empty() => return Ok(()),
+        None if value.is_none() => return Ok(()),
         None => Ini::new(DIALECT),
     };
     let known = ini.sections().iter().map(|(name, _)| (*name).to_owned()).find(|name| face_of(name).as_ref() == Some(&face));
     let section = known.unwrap_or_else(|| format!("face {face}"));
-    if keys.is_empty() {
-        ini.remove(&section, expression);
-    } else {
-        ini.set(&section, expression, &text(keys));
+    match value {
+        Some(value) => ini.set(&section, expression, &value),
+        None => ini.remove(&section, expression),
     }
     ini.write(&file)
 }
@@ -104,15 +126,19 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let text = || fs::read_to_string(folder.path().join(FILE)).unwrap();
         let key = |number, weight| FaceKey { number, weight };
-        set(folder.path(), "00000000000000AB", "あ", &[key(12, 1.)]).unwrap();
-        set(folder.path(), "ab", "まばたき", &[key(3, 1.), key(4, 0.8)]).unwrap();
+        let set = |face: &str, name: &str, mark: FaceMark| super::set(folder.path(), face, name, &mark);
+        set("00000000000000AB", "あ", FaceMark::Keys(vec![key(12, 1.)])).unwrap();
+        set("ab", "まばたき", FaceMark::Keys(vec![key(3, 1.), key(4, 0.8)])).unwrap();
         assert_eq!(text(), "[face 00000000000000ab]\r\nあ=12\r\nまばたき=3, 4 0.8\r\n");
         let faces = read(folder.path()).unwrap();
         assert_eq!(faces["00000000000000ab"]["まばたき"], [key(3, 1.), key(4, 0.8)]);
-        set(folder.path(), "ab", "あ", &[]).unwrap();
+        set("ab", "あ", FaceMark::Never).unwrap();
+        assert_eq!(text(), "[face 00000000000000ab]\r\nあ=off\r\nまばたき=3, 4 0.8\r\n");
+        assert!(read(folder.path()).unwrap()["00000000000000ab"]["あ"].is_empty());
+        set("ab", "あ", FaceMark::Forget).unwrap();
         assert_eq!(text(), "[face 00000000000000ab]\r\nまばたき=3, 4 0.8\r\n");
         for (face, name, number) in [("ab", "a=b", 1), ("ab", " ", 1), ("xyz", "あ", 1), ("0", "あ", 1), ("ab", "あ", 128)] {
-            assert!(set(folder.path(), face, name, &[key(number, 1.)]).is_err(), "{face} {name} {number}");
+            assert!(set(face, name, FaceMark::Keys(vec![key(number, 1.)])).is_err(), "{face} {name} {number}");
         }
     }
 
