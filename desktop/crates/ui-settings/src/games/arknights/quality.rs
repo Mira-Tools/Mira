@@ -134,11 +134,15 @@ impl QualityPage {
         let work = &self.work;
         let total = work.left + work.done;
         let text = match (work.left, work.waiting) {
+            (_, Some(EnhanceWaiting::NoEngine)) => t!("desktop.arknights.errors.engineUnavailable"),
+            (0, Some(EnhanceWaiting::Paused)) => t!("desktop.arknights.hd.pausedBefore"),
+            (0, Some(EnhanceWaiting::GameRuns)) => t!("desktop.arknights.hd.afterGame"),
+            (0, _) if work.preparing => t!("desktop.arknights.hd.preparing"),
+            (0, _) if work.unlisted => t!("desktop.arknights.hd.nextStart"),
             (0, _) if work.ready > 0 => t!("desktop.arknights.hd.ready", count = work.ready),
             (0, _) if work.done > 0 => t!("desktop.arknights.hd.complete"),
             (0, _) => t!("desktop.arknights.hd.idle"),
             (_, Some(EnhanceWaiting::GameRuns)) => t!("desktop.arknights.hd.gameRuns", count = work.left),
-            (_, Some(EnhanceWaiting::NoEngine)) => t!("desktop.arknights.errors.engineUnavailable"),
             (_, Some(EnhanceWaiting::Paused)) => t!("desktop.arknights.hd.paused", count = work.left),
             _ => match enhance_time_left(work) {
                 Some(time) => t!("desktop.arknights.hd.working", count = work.left, time = time),
@@ -152,7 +156,7 @@ impl QualityPage {
             row = row.note(Tone::Warning, t!("desktop.arknights.hd.failed", count = work.failed));
         }
         let busy = self.acting.is_busy();
-        if work.waiting == Some(EnhanceWaiting::GameRuns) {
+        if work.left > 0 && work.waiting == Some(EnhanceWaiting::GameRuns) {
             row = row.control(
                 Button::new("in-game", t!("desktop.arknights.hd.inGame"))
                     .loading(self.acting.is("in-game"))
@@ -168,7 +172,7 @@ impl QualityPage {
                     .on_click(cx.listener(|page, _, _, cx| page.apply(cx))),
             );
         }
-        if work.left > 0 {
+        if work.left > 0 || (work.unlisted && work.waiting.is_some()) || work.preparing {
             let paused = matches!(work.waiting, Some(EnhanceWaiting::Paused | EnhanceWaiting::NoEngine));
             let (label, symbol) = if paused {
                 (t!("desktop.arknights.hd.resume"), Lucide::Play)
@@ -211,11 +215,7 @@ impl QualityPage {
                     .disabled(busy || used == 0)
                     .on_click(cx.listener(|page, _, _, cx| page.run("clear", arknights_clear_enhance_cache, cx))),
             );
-        Some(if needed + used > limit << 30 {
-            row.note(Tone::Warning, t!("desktop.arknights.hd.cacheSmall"))
-        } else {
-            row
-        })
+        Some(row)
     }
 }
 

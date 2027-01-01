@@ -17,7 +17,7 @@ mod variants;
 use std::collections::BTreeMap;
 
 pub(super) use self::{
-    building::{STAGE, build_patch, patch_conditions, refresh_build},
+    building::{STAGE, build_patch, look_at_changes, patch_conditions, refresh_build},
     follow::is_starting,
 };
 pub use self::{

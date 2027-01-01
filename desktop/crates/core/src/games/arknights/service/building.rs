@@ -7,7 +7,7 @@
 //! of the library itself.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::Read as _,
     sync::{Arc, LazyLock, Mutex, PoisonError},
@@ -31,7 +31,7 @@ use super::{
         worker::{self, INPUT_CHANGED, Run},
     },
     BindingCheck, Launched, Paths, PreparedLoader, SkippedMod,
-    enabled::read_plan,
+    enabled::{current_plan, read_plan},
     follow,
     library::{initialize, paths},
     state::{self, Busy},
@@ -455,6 +455,16 @@ pub(in super::super) fn refresh_build() -> Result<()> {
     done.map(drop)
 }
 
+/// Lists the pages of what changed since the library's last build, without going through the rest.
+pub(in super::super) fn look_at_changes(seen: &BTreeMap<String, Option<String>>) -> Result<reload::Looked> {
+    let Ok(_busy) = Busy::operation() else { return Ok(reload::Looked::Later) };
+    let token = CancelToken::new();
+    state::with(|state| state.refresh = Some(token.clone()));
+    let found = current_plan().and_then(|plan| reload::look(&plan, seen, |request| run_worker(request, Some(&token))));
+    state::with(|state| state.refresh = None);
+    found
+}
+
 /// `start`, when given, launches a build that did not change; its answer is returned too. The
 /// loader verifies the same manifest for a launch as for a check. `refresh` ends a build that is
 /// only made for pictures that were enlarged.
@@ -501,7 +511,8 @@ fn prepare(start: Option<Start<'_>>, refresh: Option<&CancelToken>) -> Result<(P
     };
     let cached = read_state(&places);
     let mut verdict = bundle_cache::evaluate(cached.as_ref(), &target);
-    if refresh.is_some() && cached.as_ref().is_some_and(|state| state.enhanced != target.enhanced) {
+    let takes_in = cached.as_ref().is_some_and(|state| state.enhanced != target.enhanced);
+    if refresh.is_some() && (takes_in || enhance::is_unlisted()) {
         verdict.unchanged = false;
     }
     if let Some(state) = cached.as_ref().filter(|_| verdict.unchanged) {

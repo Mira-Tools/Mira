@@ -240,6 +240,26 @@ fn versions_of_an_operator_are_imported_built_switched_and_enlarged() {
         println!("{} made, cached {}, {status:?}", prepared.built_count, prepared.cached);
         assert!(prepared.cached && status.ready == 0 && status.left == 0 && status.error.is_none());
     });
+    // A switch while no game runs: only what it changed is looked at, enlarged and taken in.
+    let settled = || {
+        let began = Instant::now();
+        let busy = |it: &enhance::EnhanceStatus| it.preparing || it.running || it.left + it.ready > 0;
+        while busy(&enhance::status()) || super::state::is_busy() {
+            assert!(began.elapsed().as_secs() < 120, "{:?}", enhance::status());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    real.times.lock().unwrap().clear();
+    timed("switch without a game", &mut || {
+        pick(&[name("战斗", "A")]);
+        settled();
+    });
+    timed("and back, with nothing left to enlarge", &mut || {
+        pick(&[name("战斗", "B")]);
+        settled();
+    });
+    println!("requests of these: {:?}", real.times.lock().unwrap());
+    println!("store: {} MB", enhance::cache_bytes() >> 20);
     // A damaged file costs its own Mod and no other.
     let damaged = layout::all_versions(&library.mods).unwrap().into_iter().find(|it| it.enabled).unwrap();
     let page = walkdir::WalkDir::new(&damaged.path).into_iter().flatten().map(walkdir::DirEntry::into_path);

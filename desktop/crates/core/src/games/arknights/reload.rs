@@ -44,6 +44,8 @@ const MADE: &str = "enabled-bundles.json";
 const SINCE: &str = "live.json";
 /// Beside a patch that is complete, what became of it.
 const NOTE: &str = "patch.json";
+/// The folder the tools work in when a change is looked at. Nothing of it stays.
+const LOOKED: &str = "looked-at";
 /// More bundles than this are not handed to a running game: making and checking them takes longer
 /// than a start. They are used from the next start on.
 pub(super) const MOST: usize = 100;
@@ -439,6 +441,60 @@ pub(super) fn prepare(plan: &Plan, concern: &Concern) -> Result<bool> {
         Some(built) => patch.finish(plan, built).map(|_| true),
         None => bail!("{}", answer["failed"][0]["error"].as_str().unwrap_or("the tools prepared nothing")),
     }
+}
+
+/// What [`look`] found.
+#[derive(Debug)]
+pub enum Looked {
+    Nothing,
+    /// Another operation has the library.
+    Later,
+    /// So many bundles that a build of the library is the same work.
+    Much,
+    Bundles {
+        /// The bundles with the digests of what goes into them, by the names Mods are bound to.
+        seen: BTreeMap<String, Option<String>>,
+        /// Their names in the game.
+        places: HashSet<String>,
+        /// Their pages that are not enlarged yet.
+        pages: Value,
+    },
+}
+
+/// Makes the bundles that are different from those of the library's last build and were not `seen`
+/// since. The tools keep them, so that the next build finds them finished.
+pub(super) fn look(
+    plan: &Plan,
+    seen: &BTreeMap<String, Option<String>>,
+    work: impl FnOnce(&Value) -> Result<Value>,
+) -> Result<Looked> {
+    let places = service::paths();
+    let Some(made) = made(&places.bundle_root) else { return Ok(Looked::Much) };
+    let live = Live { made, since: Since { bundles: seen.clone(), ..Since::default() } };
+    let mut wanted = differences(plan, &live);
+    if let Some(game) = &places.game {
+        wanted.retain(|bundle| !game_bundles::unlisted(game, live.place(bundle)));
+    }
+    if wanted.is_empty() {
+        return Ok(Looked::Nothing);
+    }
+    if wanted.len() > MOST {
+        return Ok(Looked::Much);
+    }
+    let patch = Patch::new(&places, plan, 0, &live, &wanted, &Concern::default())?;
+    let mut request = patch.request;
+    let set = json!({ "id": LOOKED, "bundles": request["bundles"].take(), "mods": request["mods"].take() });
+    request["action"] = "prepare".into();
+    request["output"] = json!(reloads(&places));
+    request["sets"] = json!([set]);
+    let answer = work(&request);
+    let _ = fs::remove_dir_all(reloads(&places).join(LOOKED));
+    let answer = answer?;
+    let Some(built) = answer["sets"].as_array().and_then(|sets| sets.first()) else {
+        bail!("{}", answer["failed"][0]["error"].as_str().unwrap_or("the tools prepared nothing"))
+    };
+    let names = wanted.iter().map(|bundle| live.place(bundle).to_lowercase()).collect();
+    Ok(Looked::Bundles { seen: patch.bundles, places: names, pages: built["missingTextures"].clone() })
 }
 
 /// Removes patches that were not used for long. Only while no game runs, which reads them.

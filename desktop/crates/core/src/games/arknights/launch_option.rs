@@ -1,7 +1,7 @@
 //! Switches the loader applies when the manager starts the game. Each one is stored on the
 //! Arknights entry of the configuration and needs a capability of the tools.
 
-use super::{GAME, component, cursor, files, runtime};
+use super::{GAME, component, cursor, enhance, files, runtime};
 use crate::{games::settings, prelude::*};
 
 /// How many pictures a second the game draws while another window is in front.
@@ -106,6 +106,9 @@ pub fn set_enabled(option: LaunchOption, enabled: bool, game_path: &Path) -> Res
         cursor::settle()?;
     }
     settings::update_game(GAME, |game| game.set(option.field(), enabled))?;
+    if option == LaunchOption::OriginalHd {
+        enhance::choice_changed(enabled)?;
+    }
     Ok(LaunchOptionStatus { enabled, ..before })
 }
 

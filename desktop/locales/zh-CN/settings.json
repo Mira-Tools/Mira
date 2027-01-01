@@ -587,7 +587,7 @@
   },
   "arknights": {
     "quality": {
-      "description": "用 AI 放大 Mod 的图片和模型贴图。在后台逐步完成，不影响启动和切换"
+      "description": "用 AI 放大正在使用的 Mod，停用的不处理。在后台逐步完成，不影响启动和切换"
     },
     "cursor": {
       "hint": "不修改游戏文件。下次用 Mira 启动时生效"

@@ -8,7 +8,8 @@ use std::{
 
 use super::{
     super::{
-        GAME, files, layout, migration,
+        GAME, enhance, files, layout, migration,
+        launch_option::{self, LaunchOption},
         names::{Names, Outfit},
         plan::{ModIds, Plan},
         problems::{self, ProblemKind},
@@ -64,6 +65,11 @@ struct Control {
     /// Every build of the library, and every call of the loader.
     builds: Vec<Value>,
     calls: Vec<Vec<String>>,
+    /// The tools enlarge pictures.
+    enlarges: bool,
+    /// The bundles that were looked at after a change, and the pages that were enlarged.
+    looks: Vec<Vec<String>>,
+    enlarged: Vec<String>,
 }
 
 struct Stand(Mutex<Control>, PathBuf, Condvar);
@@ -106,6 +112,17 @@ impl Stand {
         (rows.collect(), skipped)
     }
 
+    /// One page of every bundle, which is another one with other Mods in it.
+    fn missing(&self, bundles: &[Value]) -> Value {
+        let control = self.0.lock().unwrap();
+        let page = |row: &Value| {
+            let key = store::digest(row.to_string().as_bytes());
+            let bundle = row["logical"].as_str().unwrap();
+            (!control.enlarged.contains(&key)).then(|| json!({ "key": key, "bundle": bundle, "mod": "one", "toWidth": 64, "toHeight": 64 }))
+        };
+        if control.enlarges { bundles.iter().filter_map(page).collect() } else { Value::Null }
+    }
+
     fn build(&self, request: &Value) -> Value {
         if request["dryRun"] == true {
             let missing = self.0.lock().unwrap().no_place;
@@ -119,8 +136,8 @@ impl Stand {
         if request["patch"] != true {
             fs::write(output.join("manifest.tsv"), "fixture").unwrap();
             self.0.lock().unwrap().builds.push(request.clone());
-            let count = bundles.len();
-            return json!({ "success": true, "bundles": bundles, "bundleCount": count, "resourceCount": 3, "skippedMods": skipped });
+            let (count, missing) = (bundles.len(), self.missing(&bundles));
+            return json!({ "success": true, "missingTextures": missing, "bundles": bundles, "bundleCount": count, "resourceCount": 3, "skippedMods": skipped });
         }
         let keys = text_list(&request["bundles"]);
         let mut control = self.0.lock().unwrap();
@@ -156,7 +173,11 @@ impl Stand {
 
 impl Tools for Stand {
     fn capabilities(&self) -> Vec<&'static str> {
-        vec!["manifest-error-v1", "explicit-resources-v1", "incremental-bundle-build-v9", "launch-state-v1"]
+        let mut all = vec!["manifest-error-v1", "explicit-resources-v1", "incremental-bundle-build-v9", "launch-state-v1"];
+        if self.0.lock().unwrap().enlarges {
+            all.extend(["enhance-v1", "texture-store-v1", "texture-hd-v1"]);
+        }
+        all
     }
 
     fn native(&self, arguments: &[&str]) -> Result<Value> {
@@ -204,9 +225,18 @@ impl Tools for Stand {
                     let folder = Path::new(request["output"].as_str().unwrap()).join(set["id"].as_str().unwrap());
                     fs::create_dir_all(&folder).unwrap();
                     fs::write(folder.join("manifest.tsv"), "fixture").unwrap();
-                    json!({ "id": set["id"], "bundles": [], "removedBundles": [] })
+                    let bundles = self.plan(&json!({ "library": request["library"], "mods": set["mods"] })).0;
+                    let missing = self.missing(&bundles);
+                    self.0.lock().unwrap().looks.push(text_list(&set["bundles"]));
+                    json!({ "id": set["id"], "bundles": [], "removedBundles": [], "missingTextures": missing })
                 });
                 json!({ "success": true, "sets": sets.collect::<Vec<_>>() })
+            }
+            Some("enhance") => {
+                let keys = request["queue"].as_array().unwrap().iter().map(|page| page["key"].as_str().unwrap().to_owned());
+                let keys: Vec<_> = keys.collect();
+                self.0.lock().unwrap().enlarged.extend(keys.clone());
+                json!({ "success": true, "done": keys, "failed": [] })
             }
             Some("convert") => self.convert(request),
             other => panic!("nobody asked the tools for {other:?} before"),
@@ -223,6 +253,7 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         state::wait_for_library();
+        enhance::forget_all();
         fake::set(None);
     }
 }
@@ -948,4 +979,88 @@ fn another_choice_of_pictures_ends_the_build_that_takes_them_in_and_no_other() {
     state::with(|state| state.refresh = Some(token.clone()));
     assert_eq!(choose(quality::HdMode::Fast).unwrap().quality.mode, quality::HdMode::Fast);
     assert!(token.is_canceled());
+}
+
+/// The tools enlarge, and nothing was chosen yet.
+fn enlarging() -> Fixture {
+    let fixture = Fixture::started();
+    fixture.control(|control| control.enlarges = true);
+    fixture.import_pair(&PACK);
+    assert_done(use_versions(using(&[named(ART, "A版")])));
+    choose(quality::HdMode::Off);
+    prepare_loader().unwrap();
+    fixture
+}
+
+fn choose(mode: quality::HdMode) {
+    let change = Some(quality::QualityChange::Global { mode });
+    quality::state(&quality::QualityRequest { change, ..Default::default() }).unwrap();
+}
+
+/// Everything is enlarged, and the library's build has it.
+fn all_done() -> bool {
+    let status = enhance::status();
+    !status.running && !status.unlisted && !status.preparing && status.left + status.ready == 0 && !state::is_busy()
+}
+
+#[test]
+fn enlarging_starts_when_it_is_turned_on_also_after_the_store_was_emptied() {
+    let fixture = enlarging();
+    enhance::set_paused(true).unwrap();
+    assert!(fixture.control(|control| control.enlarged.is_empty()));
+    choose(quality::HdMode::Quality);
+    crate::support::testing::wait_until(|| fixture.control(|control| !control.enlarged.is_empty()) && all_done());
+    // One build listed the pages, another one took them in.
+    assert_eq!(fixture.control(|control| (control.builds.len(), control.looks.len())), (3, 0));
+    // A pause is shown although the pages are not listed yet, and it can be ended.
+    enhance::set_paused(true).unwrap();
+    launch_option::set_enabled(LaunchOption::OriginalHd, true, &paths().game.unwrap()).unwrap();
+    assert!(!enhance::status().waiting.is_some_and(|waiting| waiting == enhance::Waiting::Paused), "turned on by the user");
+    crate::support::testing::wait_until(all_done);
+    enhance::set_paused(true).unwrap();
+    launch_option::set_enabled(LaunchOption::OriginalHd, false, &paths().game.unwrap()).unwrap();
+    let status = enhance::status();
+    assert_eq!((status.unlisted, status.waiting), (true, Some(enhance::Waiting::Paused)));
+    enhance::set_paused(false).unwrap();
+    crate::support::testing::wait_until(all_done);
+}
+
+#[test]
+fn work_that_an_earlier_version_left_paused_goes_on() {
+    let fixture = enlarging();
+    enhance::set_paused(true).unwrap();
+    enhance::forget_all();
+    fs::write(paths().root.join("enhance-queue.json"), r#"{"mode":"off","pages":[],"done":0,"fresh":[],"failed":{},"revision":52}"#).unwrap();
+    settings_of_quality();
+    enhance::resume();
+    crate::support::testing::wait_until(|| fixture.control(|control| !control.enlarged.is_empty()) && all_done());
+}
+
+/// Turned on in an earlier version, which only saved it.
+fn settings_of_quality() {
+    crate::games::settings::update_game(GAME, |game| {
+        game.set("arknightsQuality", json!({ "enabled": true, "mode": "quality" }));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_switch_has_only_its_own_bundles_looked_at() {
+    let fixture = enlarging();
+    fixture.import("别的", &[("other.png", "skinpack/char_2_other.ab")], OPERATOR);
+    choose(quality::HdMode::Quality);
+    crate::support::testing::wait_until(|| fixture.control(|control| !control.enlarged.is_empty()) && all_done());
+    let (builds, pages) = fixture.control(|control| (control.builds.len(), control.enlarged.len()));
+    let (approval, _) = assert_confirm(use_versions(using(&[named(ART, "B版")])));
+    assert_done(use_versions(UseVersions { approval: Some(approval), ..using(&[named(ART, "B版")]) }));
+    crate::support::testing::wait_until(|| fixture.control(|control| control.enlarged.len() > pages) && all_done());
+    fixture.control(|control| {
+        assert_eq!((control.looks.len(), control.looks[0].len(), control.enlarged.len()), (1, 1, pages + 1));
+        assert_eq!(control.builds.len(), builds + 1, "the build takes the new page in");
+    });
+    // What was enlarged before is not done again.
+    let (approval, _) = assert_confirm(use_versions(using(&[named(ART, "A版")])));
+    assert_done(use_versions(UseVersions { approval: Some(approval), ..using(&[named(ART, "A版")]) }));
+    crate::support::testing::wait_until(|| fixture.control(|control| control.looks.len() == 2) && all_done());
+    fixture.control(|control| assert_eq!((control.enlarged.len(), control.builds.len()), (pages + 1, builds + 1)));
 }

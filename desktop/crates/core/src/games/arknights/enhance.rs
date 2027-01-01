@@ -5,7 +5,7 @@
 //! when those are wanted. While a game runs only the first is done, unless the user asks for all.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -14,11 +14,14 @@ use std::{
 use super::{
     GAME, catalogue_cache,
     causes::{self, Cause, GAME_FILE_DAMAGED},
+    launch_option::LaunchOption,
     layout::write_new,
     preview_worker,
     quality::{self, HdMode},
-    reload, runtime,
+    reload::{self, Looked},
+    runtime,
     service::{self, supports_capability},
+    stat::{self, Stat},
     worker::{ENGINE_UNAVAILABLE, GAME_CHANGED, INPUT_CHANGED},
 };
 use crate::{games::settings, prelude::*, support::js, system::cache_buckets::is_game_running};
@@ -29,6 +32,8 @@ pub static ENHANCE_CHANGED: Topic<EnhanceStatus> = Topic::new();
 pub static ENHANCED: Topic<EnhancedPage> = Topic::new();
 
 const SAVED: &str = "enhance-queue.json";
+/// There while the library changed and nobody has looked what that brought.
+const CHANGED: &str = "enhance-look";
 const PAUSED: &str = "arknightsHdPaused";
 const LIMIT: &str = "arknightsHdCacheGb";
 const DEFAULT_LIMIT: u64 = 8;
@@ -36,6 +41,8 @@ const DEFAULT_LIMIT: u64 = 8;
 const REBUILD_AT: usize = 48;
 /// Pages handed to the tools at once. What the user opens meanwhile goes before the next ones.
 const AT_ONCE: usize = 4;
+/// The user may still be choosing between the modes.
+const CHOOSING: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
 /// How long to wait before looking again whether the game has ended.
 const LOOK: Duration = Duration::from_secs(15);
 
@@ -90,6 +97,10 @@ pub struct EnhanceStatus {
     pub mode: HdMode,
     pub running: bool,
     pub waiting: Option<Waiting>,
+    /// The pages of the present choice are not listed yet. A build of the library lists them.
+    pub unlisted: bool,
+    /// That build is made by itself soon, and not only with the next start of the game.
+    pub preparing: bool,
     /// Pages of the library that are still to be done, and those finished since they were listed.
     pub left: usize,
     pub done: usize,
@@ -106,12 +117,19 @@ pub struct EnhanceStatus {
     pub error: Option<String>,
 }
 
-/// What survives a restart.
+/// What survives a restart. It is written when the list changes, not with every page: the index of
+/// the finished pages says how far the work has come since.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Saved {
+    /// The choice the pages were listed for. Earlier versions did not say whether the game's own were
+    /// among them.
     mode: HdMode,
+    original: Option<bool>,
     pages: Vec<EnhancePage>,
+    /// Bundles that changed since the last build of the library and were looked at, with the digest
+    /// of what the Mods in use give them. None where it is the game's own again.
+    seen: BTreeMap<String, Option<String>>,
     done: usize,
     /// Bundles with finished pages that no build has taken in.
     fresh: Vec<String>,
@@ -138,8 +156,12 @@ struct State {
     error: Option<String>,
     /// Bundles the running game was given with their finished pages.
     applied: HashSet<String>,
-    /// The mode was changed. The user may still be choosing.
-    chosen: Option<Instant>,
+    /// When the pages of a new choice are to be listed.
+    due: Option<Instant>,
+    /// When to look for what a change of the library brought.
+    look: Option<Instant>,
+    /// Something is different from the file, and when that was written last.
+    unwritten: bool,
     written: Option<Instant>,
     told: Option<Instant>,
     speed: Speed,
@@ -167,6 +189,23 @@ impl Speed {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static WAKE: Condvar = Condvar::new();
 
+impl Saved {
+    /// Takes out what was finished after the list was written.
+    fn catch_up(&mut self, index: &str) {
+        let there = indexed(index);
+        let (finished, left): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.pages).into_iter().partition(|page| there.contains_key(page.key.as_str()));
+        self.pages = left;
+        self.done += finished.len();
+        self.revision += finished.len() as u64;
+        for page in finished {
+            if !self.fresh.contains(&page.bundle) {
+                self.fresh.push(page.bundle);
+            }
+        }
+    }
+}
+
 fn lock() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -178,24 +217,37 @@ fn file() -> PathBuf {
 impl State {
     fn saved(&mut self) -> &mut Saved {
         self.saved.get_or_insert_with(|| {
-            fs::read(file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+            let mut saved: Saved =
+                fs::read(file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+            if !saved.pages.is_empty() {
+                saved.catch_up(&fs::read_to_string(index_file()).unwrap_or_default());
+            }
+            saved
         })
     }
 
-    /// Writes the queue down. A crash costs a few pages that are found finished again.
+    /// Writes the list down.
     fn write(&mut self, at_once: bool) {
+        self.unwritten = true;
         if !at_once && self.written.is_some_and(|time| time.elapsed() < Duration::from_secs(20)) {
             return;
         }
-        self.written = Some(Instant::now());
+        (self.unwritten, self.written) = (false, Some(Instant::now()));
         let text = js::stringify(self.saved());
         if let Err(error) = write_new(&file(), &text) {
             warn!("Arknights pictures: {error:#}");
         }
     }
 
+    /// Whether the listed pages are not those of the present choice.
+    fn is_unlisted(&mut self) -> bool {
+        let mode = quality::read().mode;
+        let saved = self.saved();
+        mode != HdMode::Off && (saved.mode != mode || saved.original.unwrap_or(false) != LaunchOption::OriginalHd.is_enabled())
+    }
+
     fn waiting(&mut self) -> Option<Waiting> {
-        if self.saved().pages.is_empty() || self.running.is_some() {
+        if self.running.is_some() || (self.saved().pages.is_empty() && !self.is_unlisted()) {
             None
         } else if self.no_engine {
             Some(Waiting::NoEngine)
@@ -212,13 +264,20 @@ impl State {
         let per_second = self.speed.per_second().filter(|_| running);
         let applied = if runtime::is_running() { Some(self.applied.clone()) } else { None };
         let error = self.error.clone();
+        let mode = quality::read().mode;
+        let unlisted = self.is_unlisted();
+        let preparing = (unlisted && self.due.is_some() || !unlisted && self.look.is_some()) && has_build();
         let saved = self.saved();
-        let left = saved.pages.len();
+        // Pages of another choice are not made any more.
+        let pages = if unlisted || mode == HdMode::Off { &[][..] } else { &saved.pages[..] };
+        let left = pages.len();
         EnhanceStatus {
             supported: is_supported(),
-            mode: quality::read().mode,
+            mode,
             running,
-            waiting,
+            waiting: waiting.filter(|_| mode != HdMode::Off),
+            unlisted,
+            preparing,
             left,
             done: saved.done,
             failed: saved.failed.len(),
@@ -226,7 +285,7 @@ impl State {
             seconds_left: per_second.map(|speed| (left as f64 / speed) as u64),
             ready: saved.fresh.len(),
             // One byte a pixel with the smaller copies, and what LZ4 leaves of it.
-            needed_bytes: saved.pages.iter().map(EnhancePage::pixels).sum::<u64>() * 9 / 10,
+            needed_bytes: pages.iter().map(EnhancePage::pixels).sum::<u64>() * 9 / 10,
             applicable: applied
                 .map_or(0, |applied| saved.fresh.iter().filter(|bundle| !applied.contains(*bundle)).count()),
             error,
@@ -249,6 +308,10 @@ fn is_any_game_running() -> bool {
 
 pub fn is_supported() -> bool {
     supports_capability("enhance-v1") && supports_capability("texture-store-v1")
+}
+
+fn has_build() -> bool {
+    service::paths().bundle_root.join("manifest.tsv").exists()
 }
 
 fn is_paused() -> bool {
@@ -299,15 +362,52 @@ fn store_folder() -> PathBuf {
     service::paths().root.join("Textures")
 }
 
-/// What the finished pages take now.
+/// What the finished pages take now, from the index the tools keep of them.
 pub fn cache_bytes() -> u64 {
+    type Known = (Stat, u64);
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let index = index_file();
+    if let Ok(Some(now)) = stat::read(&index) {
+        let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, bytes)) = known.as_ref().filter(|(stat, _)| *stat == now) {
+            return *bytes;
+        }
+        if let Ok(text) = fs::read_to_string(&index) {
+            let bytes = indexed(&text).values().sum();
+            *known = Some((now, bytes));
+            return bytes;
+        }
+    }
+    // Earlier tools kept none.
     let files = walkdir::WalkDir::new(store_folder()).into_iter().flatten().filter(|entry| entry.file_type().is_file());
     files.filter_map(|entry| entry.metadata().ok()).map(|metadata| metadata.len()).sum()
 }
 
+fn index_file() -> PathBuf {
+    store_folder().join("index.tsv")
+}
+
+/// The finished pages with their sizes, as the tools note them: a line `+ key size time` is one that
+/// was stored or used, `- key` one that is gone.
+fn indexed(text: &str) -> HashMap<&str, u64> {
+    let mut pages: HashMap<&str, u64> = HashMap::new();
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        match (fields.next(), fields.next(), fields.next().map(str::parse)) {
+            (Some("+"), Some(key), Some(Ok(size))) => _ = pages.insert(key, size),
+            (Some("-"), Some(key), None) => _ = pages.remove(key),
+            _ => {}
+        }
+    }
+    pages
+}
+
 /// Removes the finished pages. Bundles that hold some keep them, so nothing changes in the game.
+/// What is left to do waits for the user, or it would fill the space again at once.
 pub fn clear_cache() -> Result<()> {
-    set_paused(true)?;
+    if status().left > 0 {
+        set_paused(true)?;
+    }
     let folder = store_folder();
     super::files::assert_no_links(&folder)?;
     match super::files::retry_locked(|| fs::remove_dir_all(&folder)) {
@@ -324,6 +424,9 @@ pub fn set_paused(paused: bool) -> Result<()> {
     with(|state| {
         state.no_engine = false;
         state.error = None;
+        if !paused && state.is_unlisted() {
+            state.due = Some(Instant::now());
+        }
     });
     serve();
     tell(true);
@@ -336,17 +439,82 @@ pub fn continue_in_game() -> Result<()> {
     set_paused(false)
 }
 
-/// Another mode was chosen. The library's build is made for it while nobody waits, which also lists
-/// the pages to enlarge.
-pub(super) fn mode_changed() {
+/// Something else is to be enlarged. The library's build is made for it while nobody waits, which
+/// also lists the pages. `wanted`: the user turned it on, which ends an earlier pause.
+pub(super) fn choice_changed(wanted: bool) -> Result<()> {
+    if wanted && is_paused() {
+        settings::update_game(GAME, |game| game.set(PAUSED, false))?;
+    }
     with(|state| {
-        state.chosen = Some(Instant::now());
+        state.due = Some(Instant::now() + CHOOSING);
         state.no_engine = false;
+        if wanted {
+            state.error = None;
+        }
     });
     if is_supported() {
         serve();
     }
     tell(true);
+    Ok(())
+}
+
+/// Something in the library is different. Only the bundles that changed are looked at, once the
+/// user has stopped for a moment.
+pub fn library_changed() {
+    if quality::read().mode == HdMode::Off || !is_supported() {
+        return;
+    }
+    with(|state| state.look = Some(Instant::now() + CHOOSING));
+    let _ = fs::write(service::paths().root.join(CHANGED), "");
+    serve();
+}
+
+/// Makes the changed bundles ahead, which lists their pages. They are kept for the next build. The
+/// pages of what was in use before are not wanted any more; those that are finished stay stored.
+fn look() {
+    with(|state| state.look = None);
+    let seen = with(|state| state.saved().seen.clone());
+    let again = || with(|state| _ = state.look.get_or_insert(Instant::now() + CHOOSING));
+    match service::look_at_changes(&seen) {
+        Ok(Looked::Nothing) => looked(),
+        Ok(Looked::Later) => again(),
+        Ok(Looked::Much) => with(|state| {
+            // As much work as a build of the library, which the next start makes anyway.
+            state.saved().mode = HdMode::Off;
+            state.due = Some(Instant::now());
+            state.write(true);
+        }),
+        Ok(Looked::Bundles { seen, places, pages }) => with(|state| {
+            let failed = state.saved().failed.clone();
+            let pages: Vec<EnhancePage> = Deserialize::deserialize(&pages).unwrap_or_default();
+            let saved = state.saved();
+            if saved.pages.is_empty() {
+                saved.done = 0;
+            }
+            saved.pages.retain(|page| !places.contains(&page.bundle.to_lowercase()));
+            // What was just switched on goes first.
+            let fresh = pages.into_iter().filter(|page| !failed.contains_key(&page.key));
+            saved.pages.splice(0..0, fresh);
+            saved.seen.extend(seen);
+            state.write(true);
+            looked();
+        }),
+        // A switch went before.
+        Err(error) if is_canceled(&error) => again(),
+        // The next build of the library lists them.
+        Err(error) => warn!("Arknights pictures: {error:#}"),
+    }
+    tell(true);
+}
+
+fn looked() {
+    let _ = fs::remove_file(service::paths().root.join(CHANGED));
+}
+
+/// Whether a build is needed for the list of pages alone.
+pub(super) fn is_unlisted() -> bool {
+    with(State::is_unlisted)
 }
 
 /// The missing pages of a library build. It lists all of them, whether or not it made their bundle.
@@ -362,12 +530,16 @@ pub(super) fn receive(built: &Value) {
         pages.retain(|page| !failed.contains_key(&page.key));
         let saved = state.saved();
         saved.mode = quality::read().mode;
+        saved.original = Some(LaunchOption::OriginalHd.is_enabled());
         saved.pages = pages;
         saved.done = 0;
         saved.fresh.clear();
+        saved.seen.clear();
         state.applied.clear();
-        state.chosen = None;
+        state.due = None;
+        state.look = None;
         state.write(true);
+        looked();
     });
     serve();
     tell(true);
@@ -408,9 +580,24 @@ pub(super) fn yield_to_game() {
     }
 }
 
-/// Goes on where the last session or the last game stopped it.
+/// Goes on where the last session or the last game stopped it, also when that was before the pages
+/// were listed.
 pub fn resume() {
     if is_supported() {
+        // In earlier versions emptying the store paused the work, and turning it on again did not end that.
+        let is_stuck = with(|state| state.is_unlisted() && state.saved().original.is_none()) && is_paused();
+        if is_stuck && let Err(error) = choice_changed(true) {
+            warn!("Arknights pictures: {error:#}");
+        }
+        with(|state| {
+            let soon = Some(Instant::now() + CHOOSING);
+            if state.is_unlisted() {
+                state.due = state.due.or(soon);
+            } else if service::paths().root.join(CHANGED).exists() {
+                // The manager closed right after a change.
+                state.look = state.look.or(soon);
+            }
+        });
         serve();
     }
 }
@@ -419,7 +606,7 @@ pub(super) fn stop() {
     with(|state| {
         state.urgent.clear();
         state.closing = true;
-        if state.saved.is_some() {
+        if state.unwritten {
             state.write(true);
         }
     });
@@ -430,6 +617,8 @@ enum Next {
     Pages(HdMode, Vec<EnhancePage>, bool),
     /// The library's build takes in what is finished.
     Rebuild,
+    /// The library changed.
+    Look,
     /// Something waits for a game to end.
     Later,
     Nothing,
@@ -446,23 +635,24 @@ fn next(state: &mut State) -> Next {
     }
     let mode = quality::read().mode;
     let runs = is_any_game_running();
+    let is_unlisted = state.is_unlisted();
+    let is_current = mode != HdMode::Off && !is_unlisted;
     let saved = state.saved();
-    let is_current = saved.mode == mode && mode != HdMode::Off;
-    let is_listed = mode == HdMode::Off || saved.mode == mode;
     let ready = saved.fresh.len();
     if ready > 0 && !runs && (ready >= REBUILD_AT || saved.pages.is_empty() || !is_current || is_paused()) {
         return Next::Rebuild;
     }
-    if !is_listed && let Some(chosen) = state.chosen {
-        const CHOOSING: Duration = Duration::from_secs(20);
-        let has_build = service::paths().bundle_root.join("manifest.tsv").exists();
-        if has_build && !is_paused() {
-            return if runs || chosen.elapsed() < CHOOSING { Next::Later } else { Next::Rebuild };
-        }
+    // Without a build there was no start yet. The first one lists the pages.
+    if is_unlisted && let Some(due) = state.due && has_build() && !is_paused() {
+        return if runs || Instant::now() < due { Next::Later } else { Next::Rebuild };
+    }
+    let waits = is_current && state.look.is_some() && has_build() && !is_paused();
+    if waits && (!runs || state.in_game) && state.look.is_some_and(|look| look <= Instant::now()) {
+        return Next::Look;
     }
     let saved = state.saved();
     if saved.pages.is_empty() || !is_current {
-        return if ready > 0 { Next::Later } else { Next::Nothing };
+        return if ready > 0 || waits { Next::Later } else { Next::Nothing };
     }
     let pages = saved.pages.iter().take(AT_ONCE).cloned().collect();
     match state.waiting() {
@@ -519,8 +709,11 @@ fn work() {
             end(&job);
             continue;
         }
+        let times = [state.due, state.look].into_iter().flatten();
+        let until = times.map(|time| time.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero());
+        let look = until.min().map_or(LOOK, |left| left.min(LOOK));
         // The state stays locked until the decision is carried out, so that no request is missed.
-        let wait = |guard| drop(WAKE.wait_timeout(guard, LOOK).unwrap_or_else(PoisonError::into_inner));
+        let wait = |guard| drop(WAKE.wait_timeout(guard, look).unwrap_or_else(PoisonError::into_inner));
         let (mode, pages, urgent) = match next {
             Next::Pages(mode, pages, urgent) => (mode, pages, urgent),
             Next::Nothing => {
@@ -529,6 +722,11 @@ fn work() {
             }
             Next::Later => {
                 wait(guard);
+                continue;
+            }
+            Next::Look => {
+                drop(guard);
+                self::look();
                 continue;
             }
             Next::Rebuild => {
@@ -698,6 +896,7 @@ fn finish(page: &EnhancePage, mode: HdMode, outcome: Outcome, urgent: bool) {
         match &outcome {
             Outcome::Failed(error) => {
                 saved.failed.insert(page.key.clone(), error.clone());
+                state.write(false);
             }
             Outcome::Done if of_library => {
                 saved.done += 1;
@@ -709,7 +908,6 @@ fn finish(page: &EnhancePage, mode: HdMode, outcome: Outcome, urgent: bool) {
             }
             Outcome::Done | Outcome::Outdated(_) => {}
         }
-        state.write(false);
     });
     let error = match outcome {
         Outcome::Done => None,
@@ -737,8 +935,13 @@ pub fn time_left(status: &EnhanceStatus) -> Option<String> {
 /// Builds the bundles whose pages are finished, while no game reads them. False when it had to
 /// give way.
 fn rebuild() -> bool {
+    let due = with(|state| state.due);
     // The answer of the build lists what is missing after it and empties the list of finished ones.
-    let Err(error) = service::refresh_build() else { return true };
+    let Err(error) = service::refresh_build() else {
+        // Once for each choice, whatever the build found.
+        with(|state| state.due = state.due.filter(|now| Some(*now) != due));
+        return true;
+    };
     // Another operation or the game came first, or the manager closes. It is tried again later.
     if is_canceled(&error) || with(|state| state.closing) || service::is_busy() || runtime::is_running() {
         return false;
@@ -746,8 +949,9 @@ fn rebuild() -> bool {
     warn!("Arknights pictures: {error:#}");
     with(|state| {
         // The next build takes them in.
+        // The index would bring them back after a restart.
         state.saved().fresh.clear();
-        state.chosen = None;
+        state.due = None;
         state.write(true);
     });
     true
@@ -768,6 +972,15 @@ pub fn apply_now() -> Result<service::ReloadResult> {
     }
     tell(true);
     Ok(done)
+}
+
+/// Forgets everything, as a new process would.
+#[cfg(test)]
+pub(super) fn forget_all() {
+    with(|state| state.closing = true);
+    WAKE.notify_all();
+    crate::support::testing::wait_until(|| with(|state| !state.serving));
+    *lock() = None;
 }
 
 #[cfg(test)]
@@ -791,6 +1004,17 @@ mod tests {
         let read: EnhancePage = serde_json::from_value(row.clone()).unwrap();
         assert_eq!((read.to_width, read.is_of_mod()), (2048, true));
         assert_eq!(serde_json::to_value(&read).unwrap(), row);
+    }
+
+    #[test]
+    fn the_index_says_what_was_finished_since_the_list_was_written() {
+        let read = |key: &str| serde_json::from_value::<EnhancePage>(page(key, true)).unwrap();
+        let mut saved = Saved { pages: vec![read("a"), read("b"), read("c")], revision: 7, ..Saved::default() };
+        let index = "+\ta\t100\t1\n+\tb\t20\t1\n+\ta\t90\t2\n-\tb\n+\tother\t5\t3\n+\tc\t1";
+        assert_eq!(indexed(index).values().sum::<u64>(), 96);
+        saved.catch_up(index);
+        assert_eq!(saved.pages.iter().map(|page| page.key.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!((saved.done, saved.revision, saved.fresh.len()), (2, 9, 2));
     }
 
     #[test]

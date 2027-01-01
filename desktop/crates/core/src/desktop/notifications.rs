@@ -2,7 +2,7 @@
 
 use crate::{
     characters::images::ImageSource,
-    games::arknights::{GAME, service as arknights},
+    games::arknights::{GAME, enhance, service as arknights},
     overlay::activity,
     prelude::*,
 };
@@ -65,7 +65,11 @@ pub fn notify_mods_changed(change: ModsChanged) {
     if change.game_id == GAME && !change.resources_unchanged {
         arknights::on_mods_changed(&change.game_id);
     }
+    let is_ours = change.game_id == GAME;
     MODS_CHANGED.emit(change);
+    if is_ours {
+        enhance::library_changed();
+    }
 }
 
 /// The usual change of a character's Mods, or of all with [`ALL_CHARACTERS`].

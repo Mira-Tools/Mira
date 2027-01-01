@@ -128,10 +128,13 @@
       "pause": "暂停",
       "cache": "高清缓存",
       "cacheUsed": "已用 {{used}}",
-      "cacheNeeded": "已用 {{used}}，还需要约 {{needed}}",
-      "cacheSmall": "空间上限可能不够，较少使用的贴图会被清除后重新生成",
+      "cacheNeeded": "已用 {{used}}。全部完成后，资源包约增加 {{needed}}",
       "clear": "清除",
-      "idle": "没有待处理的图片"
+      "idle": "没有待处理的图片",
+      "pausedBefore": "已暂停",
+      "afterGame": "游戏关闭后开始",
+      "preparing": "正在准备，稍后自动开始",
+      "nextStart": "下次启动游戏时开始"
     },
     "experimental": "试验",
     "reloadedBundles": "已更新游戏里的 {{count}} 个资源包",

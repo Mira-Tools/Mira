@@ -148,7 +148,8 @@ pub fn state(request: &QualityRequest) -> Result<QualityState> {
         ensure!(service::stop_refresh() || !service::is_busy(), t!("arknights.errors.busy"));
         quality = updated(quality, change, &operators)?;
         settings::update_game(GAME, |game| game.set(FIELD, &quality))?;
-        enhance::mode_changed();
+        let wanted = matches!(change, QualityChange::Global { mode } if *mode != HdMode::Off);
+        enhance::choice_changed(wanted)?;
         QUALITY_CHANGED.emit(quality.clone());
     }
     Ok(QualityState { quality, operators })

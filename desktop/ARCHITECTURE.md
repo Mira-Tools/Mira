@@ -100,6 +100,8 @@ The code is in `core/games/arknights`. `plan.rs` reads the enabled Mods: every f
 
 `enhance.rs` is the only owner of the graphics card. It enlarges what the user looks at first, then the pages of the Mods in use, and pauses while a game runs. Builds never wait for it. Finished pages are taken in by a build of their own while no game runs; a switch stops that build, a start waits for its end.
 
+Only what is in use is enlarged: the version of a part that is switched on, or the game's own where there is none and the user wants those too. Another choice of mode has a library build list all pages. After any other change `reload::look` compares the digests of the plan with those of the last build and has the tools make only the bundles that differ. They are kept for the next build, and their pages go first. What is finished is never searched for on the disk: the tools note it in `Textures/index.tsv`, which the manager reads for the size in use and, after a restart, for how far the list has come.
+
 `runtime.rs` talks to the runtime in the game over its pipe. `preview_worker.rs` keeps the tools running, one process each for previews, the game's originals, imports and comparisons, patches, and the enlarger.
 
 `service/real_tools.rs` is an ignored test that runs the service with the real tools on the installed game, which is only read.
