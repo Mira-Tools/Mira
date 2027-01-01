@@ -65,7 +65,8 @@ pub fn runtime_backend(bytes: &[u8]) -> RuntimeBackend {
 /// The four numbers at `offset` bytes behind the start of the fixed version information.
 /// `FILEVERSION` is at 8 and `PRODUCTVERSION` at 16.
 pub fn version_numbers(bytes: &[u8], offset: usize) -> Option<[u16; 4]> {
-    let start = memmem::find(bytes, &[0xbd, 0x04, 0xef, 0xfe])? + offset;
+    // The resources come after the code, which can hold the same mark to look for it elsewhere.
+    let start = memmem::rfind(bytes, &[0xbd, 0x04, 0xef, 0xfe])? + offset;
     let word = |at: usize| Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
     Some([word(start + 2)?, word(start)?, word(start + 6)?, word(start + 4)?])
 }
@@ -316,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_runtime_tells_its_version_and_backend() {
-        let mut bytes = b"MZ".to_vec();
+        let mut bytes = b"MZ\xbd\x04\xef\xfe and the code that compares with it".to_vec();
         for word in [0xfeef04bd_u32, 0x10000, 0x10001, 0x105, 0x20000, 0xc0006] {
             bytes.extend(word.to_le_bytes());
         }
