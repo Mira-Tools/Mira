@@ -15,7 +15,7 @@ use crate::{
     prelude::*,
 };
 
-const FILE: &str = "mira-camera.ini";
+pub(super) const FILE: &str = "mira-camera.ini";
 const SECTION: &str = "camera";
 const DIALECT: Dialect = Dialect { wins: Wins::Last, trailing_comments: false, max_bytes: 16384, texts: TEXTS };
 /// Entries for those who write the file.

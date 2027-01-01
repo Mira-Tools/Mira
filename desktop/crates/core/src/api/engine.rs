@@ -21,7 +21,7 @@ pub use crate::games::{
         camera::{label as camera_label, standard_pad},
         faces::{COMMON as COMMON_EXPRESSIONS, Expressions, FaceKey, MOST_KEYS},
         library::ModName,
-        matches::{BoneTrust, MatchReport, MatchState, ModMatches},
+        matches::{FORGET as FORGET_MATCHES, BoneTrust, MatchReport, MatchState, ModMatches},
         pipe::{Bones, CameraCommand, CameraState, Face, Phase, StageCommand, StageSet, StageState},
         settings::{EngineField, EngineFile, EngineProblem, EngineSettings, EngineValue},
         support::Support,
@@ -128,7 +128,7 @@ pub fn open_works_folder(game_id: &str) -> Result<()> {
 
 /// A running game that plays works lists them again.
 fn works_changed(engine: &Engine) -> Applied {
-    if library::are_watched(engine) { engine::reload(engine) } else { Applied::default() }
+    if library::are_watched(engine) { engine::reload_works(engine) } else { Applied::default() }
 }
 
 /// Copies folders with motions, or motions and music, into the library.
@@ -210,12 +210,12 @@ pub fn matches(game_id: &str) -> Result<MatchReport> {
     report::read(&Engine::required(game_id)?)
 }
 
-/// Whether there is something to forget, which takes a game that does not run.
+/// Whether there is something to forget. A running game that has [`FORGET_MATCHES`] does it at once.
 pub fn has_match_record(game_id: &str) -> bool {
     Engine::of(game_id).is_some_and(|engine| report::has_record(&engine))
 }
 
-/// Has the next start find out anew which Mods fit.
+/// Has the running game, or its next start, find out anew which Mods fit.
 pub fn forget_matches(game_id: &str) -> Result<()> {
     operation_log::run("engine:forget-matches", game_id, || report::forget(&Engine::required(game_id)?))
 }

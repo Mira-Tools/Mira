@@ -1,5 +1,7 @@
 //! Whether Mods still fit after an update of the game, by Mod, and what the engine does about those that do not.
 
+use std::time::{Duration, Instant};
+
 use qaqr_core::{
     api::engine::{self, BoneTrust, EngineField, EngineFile, MatchReport, MatchState, ModMatches},
     task,
@@ -10,6 +12,8 @@ use super::state::{Engine, Held, text};
 use crate::registry::{Head, SettingsPart, groups};
 
 const COMMAND: &str = "matches";
+/// How old the counts of a running game get, which grow as characters appear.
+const FRESH: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Filter {
@@ -65,8 +69,8 @@ fn visible(mods: &[ModMatches], filter: Filter, query: &str) -> Vec<usize> {
 pub struct MatchesPage {
     engine: Entity<Engine>,
     report: Option<Result<MatchReport, SharedString>>,
-    /// The scripts of this generation were asked about.
-    asked: Option<u32>,
+    /// The scripts of this generation were asked about, and when.
+    asked: Option<(u32, Instant)>,
     has_record: bool,
     reading: bool,
     filter: Filter,
@@ -79,11 +83,15 @@ impl MatchesPage {
         cx.observe(&engine, |page: &mut Self, engine, cx| {
             let live = engine.read(cx).live().filter(|live| live.can(COMMAND));
             let generation = live.and_then(|live| live.status.generation);
-            if generation.is_none() {
-                (page.report, page.asked) = (None, None);
-            } else if page.asked != generation {
-                page.asked = generation;
-                page.read(cx);
+            match generation {
+                None => (page.report, page.asked) = (None, None),
+                Some(generation) => {
+                    let is_fresh = |(asked, at): (u32, Instant)| asked == generation && at.elapsed() < FRESH;
+                    if !page.asked.is_some_and(is_fresh) {
+                        page.asked = Some((generation, Instant::now()));
+                        page.read(cx);
+                    }
+                }
             }
         })
         .detach();
@@ -152,8 +160,10 @@ impl MatchesPage {
                 let _ = engine.update(cx, |engine, cx| engine.set(EngineField::Remap, *on, cx));
             }),
         );
-        // The running game holds what it found out and would write it back.
+        // A running game holds what it found out. An older build would write it back.
+        let at_once = self.engine.read(cx).can(engine::FORGET_MATCHES);
         let hint = match (running, self.has_record) {
+            (true, _) if at_once => "matches.forgetNow",
             (true, _) => "matches.forgetRunning",
             (false, true) => "matches.forgetHint",
             (false, false) => "matches.forgetNothing",
@@ -162,7 +172,7 @@ impl MatchesPage {
             Button::new("forget-button", text("matches.forget"))
                 .small()
                 .icon(Lucide::RotateCcw)
-                .disabled(running || !self.has_record)
+                .disabled(if running { !at_once } else { !self.has_record })
                 .on_click(cx.listener(|page, _, _, cx| page.forget(cx))),
         );
         SettingGroup::new("").child(remap).child(forget)

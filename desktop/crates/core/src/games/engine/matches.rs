@@ -9,10 +9,12 @@ use super::{
     pipe::{self, Bones},
     said,
 };
-use crate::prelude::*;
+use crate::{games::endfield::control_pipe::Control, prelude::*};
 
 /// What the engine found out about meshes, in its folder.
 const RECORD: &str = "mira-remap.txt";
+/// The feature of a build that can forget it while the game runs.
+pub const FORGET: &str = "matches_forget";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MatchState {
@@ -120,10 +122,18 @@ pub fn has_record(engine: &Engine) -> bool {
     engine.root.join(RECORD).is_file()
 }
 
-/// Has the engine find everything out anew. It holds the record while the game runs and writes it back, so only
-/// without the game.
+/// Has the engine find everything out anew: at once in a running game, or with the next start. It holds the record
+/// while the game runs and writes it back, so a build without the command only takes it when the game is closed.
 pub fn forget(engine: &Engine) -> Result<()> {
-    ensure!(!engine.control().is_running(), t!("desktop.engine.matches.forgetRunning"));
+    forget_through(engine, &engine.control())
+}
+
+fn forget_through(engine: &Engine, control: &Control) -> Result<()> {
+    if control.is_running() {
+        let features = control.status()?.features.unwrap_or_default();
+        ensure!(features.iter().any(|feature| feature == FORGET), t!("desktop.engine.matches.forgetRunning"));
+        return Ok(pipe::forget_matches(control)?);
+    }
     match fs::remove_file(engine.root.join(RECORD)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
@@ -133,7 +143,33 @@ pub fn forget(engine: &Engine) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::games::test_files::write;
+    use crate::games::{
+        endfield::control_pipe::{
+            Overrides,
+            tests::{Answer, FakePipe},
+        },
+        engine::control::SPEC,
+        test_files::write,
+    };
+
+    #[test]
+    fn only_a_build_with_the_command_forgets_while_the_game_runs() {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = super::super::tests::engine(folder.path());
+        write(folder.path(), RECORD, "record");
+        for (features, can) in [(json!(["matches"]), false), (json!(["matches", FORGET]), true)] {
+            let pipe = FakePipe::serve(move |request| match request.command.as_str() {
+                "status" => Answer::Json(json!({ "ok": true, "ready": true, "features": features.clone() })),
+                _ => Answer::Json(json!({ "ok": true })),
+            });
+            assert_eq!(forget_through(&engine, &pipe.control(&SPEC)).is_ok(), can);
+            assert_eq!(pipe.requests().last().unwrap() == "matches forget", can);
+            assert!(has_record(&engine), "the engine clears its own record");
+        }
+        let stopped = Control::with(&SPEC, folder.path(), Overrides { process: Some(None), ..Default::default() });
+        forget_through(&engine, &stopped).unwrap();
+        assert!(!has_record(&engine));
+    }
 
     #[test]
     fn scripts_are_added_up_by_mod_and_the_doubtful_ones_come_first() {

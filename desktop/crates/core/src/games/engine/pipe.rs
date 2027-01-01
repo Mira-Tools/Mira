@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     games::endfield::{
-        control_pipe::{Connection, Control, ControlError, Failure},
+        control_pipe::{Connection, Control, ControlError, ControlStatus, Failure},
         efmr_control_list::ScriptKey,
         native_camera::CameraValue,
     },
@@ -338,6 +338,45 @@ pub fn matches(control: &Control) -> Answer<Matches> {
             answer = read(connection);
         }
         answer
+    })
+}
+
+/// Forgets what was found out about new hashes and looks again, in a build that can.
+pub fn forget_matches(control: &Control) -> Answer<()> {
+    control.session(|connection| done(connection, "matches", &["forget"]))
+}
+
+/// A settings file the engine did not take.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct RefusedFile {
+    pub file: String,
+    /// From 1.
+    pub line: Option<u32>,
+    /// In English, for the log.
+    pub problem: String,
+}
+
+/// What came of reading the settings again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ReadSettings {
+    pub failed: Vec<RefusedFile>,
+    /// Something only takes effect once the scripts are loaded again as well.
+    pub reload: bool,
+}
+
+/// Has the engine read these of its settings files again without the scripts. Nothing in a build that reads them only
+/// together.
+pub(super) fn read_settings(control: &Control, files: &[&str]) -> Answer<Option<ReadSettings>> {
+    let modules: Vec<&str> =
+        files.iter().map(|file| file.trim_start_matches("mira-").trim_end_matches(".ini")).collect();
+    control.session(|connection| {
+        let status: ControlStatus = connection.request("status", &[])?.read(&SPEC)?;
+        if !status.features.iter().flatten().any(|feature| feature == "settings") {
+            return Ok(None);
+        }
+        connection.request("settings", &modules)?.read(&SPEC).map(Some)
     })
 }
 

@@ -2285,6 +2285,8 @@
     "saved": "已保存，下次启动游戏时生效",
     "savedForStart": "已保存，重启游戏后生效",
     "savedForUpdate": "已保存。游戏里的运行库不支持这项设置，更新并重启游戏后生效",
+    "settingsRefusedLine": "已保存，但 {{file}} 第 {{line}} 行有问题，游戏没有采用这个文件",
+    "settingsRefused": "已保存，但 {{file}} 有问题，游戏没有采用这个文件",
     "savedNot": "已保存，但没能在游戏里生效：{{reason}}",
     "control": {
       "notRunning": "游戏没有运行",

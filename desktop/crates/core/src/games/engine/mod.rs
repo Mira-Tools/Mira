@@ -19,6 +19,7 @@ pub mod support;
 pub mod works;
 
 use self::{
+    pipe::RefusedFile,
     settings::{EngineField, EngineFile, EngineSettings, EngineValue},
     support::Support,
 };
@@ -115,6 +116,8 @@ pub struct Saved<T> {
 enum Handover {
     /// With everything else, which takes the game as long as a reload by its key.
     Reload,
+    /// Without the scripts, in a build that can do that. These are the files that changed.
+    Settings(Vec<&'static str>),
     /// Without one, through options of the movements: a name and a value.
     Movement(Vec<(EngineField, String)>),
     Lens(CameraValue),
@@ -131,6 +134,23 @@ fn hand_over(control: &Control, way: Handover) -> Applied {
             return Applied { running: true, applied: false, note: Some(t!("desktop.engine.savedForStart")) };
         }
         Handover::Reload => control.reload().map(drop),
+        Handover::Settings(files) => match pipe::read_settings(control, &files) {
+            Ok(Some(read)) => match read.failed.into_iter().next() {
+                Some(RefusedFile { file, line, problem }) => {
+                    warn!("[Engine] {file}: {problem}");
+                    let note = match line {
+                        Some(line) => t!("desktop.engine.settingsRefusedLine", file = file, line = line),
+                        None => t!("desktop.engine.settingsRefused", file = file),
+                    };
+                    return Applied { running: true, applied: false, note: Some(note) };
+                }
+                // Part of it is for the scripts.
+                None if read.reload => control.reload().map(drop),
+                None => Ok(()),
+            },
+            Ok(None) => control.reload().map(drop),
+            Err(error) => Err(error),
+        },
         Handover::Movement(changes) => pipe::set_movement(control, &changes),
         Handover::Lens(fov) => pipe::set_lens(control, &fov),
     };
@@ -141,6 +161,8 @@ fn hand_over(control: &Control, way: Handover) -> Applied {
             let note = match error.failure {
                 // Runtimes from before the channel read the file with their next reload or not at all.
                 Failure::TooOld => t!("desktop.engine.savedForUpdate"),
+                // This build does not have what the setting is for.
+                Failure::Remote { ref error, .. } if error == "not_found" => t!("desktop.engine.savedForUpdate"),
                 _ => t!("desktop.engine.savedNot", reason = error),
             };
             Applied { running: true, applied: false, note: Some(note) }
@@ -157,10 +179,18 @@ fn way_of(engine: &Engine, changes: &[(EngineField, Option<EngineValue>)]) -> Ha
         let value = value.clone().unwrap_or_else(|| field.default_value());
         Some((*field, field.movement_option(&value)?))
     };
-    match changes.iter().map(of_movement).collect::<Option<Vec<_>>>() {
-        Some(changes) => Handover::Movement(changes),
-        None => Handover::Reload,
+    if let Some(changes) = changes.iter().map(of_movement).collect::<Option<Vec<_>>>() {
+        return Handover::Movement(changes);
     }
+    // These are part of how the scripts are loaded.
+    let of_scripts = |field| matches!(field, EngineField::Copies | EngineField::HudKey) || file(field) == Some(EngineFile::Options);
+    if changes.iter().any(|(field, _)| of_scripts(*field)) {
+        return Handover::Reload;
+    }
+    let mut files: Vec<&'static str> = changes.iter().filter_map(|(field, _)| Some(file(*field)?.name())).collect();
+    files.sort_unstable();
+    files.dedup();
+    Handover::Settings(files)
 }
 
 /// Changes settings, with or without the game. `None` goes back to the engine's own.
@@ -185,9 +215,14 @@ pub fn set_camera(game_id: &str, changes: &[(CameraField, CameraValue)]) -> Resu
     camera::write(&engine.root, changes)?;
     let way = match changes {
         [(CameraField::Fov, fov)] if had_file => Handover::Lens(fov.clone()),
-        _ => Handover::Reload,
+        _ => Handover::Settings(vec![camera::FILE]),
     };
     Ok(Saved { settings: camera::read(&engine.root), applied: hand_over(&engine.control(), way) })
+}
+
+/// Has a running game list the works again, with the faces that are written down beside them.
+pub(crate) fn reload_works(engine: &Engine) -> Applied {
+    hand_over(&engine.control(), Handover::Settings(vec![EngineFile::Stage.name()]))
 }
 
 /// Has a running game read the files again after something beside the settings changed.
@@ -223,16 +258,44 @@ pub(super) mod tests {
             (pipe.requests(), saved.applied)
         };
         let done = Applied { running: true, applied: true, note: None };
-        assert_eq!(sent(&[(HideUid, Some(true.into()))]), (vec!["reload".into()], done.clone()));
+        // This build cannot read the settings alone.
+        assert_eq!(sent(&[(HideUid, Some(true.into()))]), (vec!["status".into(), "reload".into()], done.clone()));
         let volume = [(Volume, Some(0.35.into())), (Cloth, Some("stable".into())), (Squad, None)];
         let options = ["motion option volume 0.35", "motion option cloth stable", "motion option squad off"];
         assert_eq!(sent(&volume), (options.map(String::from).into(), done.clone()));
         assert_eq!(sent(&[(Stage, Some(false.into()))]), (vec!["motion off".into()], done.clone()));
         // A key is only read with everything else.
-        assert_eq!(sent(&[(PlayKey, Some(EngineValue::Key(Some("VK_F6".into()))))]).0, ["reload"]);
+        assert_eq!(sent(&[(PlayKey, Some(EngineValue::Key(Some("VK_F6".into()))))]).0, ["status", "reload"]);
+        assert_eq!(sent(&[(MenuOnly, Some(true.into()))]).0, ["reload"]);
         let refused = sent(&[(CameraDistance, Some(2.0.into()))]).1;
         assert!(!refused.applied && refused.note.is_some());
         assert_eq!(settings::read(&engine).number(CameraDistance), 2.);
+
+        let newer = FakePipe::serve(|request| match request.command.as_str() {
+            "status" => Answer::Json(json!({ "ok": true, "ready": true, "generation": 3, "features": ["settings"] })),
+            "settings" if request.arguments == ["camera"] => Answer::Json(json!({ "ok": true, "read": [],
+                "failed": [{ "file": "mira-camera.ini", "line": 3, "problem": "unknown setting" }], "reload": false })),
+            "settings" if request.arguments == ["match"] => Answer::Json(json!({ "ok": false, "error": "not_found" })),
+            "settings" => Answer::Json(json!({ "ok": true, "read": request.arguments, "failed": [],
+                "reload": request.arguments == ["media"] })),
+            _ => Answer::Json(json!({ "ok": true })),
+        });
+        let control = newer.control(&control::SPEC);
+        let sent = |changes: &[(EngineField, Option<EngineValue>)]| {
+            let saved = set_in(&engine, &control, changes).unwrap();
+            (newer.requests(), saved.applied)
+        };
+        // Only what changed is named, once.
+        let changes = [(HideUid, None), (HideOutlines, Some(true.into())), (Budget, Some(false.into()))];
+        assert_eq!(sent(&changes), (vec!["status".into(), "settings display video".into()], done.clone()));
+        assert_eq!(sent(&[(Videos, Some(false.into()))]).0, ["status", "settings media", "reload"]);
+        assert!(sent(&[(Remap, Some(false.into()))]).1.note.is_some(), "a build without that part");
+        let camera = hand_over(&control, Handover::Settings(vec![camera::FILE]));
+        assert!(!camera.applied && camera.note.is_some_and(|note| note.contains("mira-camera.ini") && note.contains('3')));
+        newer.requests();
+        // The scripts are loaded for copies of characters.
+        assert_eq!(sent(&[(HideUid, None), (Copies, Some("one".into()))]).0, ["reload"]);
+        assert_eq!(sent(&[(Volume, Some(0.5.into()))]).0, ["motion option volume 0.5"]);
 
         let on_dx12 = Engine { backend: Backend::Dx12, ..engine.clone() };
         let saved = set_in(&on_dx12, &control, &[(HideUid, Some(true.into()))]).unwrap();
