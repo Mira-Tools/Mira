@@ -15,6 +15,7 @@ pub mod efmr_camera_pad;
 pub mod efmr_cloth;
 pub mod efmr_control;
 pub mod efmr_control_list;
+pub mod efmr_dash;
 pub mod efmr_diagnostics;
 pub mod efmr_key_files;
 pub mod efmr_keys;

@@ -441,7 +441,7 @@ pub fn measure(control: &Control, command: PerfCommand) -> Answer<Performance> {
     control.call("perf", &[word])
 }
 
-// ---- Voices and the login ----
+// ---- Voices, the login and dashes ----
 
 /// A pack of voices as the game has read it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -511,11 +511,44 @@ impl Login {
     }
 }
 
-/// What the running game says about both. Nothing for what an older EFMR does not know.
+/// Whether the dash of somebody can go on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DashSupport {
+    /// There is no special dash.
+    None,
+    /// The game repeats it by itself.
+    Looping,
+    /// It has to be seen once before anything can be said.
+    #[default]
+    Unseen,
+    No,
+    /// It can, but nobody has looked at it. The settings have to name them.
+    Untested,
+    Verified,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Dasher {
+    pub name: String,
+    pub support: DashSupport,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Dash {
+    pub state: Standing,
+    /// The squad, and others who have dashed in this run.
+    pub characters: Vec<Dasher>,
+}
+
+/// What the running game says about all three. Nothing for what an older EFMR does not know.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Play {
     pub voices: Option<Voices>,
     pub login: Option<Login>,
+    pub dash: Option<Dash>,
 }
 
 /// Nothing while another request has the pipe.
@@ -531,6 +564,7 @@ pub fn play_if_free(control: &Control) -> Answer<Option<Play>> {
         Ok(Play {
             voices: told(control, connection, "voices")?.map(Voices::told),
             login: told(control, connection, "login")?.map(Login::told),
+            dash: told(control, connection, "dash")?,
         })
     })
 }
@@ -723,27 +757,32 @@ mod tests {
     }
 
     #[test]
-    fn voices_and_the_login_are_asked_for_at_once() {
+    fn voices_the_login_and_dashes_are_asked_for_at_once() {
         let login = json!({ "state": "kept", "character": "chr_a", "motion": "", "current": null, "problem": "no such character",
             "characters": ["chr_a", "chr_b"], "motionsOf": "chr_a", "motions": ["A_idle"] });
+        let dash = json!({ "state": "active", "enabled": true, "holding": null, "holds": 2, "seconds": 4.5, "missing": null,
+            "characters": [{ "name": "chr_a", "support": "verified", "enabled": true, "present": true, "reason": null },
+                { "name": "chr_b", "support": "no", "enabled": false, "present": false, "reason": "rides" }] });
         let pack = |file: &str, error: Value| json!({ "file": file, "name": "A", "version": "1", "author": "", "enabled": true,
             "entries": 3, "recognised": 2, "used": 1, "error": error, "problems": [] });
         let voices = json!({ "state": "active", "language": "chinese", "shortLines": "unavailable", "languages": [], "heard": ["chr_a"],
             "packs": [pack("a.bevoice", Value::Null), pack("b.bevoice", json!("none of the entries can be used"))], "missing": null });
         let some = serve(&[("login", login.clone())]);
-        let pipe = serve(&[("voices", voices), ("login", login)]);
+        let pipe = serve(&[("voices", voices), ("login", login), ("dash", dash)]);
         let control = pipe.control(&SPEC);
         let found = std::iter::repeat_with(|| play_if_free(&control).unwrap()).find_map(|found| found).unwrap();
-        assert_eq!(pipe.requests(), ["voices", "login"]);
-        let (voices, login) = (found.voices.unwrap(), found.login.unwrap());
+        assert_eq!(pipe.requests(), ["voices", "login", "dash"]);
+        let (voices, login, dash) = (found.voices.unwrap(), found.login.unwrap(), found.dash.unwrap());
         assert_eq!(voices.short_lines, Standing::Unavailable);
         assert_eq!((voices.state, voices.packs[0].recognised, voices.packs[0].error.as_deref()), (Standing::Fine, 2, None));
         assert_eq!(voices.packs[1].error.as_deref(), Some("里面的语音都无法播放"));
         assert_eq!((login.state, login.motions_of.as_deref(), login.motions.len()), (Standing::Fine, Some("chr_a"), 1));
         assert_eq!(login.problem.as_deref(), Some("游戏里没有这名角色的模型"));
+        assert_eq!(dash.state, Standing::Fine);
+        assert_eq!(dash.characters.iter().map(|one| one.support).collect::<Vec<_>>(), [DashSupport::Verified, DashSupport::No]);
         // An EFMR that has only one of them.
         let found = std::iter::repeat_with(|| play_if_free(&some.control(&SPEC)).unwrap()).find_map(|found| found).unwrap();
-        assert!(found.voices.is_none() && found.login.is_some());
+        assert!(found.voices.is_none() && found.login.is_some() && found.dash.is_none());
     }
 
     #[test]

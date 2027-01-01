@@ -1,5 +1,6 @@
-//! What is set by character: how they speak, and who stands at the login.
+//! What is set by character: how they speak, who stands at the login, and who keeps dashing.
 
+mod dash;
 mod login;
 mod packs;
 mod voices;
@@ -7,7 +8,7 @@ mod voices;
 use std::time::Duration;
 
 use qaqr_core::{
-    api::efmr::{self, Heard, Play, Standing, Voices},
+    api::efmr::{self, Dash, Heard, Play, Standing, Voices},
     task,
 };
 use qaqr_ui::prelude::*;
@@ -24,6 +25,8 @@ pub struct CharactersPage {
     voices: Entity<VoicesGroup>,
     /// What the running game said last.
     play: Option<Play>,
+    /// Who can keep dashing, which stays known after the game has ended.
+    dash: Option<Dash>,
     shown: bool,
     looking: bool,
 }
@@ -32,7 +35,7 @@ impl CharactersPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let efmr = Efmr::of(window, cx);
         let voices = cx.new(|cx| VoicesGroup::new(efmr.clone(), cx));
-        Self { efmr, voices, play: None, shown: false, looking: false }
+        Self { efmr, voices, play: None, dash: None, shown: false, looking: false }
     }
 
     /// Follows the running game while the page shows.
@@ -67,6 +70,9 @@ impl CharactersPage {
         if self.play == play {
             return;
         }
+        if let Some(dash) = play.as_ref().and_then(|play| play.dash.clone()).filter(|dash| !dash.characters.is_empty()) {
+            self.dash = Some(dash);
+        }
         let voices = play.as_ref().and_then(|play| play.voices.as_ref());
         let lacks = |state: fn(&Voices) -> Standing| voices.is_some_and(|voices| state(voices) == Standing::Unavailable);
         let lacking = (lacks(|voices| voices.state), lacks(|voices| voices.short_lines));
@@ -100,6 +106,7 @@ impl Render for CharactersPage {
         let play = self.play.clone().unwrap_or_default();
         let packs = status.voices.as_ref().and_then(|voices| packs::packs(&self.efmr, voices, play.voices.as_ref(), cx));
         let login = status.login.as_ref().map(|settings| login::login(&self.efmr, settings, play.login.as_ref(), cx));
-        groups().child(self.voices.clone()).children(packs).children(login)
+        let dash = status.dash.as_ref().map(|settings| dash::dash(&self.efmr, settings, play.dash.as_ref(), self.dash.as_ref(), cx));
+        groups().child(self.voices.clone()).children(packs).children(login).children(dash)
     }
 }

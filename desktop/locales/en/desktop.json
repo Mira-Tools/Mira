@@ -385,6 +385,19 @@
         "noAdministrator": "There is no administrator on this login screen",
         "other": "It did not work out this time, so the administrator stayed"
       }
+    },
+    "dash": {
+      "title": "Endless dash",
+      "summary": "Repeats the special dash movement of a character on the screen while the key is held. Stamina is used as usual, and the movement ends when the key is released or stamina runs out",
+      "enabled": "Use the endless dash",
+      "enabledHint": "Only on this computer and without a change of speed. Footsteps can still be heard while gliding",
+      "unverified": "Untested",
+      "untested": "Nobody has seen how it looks yet, so it is off at first",
+      "unseen": "Dash once in the game to find out",
+      "looping": "The game repeats this one by itself",
+      "unfit": "Not supported, because the dash of this character cannot be repeated",
+      "without": "Has no special dash movement",
+      "others": "Other characters are listed here once they have dashed in the game, if they can do it"
     }
   }
 }

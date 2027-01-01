@@ -16,6 +16,7 @@ use super::{
     efmr_binds::{self, BindChange, BindSettings},
     efmr_cloth::{self, ClothChange, ClothSettings},
     efmr_control::{self, LoadedScripts},
+    efmr_dash::{self, DashChange, DashSettings},
     efmr_diagnostics::{self, DiagnosticChange, DiagnosticUpdate, Diagnostics},
     efmr_keys::{self, EfmrHotkeys},
     efmr_login::{self, LoginChange, LoginSettings},
@@ -83,8 +84,9 @@ pub struct EfmrStatus {
     /// How the cloth of the squad behaves, and who speaks another language.
     pub cloth: Option<ClothSettings>,
     pub voices: Option<VoiceSettings>,
-    /// Who stands at the login. Nothing for an EFMR from before that.
+    /// Who stands at the login, and who keeps dashing. Nothing for an EFMR from before them.
     pub login: Option<LoginSettings>,
+    pub dash: Option<DashSettings>,
     /// The player's own keys.
     pub binds: Option<BindSettings>,
     /// The package at hand.
@@ -333,6 +335,7 @@ impl EfmrService {
             cloth: installed.then(|| efmr_cloth::read(&self.root, version.as_deref())).flatten(),
             voices: installed.then(|| efmr_voices::read(&self.root, version.as_deref())).flatten(),
             login: installed.then(|| efmr_login::read(&self.root, version.as_deref())).flatten(),
+            dash: installed.then(|| efmr_dash::read(&self.root, version.as_deref())).flatten(),
             binds: installed.then(|| efmr_binds::read(&self.root, version.as_deref())).flatten(),
             version,
             updates: self.package.state(package.as_ref().and_then(|package| package.version.as_deref())),
@@ -487,6 +490,11 @@ impl EfmrService {
     pub fn set_login(&self, change: &LoginChange) -> Result<LoginSettings> {
         let version = self.version();
         self.write(|| efmr_login::write(&self.root, change), || efmr_login::read(&self.root, version.as_deref()).unwrap_or_default())
+    }
+
+    pub fn set_dash(&self, change: &DashChange) -> Result<DashSettings> {
+        let version = self.version();
+        self.write(|| efmr_dash::write(&self.root, change), || efmr_dash::read(&self.root, version.as_deref()).unwrap_or_default())
     }
 
     pub fn set_bind(&self, change: &BindChange) -> Result<BindSettings> {

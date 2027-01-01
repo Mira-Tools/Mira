@@ -19,8 +19,9 @@ pub use crate::games::{
         control_pipe::ControlStatus,
         efmr_binds::{Bind, BindAction, BindChange, BindGroup, BindKind, BindSettings, BindTarget, recorded as recorded_bind},
         efmr_cloth::{ClothChange, ClothRule, ClothSettings, ClothValue},
+        efmr_dash::{DashChange, DashSettings, KNOWN as KNOWN_DASHERS},
         efmr_live::{
-            CompareState, Comparison, Dancer, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, LoadedPack, Login, Motion,
+            CompareState, Comparison, Dancer, Dash, DashSupport, Dasher, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, LoadedPack, Login, Motion,
             MotionCommand, Need, Pack, Packs, PerfCommand, Performance, Phase, Placed, Play, Spot, Standing, Switched, Voices,
         },
         efmr_login::{LoginChange, LoginSettings},
@@ -220,7 +221,11 @@ pub fn set_login(change: &LoginChange) -> Result<LoginSettings> {
     operation_log::run("settings:efmr-login", change, || service::efmr().set_login(change))
 }
 
-/// The voices and the login of the running game.
+pub fn set_dash(change: &DashChange) -> Result<DashSettings> {
+    operation_log::run("settings:efmr-dash", change, || service::efmr().set_dash(change))
+}
+
+/// The voices, the login and the dashes of the running game.
 pub fn play_state() -> Heard<Play> {
     heard(live::play_if_free(&control()))
 }
