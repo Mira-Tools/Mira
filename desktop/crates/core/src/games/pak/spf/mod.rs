@@ -7,7 +7,7 @@
 pub mod camera;
 pub mod choices;
 pub mod control;
-mod ini;
+pub(in crate::games) mod ini;
 pub mod key;
 pub mod keys;
 pub mod manifest;

@@ -14,6 +14,7 @@ use crate::{
     chrome::{self, DOCK, DockItem},
     controls::ControlsPage,
     dlss5::Dlss5Page,
+    efmr::MotionPage as EfmrMotionPage,
     mods::ModsPage,
     presets::PresetsPage,
     settings::SettingsPage,
@@ -32,7 +33,7 @@ pub enum Page {
     Controls,
     /// The free camera and the picture, through SPF.
     Camera,
-    /// Movements, through SPF.
+    /// Movements, through SPF or EFMR.
     Motion,
     Dlss5,
     Diagnostics,
@@ -59,6 +60,7 @@ struct Pages {
     spf: Option<Entity<Spf>>,
     camera: Option<Entity<CameraPage>>,
     motion: Option<Entity<MotionPage>>,
+    efmr_motion: Option<Entity<EfmrMotionPage>>,
     spf_diagnostics: Option<Entity<SpfDiagnosticsPage>>,
     dlss5: Option<Entity<Dlss5Page>>,
     diagnostics: Option<Entity<DiagnosticsPanel>>,
@@ -77,10 +79,12 @@ pub struct OverlayView {
 impl OverlayView {
     pub fn new(state: Entity<OverlayState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |this, state, cx| {
+            let efmr = has_efmr(cx);
             let state = state.read(cx);
             let gone = match this.page {
                 Page::Controls => !state.quick().controls,
-                Page::Camera | Page::Motion => !state.has_spf(),
+                Page::Camera => !state.has_spf(),
+                Page::Motion => !efmr && !state.has_spf(),
                 Page::Dlss5 => !state.has_dlss(),
                 _ => false,
             };
@@ -91,7 +95,8 @@ impl OverlayView {
         })
         .detach();
         cx.subscribe_in(&cx.session(), window, |this, _, event: &SessionEvent, window, cx| {
-            if this.page == Page::Diagnostics && !has_efmr(cx) && !this.state.read(cx).has_spf() {
+            let is_shared = matches!(this.page, Page::Motion | Page::Diagnostics);
+            if is_shared && !has_efmr(cx) && !this.state.read(cx).has_spf() {
                 this.go(Page::Library, cx);
             }
             if *event == SessionEvent::GameSwitched {
@@ -184,6 +189,9 @@ impl OverlayView {
             let presets = self.pages.presets.get_or_insert_with(|| cx.new(|cx| PresetsPage::new(state, window, cx)));
             presets.update(cx, |presets, cx| presets.show_first(operator, cx));
         }
+        if let (Page::Motion, Some(motion)) = (page, &self.pages.efmr_motion) {
+            motion.update(cx, |motion, cx| motion.read(cx));
+        }
         if let Some(spf) = self.pages.spf.clone().filter(|_| page.is_of_spf()) {
             spf.update(cx, |spf, cx| spf.read(cx));
         }
@@ -231,6 +239,8 @@ impl OverlayView {
         }
         if state.has_spf() {
             items.push(item(Page::Camera, Lucide::Camera, t!("desktop.overlay.pages.camera")));
+        }
+        if has_efmr(cx) || state.has_spf() {
             items.push(item(Page::Motion, Lucide::Music, t!("desktop.overlay.pages.motion")));
         }
         if state.has_dlss() {
@@ -264,6 +274,10 @@ impl OverlayView {
             Page::Camera => {
                 let spf = self.spf(cx);
                 let page = self.pages.camera.get_or_insert_with(|| cx.new(|cx| CameraPage::new(state, spf, cx)));
+                page.clone().into_any_element()
+            }
+            Page::Motion if has_efmr(cx) => {
+                let page = self.pages.efmr_motion.get_or_insert_with(|| cx.new(|cx| EfmrMotionPage::new(state, cx)));
                 page.clone().into_any_element()
             }
             Page::Motion => {

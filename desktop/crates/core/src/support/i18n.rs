@@ -73,9 +73,11 @@ fn texts(language: &str) -> &'static Texts {
         texts
     });
     static ENGLISH: LazyLock<Texts> = LazyLock::new(|| {
-        shared(&locale!("en":
+        let mut texts = shared(&locale!("en":
             "common", "capabilities", "navigation", "settings", "characters", "mods", "downloads",
-            "market", "games", "native", "backend", "overlay", "gacha", "arknights"))
+            "market", "games", "native", "backend", "overlay", "gacha", "arknights"));
+        texts.extend(load(&[("desktop", include_str!("../../../../locales/en/desktop.json"))]));
+        texts
     });
     match language {
         "en" => &ENGLISH,
@@ -155,6 +157,22 @@ macro_rules! t {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_desktop_texts_in_english_have_the_places_of_the_chinese_ones() {
+        let (english, chinese) = (super::texts("en"), super::texts("zh-CN"));
+        let places = |text: &str| {
+            let mut names: Vec<String> = text.split("{{").skip(1).filter_map(|rest| Some(rest.split_once("}}")?.0.trim().to_owned())).collect();
+            names.sort_unstable();
+            names
+        };
+        let desktop = |key: &&String| key.starts_with("desktop.");
+        let groups: std::collections::HashSet<&str> = english.keys().filter(desktop).filter_map(|key| Some(key.rsplit_once('.')?.0)).collect();
+        for key in chinese.keys().filter(|key| key.rsplit_once('.').is_some_and(|(group, _)| groups.contains(group))) {
+            assert_eq!(english.get(key).map(|text| places(text)), chinese.get(key).map(|text| places(text)), "{key}");
+        }
+        assert!(english.keys().filter(desktop).all(|key| chinese.contains_key(key)));
+    }
+
     #[test]
     fn desktop_name_does_not_change_identifiers_or_user_text() {
         let detail = r"D:\QAQ-Revival\QAQR";

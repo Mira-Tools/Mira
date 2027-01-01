@@ -12,20 +12,20 @@ const MAX_STATE_BYTES: usize = 4 << 20;
 
 /// Which of two entries of the same name counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Wins {
+pub(in crate::games) enum Wins {
     First,
     Last,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Ini {
+pub(in crate::games) struct Ini {
     lines: Vec<String>,
     wins: Wins,
 }
 
 /// A line of a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Entry<'a> {
+pub(in crate::games) struct Entry<'a> {
     /// From 0.
     pub line: usize,
     pub key: &'a str,
@@ -205,7 +205,7 @@ impl Ini {
 }
 
 /// `true` as SPF reads a switch. Nothing for any other word.
-pub(super) fn switch(value: &str) -> Option<bool> {
+pub(in crate::games) fn switch(value: &str) -> Option<bool> {
     match value.to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" => Some(true),
         "false" | "0" | "no" | "off" => Some(false),

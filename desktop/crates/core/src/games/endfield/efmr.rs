@@ -16,6 +16,7 @@ use super::{
     efmr_control::{self, LoadedScripts},
     efmr_diagnostics::{self, DiagnosticChange, DiagnosticUpdate, Diagnostics},
     efmr_keys::{self, EfmrHotkeys},
+    efmr_motion::{self, MotionField, MotionSettings, MotionValue},
     native_camera::{self, CameraField, CameraSettings, CameraValue},
     native_runtime::{LocalRuntime, RuntimeSnapshot},
     native_runtime_reader::RuntimeReader,
@@ -71,6 +72,8 @@ pub struct EfmrStatus {
     pub names: Option<NameSettings>,
     pub options: Option<NativeOptions>,
     pub camera: Option<CameraSettings>,
+    /// Nothing for an EFMR that plays no performances.
+    pub motion: Option<MotionSettings>,
     /// The package at hand.
     pub package: Option<ForkBuild>,
     pub updates: PackageUpdates,
@@ -313,6 +316,7 @@ impl EfmrService {
             names: installed.then(|| native_settings::name_settings(&self.root)),
             options: installed.then(|| native_settings::native_options(&self.root, version.as_deref())),
             camera: installed.then(|| native_camera::camera_settings(&self.root, version.as_deref())),
+            motion: installed.then(|| efmr_motion::read(&self.root, version.as_deref())).flatten(),
             version,
             updates: self.package.state(package.as_ref().and_then(|package| package.version.as_deref())),
             package,
@@ -414,6 +418,18 @@ impl EfmrService {
         self.write(
             || native_camera::set_camera(&self.root, changes, version.as_deref()),
             || native_camera::camera_settings(&self.root, version.as_deref()),
+        )
+    }
+
+    pub fn motion(&self) -> Option<MotionSettings> {
+        efmr_motion::read(&self.root, self.version().as_deref())
+    }
+
+    pub fn set_motion(&self, changes: &[(MotionField, Option<MotionValue>)]) -> Result<MotionSettings> {
+        let version = self.version();
+        self.write(
+            || efmr_motion::write(&self.root, changes, version.as_deref()),
+            || efmr_motion::read(&self.root, version.as_deref()).unwrap_or_default(),
         )
     }
 

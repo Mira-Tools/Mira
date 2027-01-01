@@ -8,6 +8,7 @@ use super::{
     said,
     settings::SpfProblem,
 };
+pub use crate::games::mmd::{MotionSet, MotionSets};
 use crate::{
     games::endfield::control_pipe::{Control, ControlError, Failure},
     prelude::*,
@@ -433,31 +434,6 @@ pub fn view(control: &Control, command: &ViewCommand) -> Answer<ViewState> {
         ViewCommand::Freeze(on) => &["freeze", bit(*on)],
     };
     control.call("view", words)
-}
-
-/// A folder with movements, music and a camera.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MotionSet {
-    pub index: u32,
-    /// The name of its folder.
-    pub id: String,
-    pub name: String,
-    /// How many characters it moves.
-    pub actors: u32,
-    pub camera: bool,
-    pub music: bool,
-    pub seconds: Option<f64>,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MotionSets {
-    pub folder: PathBuf,
-    /// Their lengths are still being read.
-    pub scanning: bool,
-    pub sets: Vec<MotionSet>,
 }
 
 pub fn motion_sets(control: &Control) -> Answer<MotionSets> {

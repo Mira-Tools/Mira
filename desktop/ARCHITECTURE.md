@@ -131,6 +131,12 @@ The packages of a Mod are read when the game starts and stay until it ends. The 
 
 The free camera shares its rules (`endfield/native_camera.rs`, `CameraProfile`) and its page (`ui-settings/src/camera`, `CameraHost`) with EFMR. An SPF without `features` in its `status` is from before all this: the pages work and say that an update is needed.
 
+## EFMR while the game runs
+
+`api/efmr.rs` has what goes beyond the older settings of `api/endfield.rs`. What asks the game all the time answers with `Heard`: EFMR names no features, so a command it refuses as unknown is `Old`, and a page says so instead of failing. `games/endfield/efmr_live.rs` has the commands, and the in-game window asks them only while their page is open (`ui-overlay/src/efmr`).
+
+Works of MikuMikuDance are read by `games/mmd.rs` for SPF and EFMR, and `ui-overlay/src/works.rs` is the player and the list of both.
+
 ## EFMR preview resources
 
 The 3D preview and cover generator read the selected scripts, their declared defaults and the manager's matching bridge declarations. They do not run the Mod or read the player's active outfit. The Direct3D renderer shades the preview and resolves its depth edges before either display or readback.

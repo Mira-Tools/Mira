@@ -5,6 +5,7 @@ use std::time::Duration;
 use qaqr_core::{
     api::spf::{self, MotionCommand, MotionSet, MotionSets, MotionState, Playing, SpfField, SpfFile, SpfSettings},
     task,
+    view::works::{clock, facts},
 };
 use qaqr_ui::{label::Key, prelude::*};
 
@@ -24,12 +25,6 @@ const COMMAND: &str = "motion";
 /// Where the face gets its expressions from.
 const EXPRESSIONS: [&str; 4] = ["auto", "morphs", "bones", "off"];
 const SPEEDS: [f64; 5] = [0.5, 0.75, 1., 1.25, 1.5];
-
-/// `3:21`.
-fn clock(seconds: f64) -> String {
-    let seconds = seconds.max(0.) as u64;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
 
 pub struct MotionPage {
     spf: Entity<Spf>,
@@ -189,15 +184,8 @@ impl MotionPage {
     fn work(&self, set: &MotionSet, live: bool, cx: &mut Context<Self>) -> SettingRow {
         let index = set.index;
         let current = self.playing.as_ref().is_some_and(|state| state.state != Playing::Idle && state.set == Some(index));
-        let facts = [
-            (set.actors > 0).then(|| t!("desktop.spf.motion.actors", count = set.actors)),
-            set.camera.then(|| text("motion.hasCamera")),
-            set.music.then(|| text("motion.hasMusic")),
-            set.seconds.map(clock),
-        ];
-        let facts: Vec<_> = facts.into_iter().flatten().collect();
-        let mut row = SettingRow::new(("work", index as usize), set.name.clone())
-            .when(!facts.is_empty(), |row| row.description(facts.join(" · ")));
+        let facts = facts(set, "desktop.spf.motion");
+        let mut row = SettingRow::new(("work", index as usize), set.name.clone()).when(!facts.is_empty(), |row| row.description(facts));
         if let Some(error) = &set.error {
             row = row.note(Tone::Warning, error.clone());
         }

@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use qaqr_core::{
     api::{
+        desktop,
+        efmr::{self, FileFault, MotionField, MotionSettings, MotionValue},
         endfield::{
             self, CameraField, CameraSettings, CameraValue, EfmrStatus, NativeOptions, OptionField, ProfileChange,
         },
@@ -33,6 +35,7 @@ pub struct Efmr {
     pub status: Entity<Status<EfmrStatus>>,
     options: Outbox<OptionField, String>,
     camera: Outbox<CameraField, CameraValue>,
+    motion: Outbox<MotionField, Option<MotionValue>>,
     /// The running game has not read the last changes.
     waiting: bool,
     looking: bool,
@@ -52,6 +55,7 @@ impl Efmr {
                 status: Status::new(&[ComponentSource::Efmr], endfield::efmr_status, window, cx),
                 options: Outbox::default(),
                 camera: Outbox::default(),
+                motion: Outbox::default(),
                 waiting: false,
                 looking: false,
                 reloading: false,
@@ -95,6 +99,26 @@ impl Efmr {
         cx: &mut Context<Self>,
     ) {
         send(self, changes.into_iter().map(|(field, value)| (field, value.into())), cx);
+    }
+
+    /// `None` goes back to EFMR's own value.
+    pub fn set_motion(&mut self, field: MotionField, value: Option<MotionValue>, cx: &mut Context<Self>) {
+        send(self, [(field, value)], cx);
+    }
+
+    /// Says why a settings file counts for nothing, with a way to put it right.
+    pub fn broken(fault: FileFault, _: &App) -> Notice {
+        Notice::new(Tone::Warning, fault.to_string()).action(
+            Button::new("open-file", t!("desktop.efmr.file.open")).small().on_click(move |_, _, cx| {
+                cx.spawn(async move |cx| {
+                    let open = move || desktop::open_path_in_explorer(&efmr::settings_file(fault.file));
+                    if let Err(error) = task::attempt(open).await {
+                        cx.update(|cx| Toast::error(&error).show(cx));
+                    }
+                })
+                .detach();
+            }),
+        )
     }
 
     pub fn set_profile(&mut self, changes: Vec<ProfileChange>, cx: &mut Context<Self>) {
@@ -253,6 +277,21 @@ impl Sends<CameraField, CameraValue> for Efmr {
     }
     fn delivered(&mut self, answer: Result<CameraSettings>, cx: &mut Context<Self>) {
         let answer = answer.map(|camera| self.change(cx, |status| status.camera = Some(camera)));
+        self.saved(answer, cx);
+    }
+}
+
+impl Sends<MotionField, Option<MotionValue>> for Efmr {
+    type Answer = MotionSettings;
+
+    fn outbox(&mut self) -> &mut Outbox<MotionField, Option<MotionValue>> {
+        &mut self.motion
+    }
+    fn deliver(&self) -> Delivery<MotionField, Option<MotionValue>, MotionSettings> {
+        Box::new(|changes| efmr::set_motion(&changes))
+    }
+    fn delivered(&mut self, answer: Result<MotionSettings>, cx: &mut Context<Self>) {
+        let answer = answer.map(|motion| self.change(cx, |status| status.motion = Some(motion)));
         self.saved(answer, cx);
     }
 }

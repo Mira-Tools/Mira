@@ -4,6 +4,7 @@ mod controllers;
 mod diagnostics;
 pub mod keys;
 mod mods;
+mod motion;
 mod overview;
 mod runtime;
 pub(super) mod state;
@@ -76,6 +77,16 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.efmr.camera.path",
                 "settings.efmr.camera.path_mode",
                 "settings.efmr.camera.dollyZoom",
+            ],
+        ),
+        PageDef::game("efmr-motion", |_, window, cx| cx.new(|cx| motion::MotionPage::new(window, cx)).into()).finds(
+            "",
+            &[
+                "desktop.efmr.motion.enabled",
+                "desktop.efmr.motion.folder",
+                "desktop.efmr.motion.who",
+                "desktop.efmr.motion.volume",
+                "desktop.efmr.motion.skirt",
             ],
         ),
         PageDef::game("efmr-hotkeys", |_, window, cx| cx.new(|cx| keys::KeysPage::new(window, cx)).into())

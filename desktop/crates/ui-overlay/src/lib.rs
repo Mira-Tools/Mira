@@ -8,6 +8,7 @@ mod characters;
 mod chrome;
 mod controls;
 mod dlss5;
+mod efmr;
 mod mods;
 mod native;
 mod presets;
@@ -20,6 +21,7 @@ mod stage;
 mod state;
 mod view;
 mod window;
+mod works;
 
 #[cfg(feature = "driver")]
 pub use stage::Stage;

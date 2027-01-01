@@ -1,0 +1,145 @@
+//! EFMR of Endfield while the game runs, and the settings of its newer features. Settings are files and can be changed at
+//! any time; what asks the game fails with its own words when it is not there. An EFMR from before a feature is told by
+//! [`is_missing`] and by settings that are not there.
+
+use crate::{
+    games::endfield::{
+        control_pipe::{Control, ControlError, Failure},
+        efmr_control, efmr_live as live, efmr_motion, service,
+    },
+    prelude::*,
+    system::files,
+};
+
+pub use crate::games::{
+    endfield::{
+        FileFault,
+        efmr_live::{Motion, MotionCommand, Phase},
+        efmr_motion::{MotionField, MotionSettings, MotionValue},
+    },
+    mmd::{MotionSet, MotionSets},
+};
+
+fn control() -> Control {
+    efmr_control::control(&service::efmr().root)
+}
+
+/// Whether an error says that the running EFMR is from before what was asked.
+pub fn is_missing(error: &Error) -> bool {
+    error.downcast_ref::<ControlError>().is_some_and(live::is_missing)
+}
+
+/// What the running game said when it was asked for something that changes all the time.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Heard<T> {
+    /// The game does not run, or has no EFMR in this run.
+    Absent,
+    /// Its EFMR is from before the command.
+    Old,
+    /// Something else has the pipe. Ask again.
+    Busy,
+    /// It runs and does not answer.
+    Silent(String),
+    Said(T),
+}
+
+fn heard<T>(answer: std::result::Result<Option<T>, ControlError>) -> Heard<T> {
+    match answer {
+        Ok(Some(answer)) => Heard::Said(answer),
+        Ok(None) => Heard::Busy,
+        Err(error) if live::is_missing(&error) || error.failure == Failure::TooOld => Heard::Old,
+        Err(error) if error.failure == Failure::NotRunning => Heard::Absent,
+        Err(error) => Heard::Silent(error.to_string()),
+    }
+}
+
+/// Whether the game runs with EFMR. Cheap.
+pub fn is_running() -> bool {
+    control().is_running()
+}
+
+/// The works of the running game and what plays.
+pub fn motion() -> Heard<Motion> {
+    heard(live::motion_if_free(&control()))
+}
+
+/// Answers with how it is after the command.
+pub fn play(command: MotionCommand) -> Result<Motion> {
+    operation_log::run("efmr:motion", command, || Ok(live::play(&control(), command)?))
+}
+
+/// Plays the work of a folder. Its place in the list changes with the folder, so it is looked up first.
+pub fn play_work(id: &str) -> Result<Motion> {
+    operation_log::run("efmr:play", json!({ "id": id }), || {
+        let control = control();
+        let start = || {
+            let listed = live::motion(&control)?;
+            let set = listed.sets.iter().find(|set| set.id == id).with_context(|| t!("desktop.efmr.motion.gone"))?;
+            Ok(live::play(&control, MotionCommand::Play { library: listed.library, set: set.index })?)
+        };
+        // The folder was read again in between.
+        let is_stale = |error: &Error| error.downcast_ref::<ControlError>().and_then(ControlError::remote) == Some("stale");
+        start().or_else(|error: Error| if is_stale(&error) { start() } else { Err(error) })
+    })
+}
+
+/// What is set for performances. Nothing when EFMR is not installed or plays none.
+pub fn motion_settings() -> Option<MotionSettings> {
+    service::efmr().motion()
+}
+
+/// Changes how performances play. A running game takes it over on its next reload. `None` goes back to EFMR's own.
+pub fn set_motion(changes: &[(MotionField, Option<MotionValue>)]) -> Result<MotionSettings> {
+    let keys: Vec<_> = changes.iter().map(|(field, _)| field.key()).collect();
+    operation_log::run("settings:efmr-motion", json!({ "keys": keys }), || service::efmr().set_motion(changes))
+}
+
+/// The works as their folder has them, for when the game does not run.
+pub fn works() -> MotionSets {
+    efmr_motion::works(&service::efmr().root)
+}
+
+/// The folder of the works, which may not exist yet.
+pub fn motion_folder() -> PathBuf {
+    efmr_motion::folder(&service::efmr().root)
+}
+
+/// Where a settings file of EFMR is.
+pub fn settings_file(name: &str) -> PathBuf {
+    service::efmr().root.join(name)
+}
+
+pub fn open_motion_folder() -> Result<()> {
+    operation_log::run("efmr:open-motion-folder", (), || {
+        let folder = motion_folder();
+        std::fs::create_dir_all(&folder)?;
+        files::open_path(&folder)
+    })
+}
+
+/// Has the running game read scripts and settings again. Nothing without the game.
+pub fn reload() -> Result<()> {
+    let control = control();
+    if !control.is_running() {
+        return Ok(());
+    }
+    operation_log::run("efmr:reload", (), || Ok(control.reload().map(drop)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::endfield::efmr_control::SPEC;
+
+    #[test]
+    fn an_answer_says_what_to_show() {
+        let error = |failure| heard::<()>(Err(SPEC.error(failure)));
+        let refused = |name: &str| Failure::Remote { error: name.into(), reason: None, detail: None };
+        assert_eq!(heard(Ok(Some(1))), Heard::Said(1));
+        assert_eq!(heard::<()>(Ok(None)), Heard::Busy);
+        assert_eq!([error(Failure::TooOld), error(refused("unknown_command"))], [Heard::Old, Heard::Old]);
+        assert_eq!(error(Failure::NotRunning), Heard::Absent);
+        assert!(matches!(error(refused("not_ready")), Heard::Silent(_)) && matches!(error(Failure::NotElevated), Heard::Silent(_)));
+        assert!(is_missing(&SPEC.error(refused("unknown_command")).into()) && !is_missing(&Error::msg("x")));
+    }
+}

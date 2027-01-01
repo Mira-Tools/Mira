@@ -317,9 +317,3 @@ fn placeholder() -> AnyElement {
     let rows = (0..6).map(|_| Skeleton::new().height(px(56.)).corner(radius::CARD));
     div().flex().flex_col().gap(px(8.)).children(rows).into_any_element()
 }
-
-/// `3:21`.
-fn clock(seconds: f64) -> String {
-    let seconds = seconds.max(0.) as u64;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}

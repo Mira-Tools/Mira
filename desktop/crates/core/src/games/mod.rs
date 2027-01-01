@@ -14,6 +14,7 @@ pub mod importers;
 pub mod installed_programs;
 pub mod launch;
 pub mod loader_hotkeys;
+pub(crate) mod mmd;
 pub mod neverness;
 pub mod official_launcher;
 pub mod pak;

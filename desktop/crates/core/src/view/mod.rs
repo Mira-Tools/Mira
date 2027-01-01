@@ -23,6 +23,7 @@ pub mod saved_states;
 pub mod search;
 pub mod sections;
 pub mod switches;
+pub mod works;
 
 /// The name preferences are kept under while no game is active.
 fn or_default(game_id: &str) -> &str {

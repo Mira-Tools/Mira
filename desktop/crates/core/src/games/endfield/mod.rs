@@ -16,7 +16,10 @@ pub mod efmr_control_list;
 pub mod efmr_diagnostics;
 pub mod efmr_key_files;
 pub mod efmr_keys;
+pub mod efmr_live;
 pub mod efmr_migration;
+pub mod efmr_motion;
+pub mod efmr_said;
 pub mod efmr_shortcuts;
 pub mod efmr_weather;
 pub mod hdr;
@@ -33,3 +36,5 @@ pub mod service;
 mod settings_file;
 pub mod vulkan;
 pub mod vulkan_packages;
+
+pub use settings_file::FileFault;

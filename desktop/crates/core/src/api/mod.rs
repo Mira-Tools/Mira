@@ -11,6 +11,7 @@ pub mod characters;
 pub mod desktop;
 pub mod developer;
 pub mod downloads;
+pub mod efmr;
 pub mod endfield;
 pub mod games;
 pub mod genshin;
