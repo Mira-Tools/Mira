@@ -5,6 +5,7 @@
 pub mod binds;
 mod faces;
 mod game;
+mod guests;
 mod hdr;
 mod matches;
 mod motion;
@@ -103,6 +104,10 @@ pub fn pages() -> Vec<PageDef> {
                 "desktop.engine.motion.stride",
                 "desktop.engine.motion.spacing",
                 "desktop.engine.motion.blend",
+                "desktop.engine.motion.guests.title",
+                "desktop.engine.motion.guests.count",
+                "desktop.engine.motion.guests.others",
+                "desktop.engine.motion.guests.formation",
                 "desktop.engine.faces.guess",
                 "desktop.efmr.motion.place.title",
                 "desktop.engine.faces.title",

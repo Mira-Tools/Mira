@@ -43,6 +43,8 @@ pub enum Idle {
     /// Keyframes or the shot are off.
     GroupOff,
     MotionOff,
+    /// The objects of the game are left alone.
+    GameOff,
 }
 
 impl Idle {
@@ -52,6 +54,7 @@ impl Idle {
             Self::CameraOff => "cameraOff",
             Self::GroupOff => "groupOff",
             Self::MotionOff => "motionOff",
+            Self::GameOff => "gameOff",
         }
     }
 }
@@ -74,7 +77,7 @@ impl EngineKey {
     /// `mira:mods_key` or `camera:toggle`.
     pub fn id(self) -> String {
         match self {
-            Self::Setting(field) => format!("mira:{}", field.key()),
+            Self::Setting(field) => format!("mira:{}", field.name()),
             Self::Camera(action) => format!("camera:{action}"),
         }
     }
@@ -99,7 +102,7 @@ fn of_settings(settings: &EngineSettings, field: EngineField, part: KeyPart, idl
     OwnKey {
         key: EngineKey::Setting(field),
         part,
-        label: t!(format!("desktop.engine.keys.names.{}", field.key())),
+        label: t!(format!("desktop.engine.keys.names.{}", field.name())),
         text: settings.key(field).unwrap_or_default(),
         default: "",
         idle,
@@ -131,6 +134,14 @@ pub fn own(engine: &Engine, in_wuwa: bool) -> Vec<OwnKey> {
     if support.places {
         keys.push(of_settings(&settings, EngineField::DragKey, KeyPart::Motion, off));
         keys.extend(STAGE.map(|field| of_settings(&settings, field, KeyPart::Stage, off)));
+    }
+    if support.takes(EngineField::GuestsKey, engine.backend) {
+        let nobody = settings.doubles() == 0 && settings.guests().next().is_none();
+        let idle = match settings.is_on(EngineField::GameObjects) {
+            false => Some(Idle::GameOff),
+            true => nobody.then_some(Idle::GroupOff),
+        };
+        keys.push(of_settings(&settings, EngineField::GuestsKey, KeyPart::Motion, idle));
     }
     keys
 }
@@ -252,6 +263,10 @@ mod tests {
         assert_eq!((key("camera:toggle").idle, key("camera:toggle").text.as_str()), (None, "f7"));
         assert_eq!((key("camera:path_add").idle, key("camera:path_add").default), (Some(Idle::GroupOff), "insert"));
         assert_eq!((key("mira:play").idle, key("mira:play").text.as_str()), (Some(Idle::MotionOff), ""));
+        let guests = |keys: &[OwnKey]| keys.iter().find(|key| key.key == EngineKey::Setting(EngineField::GuestsKey)).unwrap().clone();
+        assert_eq!((guests(&keys).key.id().as_str(), guests(&keys).idle), ("mira:guests.key", Some(Idle::GameOff)));
+        write(folder.path(), "mira-game.ini", "[game]\nobjects = on\n[guests]\nguest2 = sk_someone\nkey = F9\n");
+        assert_eq!((guests(&own(&engine, true)).text.as_str(), guests(&own(&engine, true)).idle), ("F9", None));
         assert!(keys.iter().all(|key| !key.label.contains('.')), "{keys:?}");
         assert_eq!(own(&engine, false).len(), 1);
         // What a build does not listen to is not offered.

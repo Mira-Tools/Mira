@@ -3068,7 +3068,57 @@
       "milliseconds": "毫秒",
       "placeHint": "移动或旋转整个舞台或某位舞者，播放时立即看到。会记住位置，用于之后的每套动作",
       "openCamera": "镜头设置",
-      "cameraOff": "作品的镜头要启用自由镜头后才会用上"
+      "cameraOff": "作品的镜头要启用自由镜头后才会用上",
+      "guests": {
+        "title": "同台角色",
+        "hint": "让分身或其他角色站在旁边，一起跳多人动作。只出现在你的画面里，不影响战斗",
+        "needsGame": "需要先打开「游戏内效果」",
+        "open": "去打开",
+        "see": "去看看",
+        "count": "分身",
+        "countHint": "和正在操控的角色一样，换角色后跟着变。这个角色的 Mod 也会显示在分身上",
+        "none": "无",
+        "double": "分身 {{number}}",
+        "others": "其他角色",
+        "othersHint": "没有操控过的角色，要先操控几秒才能跟着跳舞",
+        "othersLater": "进入游戏后可以选择角色",
+        "full": "旁边最多站三位",
+        "read": "读取角色列表",
+        "reading": "正在读取，第一次要等几秒",
+        "again": "重新读取",
+        "nobody": "没有找到可以请来的角色",
+        "add": "添加角色",
+        "remove": "请走",
+        "hide": "全部请走",
+        "show": "叫回来",
+        "formation": "站法",
+        "formations": {
+          "line": "并排",
+          "arc": "弧形",
+          "behind": "身后"
+        },
+        "distance": "间距",
+        "sources": {
+          "team": "队伍",
+          "scene": "场景里",
+          "loaded": "已载入",
+          "files": "未载入"
+        },
+        "states": {
+          "player": "在场，姿势跟随你的角色",
+          "animation": "在场，正在待机",
+          "original": "在场，姿势跟随场景里的同一角色",
+          "reference": "在场，站着不动",
+          "here": "在场",
+          "hidden": "已请走",
+          "waiting": "正在上场",
+          "searching": "正在寻找",
+          "loading": "载入中",
+          "notFound": "没找到这个角色",
+          "notAPerson": "不是完整的角色，不能上场",
+          "failed": "没能上场，改一下设置或换个地图后再试"
+        }
+      }
     },
     "works": {
       "missing": "找不到 {{file}}",
@@ -3242,7 +3292,10 @@
         "place_down": "降低",
         "place_turn_left": "向左转",
         "place_turn_right": "向右转",
-        "place_reset": "复位"
+        "place_reset": "复位",
+        "guests": {
+          "key": "请走或叫回同台角色"
+        }
       },
       "hints": {
         "drag": "要游戏显示鼠标光标：指向舞者的手、脚、头或身体，按住拖动，松开后恢复",
@@ -3260,7 +3313,8 @@
         "cameraOff": "自由镜头已关闭",
         "groupOff": "对应功能开启后可用",
         "motionOff": "动作播放已关闭",
-        "plainOnly": "DX12 模式下只能用单个按键，不带 Ctrl、Alt 或 Shift"
+        "plainOnly": "DX12 模式下只能用单个按键，不带 Ctrl、Alt 或 Shift",
+        "gameOff": "「游戏内效果」已关闭"
       },
       "stage": "站位",
       "stageHint": "播放动作时按住，连续移动舞台或舞者",

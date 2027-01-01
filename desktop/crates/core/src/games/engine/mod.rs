@@ -310,7 +310,7 @@ pub(super) mod tests {
         let entries = EngineField::ALL.iter().filter_map(|field| field.addon_key());
         let wide = names.into_iter().chain(entries).flat_map(|name| name.encode_utf16().chain([0])).flat_map(u16::to_le_bytes);
         let runtime = root.join("engine.dll");
-        let later = b"mira-rigs\0place_turn_left\0guess_faces\0take_input\0outline_width\0mip chains\0hitches\0missing_pack\0";
+        let later = b"mira-rigs\0place_turn_left\0guess_faces\0take_input\0outline_width\0mip chains\0hitches\0missing_pack\0not_a_person\0";
         std::fs::write(&runtime, wide.chain(later.iter().copied()).collect::<Vec<u8>>()).unwrap();
         Engine { runtime: Some(runtime), ..engine(root) }
     }

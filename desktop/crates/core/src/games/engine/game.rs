@@ -2,7 +2,7 @@
 //! each setting of `mira-game.ini`, and the controls of its interface. `objects.md` and `game.md` of
 //! `native/xxmi-runtime/qaqr/docs` describe the answers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     control::SPEC,
@@ -17,6 +17,8 @@ use crate::{
 
 /// The feature of a build with this, and its command.
 pub const FEATURE: &str = "game";
+/// The part that puts others beside the player's character.
+pub const GUESTS: &str = "guests";
 
 /// How far the engine got. Each step begins once the one before proved right.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -111,6 +113,69 @@ struct Part {
     current: Option<String>,
     installed: Vec<Language>,
     listed: bool,
+    /// Only of the guests.
+    hidden: bool,
+    guests: Vec<Guest>,
+}
+
+/// How far somebody is who was asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuestState {
+    Here,
+    /// Sent off for now.
+    Hidden,
+    #[default]
+    Waiting,
+    Searching,
+    Loading,
+    Building,
+    NotFound,
+    /// The mesh has no head, hips, hands or feet.
+    NotAPerson,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What somebody does while nobody dances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuestPose {
+    /// The same as the player's character.
+    Player,
+    /// An animation of her own for standing there.
+    Animation,
+    /// The same as the one in the scene she is a copy of.
+    Original,
+    /// The pose of her bones.
+    Reference,
+    #[default]
+    #[serde(other)]
+    None,
+}
+
+/// Somebody beside the player's character.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Guest {
+    /// From 1.
+    pub slot: usize,
+    pub double: bool,
+    /// Who was asked for by name.
+    pub who: Option<String>,
+    /// What the game calls her, once she was found.
+    pub name: Option<String>,
+    pub state: GuestState,
+    pub pose: GuestPose,
+}
+
+/// Everybody beside the player's character.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Company {
+    /// All of them were sent off.
+    pub hidden: bool,
+    pub guests: Vec<Guest>,
 }
 
 /// The game's look in the running game.
@@ -123,6 +188,8 @@ pub struct GameLook {
     pub languages: Option<Vec<String>>,
     /// The one that is spoken now.
     pub language: Option<String>,
+    /// Nothing while the game could not be asked.
+    pub company: Option<Company>,
 }
 
 impl GameLook {
@@ -141,8 +208,9 @@ fn fields(part: &str) -> impl Iterator<Item = (&'static str, EngineField)> {
     EngineField::ALL.iter().filter(move |field| field.section(EngineFile::Game) == Some(part)).map(|field| (field.key(), *field))
 }
 
-/// Nothing while something else has the pipe.
-pub fn look(control: &Control) -> Answer<Option<GameLook>> {
+/// How the game itself looks, or who is beside the player's character: of `only` the parts that are asked for. Nothing
+/// while something else has the pipe.
+pub fn look(control: &Control, only: fn(&str) -> bool) -> Answer<Option<GameLook>> {
     control.session_if_free(|connection| {
         let layer: Layer = connection.request(FEATURE, &["status"])?.read(&SPEC)?;
         let mut look = GameLook { layer, ..Default::default() };
@@ -151,7 +219,7 @@ pub fn look(control: &Control) -> Answer<Option<GameLook>> {
         }
         let parts: Vec<String> = look.layer.features.iter().filter(|part| !part.failed).map(|part| part.name.clone()).collect();
         for name in parts {
-            if fields(&name).next().is_none() {
+            if !only(&name) || fields(&name).next().is_none() {
                 continue;
             }
             // A part that cannot tell now is asked again with everything else.
@@ -162,6 +230,9 @@ pub fn look(control: &Control) -> Answer<Option<GameLook>> {
                 look.outcomes.insert(field, outcome);
             }
             look.language = look.language.take().or(part.current.filter(|language| !language.is_empty()));
+            if name == GUESTS {
+                look.company = Some(Company { hidden: part.hidden, guests: part.guests });
+            }
             if part.listed {
                 look.languages = Some(part.installed.into_iter().filter_map(|language| language.id).collect());
             }
@@ -195,26 +266,50 @@ pub struct Widget {
     pub hidden: bool,
 }
 
-#[derive(Default, Deserialize)]
+/// Where somebody is known from. Who is nearer comes first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonSource {
+    /// The player's character herself.
+    Player,
+    Team,
+    Scene,
+    Loaded,
+    /// The game's files have her, or a newer build knows her from elsewhere.
+    #[default]
+    #[serde(other)]
+    Files,
+}
+
+/// Somebody who can come.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-struct WidgetPage {
-    widgets: Vec<Widget>,
+pub struct Person {
+    /// The same in every run.
+    pub id: String,
+    /// What the game calls her.
+    pub name: String,
+    pub source: PersonSource,
+}
+
+#[derive(Deserialize)]
+struct Page<T> {
+    #[serde(alias = "widgets", alias = "people")]
+    entries: Vec<T>,
+    #[serde(default)]
     next: Option<u32>,
 }
 
-/// The controls on the screen now, each once. Pages are of one moment each, so what comes and goes meanwhile can be missing.
-pub fn widgets(control: &Control) -> Answer<Vec<Widget>> {
+/// A list of the running game, each entry once. Pages are of one moment each, so what comes and goes meanwhile can be
+/// missing.
+fn listed<T: serde::de::DeserializeOwned>(control: &Control, list: [&str; 2], id: fn(&T) -> &str) -> Answer<Vec<T>> {
     control.session(|connection| {
-        let (mut all, mut from) = (Vec::<Widget>::new(), 0);
+        let (mut all, mut known, mut from) = (Vec::<T>::new(), BTreeSet::new(), 0);
         loop {
             let offset = from.to_string();
-            let words: &[&str] = if from == 0 { &["hud", "widgets"] } else { &["hud", "widgets", &offset] };
-            let page: WidgetPage = connection.request(FEATURE, words)?.read(&SPEC)?;
-            for widget in page.widgets {
-                if !all.iter().any(|known| known.id == widget.id) {
-                    all.push(widget);
-                }
-            }
+            let words = [list[0], list[1], &offset];
+            let page: Page<T> = connection.request(FEATURE, if from == 0 { &words[..2] } else { &words })?.read(&SPEC)?;
+            all.extend(page.entries.into_iter().filter(|entry| known.insert(id(entry).to_owned())));
             match page.next {
                 Some(next) if next > from => from = next,
                 Some(_) => return Err(SPEC.error(Failure::Protocol)),
@@ -222,6 +317,25 @@ pub fn widgets(control: &Control) -> Answer<Vec<Widget>> {
             }
         }
     })
+}
+
+/// The controls on the screen now.
+pub fn widgets(control: &Control) -> Answer<Vec<Widget>> {
+    listed(control, ["hud", "widgets"], |widget: &Widget| &widget.id)
+}
+
+/// Who can come beside the player's character, those who are near first. The first answer takes the game some seconds.
+pub fn people(control: &Control) -> Answer<Vec<Person>> {
+    let mut people: Vec<Person> = listed(control, [GUESTS, "list"], |person: &Person| &person.id)?;
+    // There are doubles of the player's character.
+    people.retain(|person| person.source != PersonSource::Player);
+    people.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.name.cmp(&b.name)));
+    Ok(people)
+}
+
+/// Sends everybody off, or has them come back beside the player's character.
+pub fn send_off(control: &Control, away: bool) -> Answer<()> {
+    control.call::<serde::de::IgnoredAny>(FEATURE, &[GUESTS, if away { "hide" } else { "show" }]).map(drop)
 }
 
 /// Plays a line of a voice. False when nothing could be played.
@@ -251,6 +365,26 @@ pub fn explain(layer: &Layer) -> Option<String> {
             }
         }
     })
+}
+
+/// How somebody is, for the player. Nothing for what a newer build says.
+pub fn guest_words(guest: &Guest) -> Option<String> {
+    let text = |key: &str| t!(format!("desktop.engine.motion.guests.states.{key}"));
+    Some(text(match (guest.state, guest.pose) {
+        (GuestState::Here, GuestPose::Player) => "player",
+        (GuestState::Here, GuestPose::Animation) => "animation",
+        (GuestState::Here, GuestPose::Original) => "original",
+        (GuestState::Here, GuestPose::Reference) => "reference",
+        (GuestState::Here, GuestPose::None) => "here",
+        (GuestState::Hidden, _) => "hidden",
+        (GuestState::Waiting | GuestState::Building, _) => "waiting",
+        (GuestState::Searching, _) => "searching",
+        (GuestState::Loading, _) => "loading",
+        (GuestState::NotFound, _) => "notFound",
+        (GuestState::NotAPerson, _) => "notAPerson",
+        (GuestState::Failed, _) => "failed",
+        (GuestState::Unknown, _) => return None,
+    }))
 }
 
 /// What a control is called: the words of the game's name for it, which has no other.
@@ -284,6 +418,14 @@ mod tests {
                     { "id": "lens_flare", "value": "2", "state": "sleeping" }, { "id": "new_one", "state": "held" }] }),
                 ["voice"] => json!({ "ok": true, "items": [{ "id": "language", "value": "ko", "state": "missing_pack" }],
                     "current": "zh", "installed": [{ "id": "zh", "culture": "Chinese" }, { "id": null, "culture": "x" }], "listed": true }),
+                ["guests"] => json!({ "ok": true, "items": [{ "id": "count", "value": "1", "state": "held" }], "hidden": true, "most": 3,
+                    "guests": [{ "slot": 1, "double": false, "who": "sk_anna", "name": "SK_Anna", "state": "here", "pose": "animation", "parts": 1 },
+                        { "slot": 2, "double": true, "who": null, "name": null, "state": "asleep", "pose": "asleep" }] }),
+                ["guests", "list"] => json!({ "ok": true, "total": 4, "next": 2, "people": [
+                    { "id": "b", "name": "B", "source": "files", "loaded": false }, { "id": "me", "name": "Me", "source": "player" }] }),
+                ["guests", "list", "2"] => json!({ "ok": true, "next": null, "people": [
+                    { "id": "a", "name": "A", "source": "dreams" }, { "id": "c", "name": "C", "source": "team" }, { "id": "b", "name": "B" }] }),
+                ["guests", _] => json!({ "ok": true }),
                 ["hud", "widgets"] => json!({ "ok": true, "next": 2, "widgets": [
                     { "id": "a|b", "name": "MiniMap", "class": "WBP_MiniMap_C", "depth": 1, "group": "minimap", "combat": false, "rule": null, "hidden": true },
                     { "id": "a|c", "name": "Hp", "class": "WBP_Hp_C", "group": null, "combat": true, "hidden": false }] }),
@@ -296,7 +438,7 @@ mod tests {
     #[test]
     fn the_game_tells_what_came_of_each_setting() {
         let pipe = serve("ready");
-        let look = look(&pipe.control(&SPEC)).unwrap().unwrap();
+        let look = look(&pipe.control(&SPEC), |part| part != GUESTS).unwrap().unwrap();
         let outcome = |field| look.outcomes.get(&field).copied();
         assert_eq!((outcome(EngineField::Bloom), outcome(EngineField::Vignette)), (Some(Outcome::Held), Some(Outcome::Game)));
         // `fog` of the picture, not that of the weather.
@@ -312,9 +454,24 @@ mod tests {
     #[test]
     fn nothing_is_asked_of_a_layer_that_is_not_ready() {
         let pipe = serve("limited");
-        let look = look(&pipe.control(&SPEC)).unwrap().unwrap();
+        let look = look(&pipe.control(&SPEC), |_| true).unwrap().unwrap();
         assert!(look.outcomes.is_empty() && explain(&look.layer).unwrap().contains("ProcessEvent"));
         assert_eq!(pipe.requests(), ["game status"]);
+    }
+
+    #[test]
+    fn the_game_tells_who_is_there_and_who_can_come() {
+        let pipe = serve("ready");
+        let control = pipe.control(&SPEC);
+        let company = look(&control, |part| part == GUESTS).unwrap().unwrap().company.unwrap();
+        assert!(company.hidden && company.guests[1].double);
+        assert_eq!((company.guests[0].slot, company.guests[0].state, company.guests[0].pose), (1, GuestState::Here, GuestPose::Animation));
+        // Nothing is said of what this program does not know.
+        assert!(guest_words(&company.guests[0]).is_some_and(|words| !words.contains('.')) && guest_words(&company.guests[1]).is_none());
+        let people = people(&control).unwrap();
+        assert_eq!(people.iter().map(|person| person.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+        send_off(&control, true).unwrap();
+        assert_eq!(pipe.requests(), ["game status", "game guests", "game guests list", "game guests list 2", "game guests hide"]);
     }
 
     #[test]

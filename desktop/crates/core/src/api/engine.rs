@@ -29,7 +29,10 @@ pub use crate::games::{
         binds::{Bind, BindAction, BindScript, BindTarget},
         camera::{label as camera_label, standard_pad},
         faces::{COMMON as COMMON_EXPRESSIONS, Expressions, FaceKey, FaceMark, MOST_KEYS},
-        game::{FEATURE as GAME_FEATURE, GameLook, LayerState, Outcome, Widget, explain as explain_layer, widget_label},
+        game::{
+            Company, FEATURE as GAME_FEATURE, GUESTS, GameLook, Guest, GuestState, LayerPart, LayerState, Outcome, Person, PersonSource,
+            Widget, explain as explain_layer, guest_words, widget_label,
+        },
         library::ModName,
         matches::{FORGET as FORGET_MATCHES, BoneTrust, MatchReport, MatchState, ModMatches},
         pipe::{Bones, CameraCommand, CameraState, Face, Guess, GuessBy, Phase, StageCommand, StageSet, StageState},
@@ -245,9 +248,29 @@ pub fn set_expression(game_id: &str, face: &str, expression: &str, mark: &FaceMa
 /// How the running game itself looks: how far the engine got with its objects and what came of each setting.
 pub fn game_look(game_id: &str) -> Heard<GameLook> {
     match Engine::of(game_id) {
-        Some(engine) => heard(game::look(&engine.control())),
+        Some(engine) => heard(game::look(&engine.control(), |part| part != GUESTS)),
         None => Heard::Absent,
     }
+}
+
+/// Who is beside the player's character in the running game, with how far the engine got.
+pub fn company(game_id: &str) -> Heard<GameLook> {
+    match Engine::of(game_id) {
+        Some(engine) => heard(game::look(&engine.control(), |part| part == GUESTS)),
+        None => Heard::Absent,
+    }
+}
+
+/// Who can come beside the player's character. The first answer takes the game some seconds.
+pub fn people(game_id: &str) -> Result<Vec<Person>> {
+    Ok(game::people(&Engine::required(game_id)?.control())?)
+}
+
+/// Sends everybody beside the player's character off, or has them come back.
+pub fn send_guests_off(game_id: &str, away: bool) -> Result<()> {
+    operation_log::run("engine:guests", json!({ "gameId": game_id, "away": away }), || {
+        Ok(game::send_off(&Engine::required(game_id)?.control(), away)?)
+    })
 }
 
 /// The controls of the game's interface that are on the screen now.

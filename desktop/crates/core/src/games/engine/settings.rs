@@ -47,6 +47,10 @@ const STAGE_SECTION: &str = "stage";
 const HUD_SECTION: &str = "hud";
 /// Before the id of a single control of the game's interface.
 const WIDGET: &str = "widget:";
+/// Who stands beside the player's character.
+const GUESTS_SECTION: &str = "guests";
+/// The longest name of somebody the engine reads.
+const LONGEST_NAME: usize = 400;
 /// The engine keeps no more rules for controls.
 const MOST_WIDGETS: usize = 200;
 /// Leaves something of the game as the game has it, like no entry at all.
@@ -155,6 +159,8 @@ enum Kind {
     Limit { low: f64, high: f64 },
     /// The first is the default.
     Words(&'static [&'static str]),
+    /// Nobody at first, or a name of the game's.
+    Name,
     /// Nothing at first. `chord` takes modifiers as well.
     Key { chord: bool },
 }
@@ -207,7 +213,7 @@ macro_rules! fields {
     };
 }
 
-use Kind::{Colour, Key, Limit, Number, Own, Percent, Switch, Words};
+use Kind::{Colour, Key, Limit, Name, Number, Own, Percent, Switch, Words};
 
 /// An effect of the game's, which a number makes weaker or stronger.
 const fn up_to(high: f64) -> Kind {
@@ -380,9 +386,25 @@ fields! {
     /// Characters stay whole near the camera, as with `no_fade` of the camera, which needs no objects of the game. This one
     /// is for those who write the file.
     CloseUp Game "closeup" "fade" Words(&[GAME, OFF, "always"]), Addon::None;
+
+    /// Doubles of the player's character, in the places nobody else has.
+    GuestCount Game "guests" "count" up_to(3.), Addon::None;
+    Guest1 Game "guests" "guest1" Name, Addon::None;
+    Guest2 Game "guests" "guest2" Name, Addon::None;
+    Guest3 Game "guests" "guest3" Name, Addon::None;
+    Formation Game "guests" "formation" Words(&["line", "arc", "behind"]), Addon::None;
+    /// Metres from one to the next.
+    GuestDistance Game "guests" "distance" Number { low: 0.6, high: 5., default: 1.2 }, Addon::None;
+    /// Sends all of them off and calls them back.
+    GuestsKey Game "guests" "key" PLAIN, Addon::None;
 }
 
 const OFF: &str = "off";
+
+/// A person as the engine writes the name, or the path of a mesh: one word.
+fn is_name(text: &str) -> bool {
+    (1..=LONGEST_NAME).contains(&text.len()) && !text.contains(|letter: char| letter.is_control() || matches!(letter, ' ' | '*'))
+}
 
 /// `#rrggbb`.
 fn is_colour(text: &str) -> bool {
@@ -422,6 +444,9 @@ fn number_text(number: f64) -> String {
 }
 
 impl EngineField {
+    /// The places beside the player's character that can have somebody by name.
+    pub const GUESTS: [Self; 3] = [Self::Guest1, Self::Guest2, Self::Guest3];
+
     /// The file that has the setting with a backend. Nothing where it is none.
     pub fn file(self, backend: Backend) -> Option<EngineFile> {
         let (file, _, _, _, addon) = self.entry();
@@ -448,6 +473,11 @@ impl EngineField {
             self,
             Self::GameVolume | Self::Speed | Self::AudioOffset | Self::Stride | Self::Spacing | Self::Blend | Self::GuessFaces
         )
+    }
+
+    /// It is about who stands beside the player's character, which came after the rest of what the game itself shows.
+    pub(super) fn needs_guests(self) -> bool {
+        self.section(EngineFile::Game) == Some(GUESTS_SECTION)
     }
 
     /// The name in the engine's file.
@@ -511,7 +541,7 @@ impl EngineField {
             Percent { .. } => 1.0.into(),
             Words(words) => words[0].into(),
             Own { .. } | Colour => GAME.into(),
-            Limit { .. } => OFF.into(),
+            Limit { .. } | Name => OFF.into(),
             Key { .. } => EngineValue::Key(None),
         }
     }
@@ -545,6 +575,8 @@ impl EngineField {
             Limit { .. } if text.eq_ignore_ascii_case(OFF) || text == "0" => Some(OFF.into()),
             // A smaller one than is offered here still counts.
             Limit { .. } => text.parse().ok().filter(|value: &f64| *value > 0.).map(EngineValue::Number),
+            Name if text.eq_ignore_ascii_case(OFF) => Some(OFF.into()),
+            Name => is_name(text).then(|| text.into()),
             Key { .. } if text.eq_ignore_ascii_case(OFF) => Some(EngineValue::Key(None)),
             Key { .. } => is_key_text(text).then(|| EngineValue::Key(Some(text.to_owned()))),
         }
@@ -566,6 +598,7 @@ impl EngineField {
             (Words(words), EngineValue::Word(word)) if words.contains(&word.as_str()) => word.clone(),
             (Limit { .. }, EngineValue::Word(word)) if word == OFF => word.clone(),
             (Limit { low, high }, EngineValue::Number(number)) if (low..=high).contains(number) => number_text(number.round()),
+            (Name, EngineValue::Word(name)) if is_name(name) => name.clone(),
             (Key { .. }, EngineValue::Key(None)) => OFF.to_owned(),
             (Key { .. }, EngineValue::Key(Some(key))) if is_key_text(key) => key.clone(),
             _ => return None,
@@ -741,6 +774,18 @@ impl EngineSettings {
 
     pub fn protected_file(&self, file: EngineFile) -> Option<&str> {
         self.protected.get(&file).map(String::as_str)
+    }
+
+    /// Who was asked for by name, with the place.
+    pub fn guests(&self) -> impl Iterator<Item = (EngineField, String)> {
+        let asked = EngineField::GUESTS.into_iter().map(|place| (place, self.word(place)));
+        asked.filter(|(_, name)| name != OFF)
+    }
+
+    /// How many doubles of the player's character there can be beside them.
+    pub fn doubles(&self) -> usize {
+        let free = EngineField::GUESTS.len() - self.guests().count();
+        (self.number(EngineField::GuestCount).max(0.) as usize).min(free)
     }
 }
 
@@ -1192,7 +1237,7 @@ mod tests {
 
         // The names of two sections are the same, a comment needs a blank, and a newer build may have more sections.
         let own = "[Game]\nobjects = on ; mine\n[picture]\nFog = off\nbloom=12\n[weather]\nfog=2\nsun_colour=#00ff00 ; green\n\
-            glow=1\n[hud]\nwidget:a=50\nwidget:b=loud\nminimap=game\n[guests]\ncount=2\nnonsense\n";
+            glow=1\n[hud]\nwidget:a=50\nwidget:b=loud\nminimap=game\n[later]\ncount=2\nnonsense\n";
         fs::write(&file, own).unwrap();
         let settings = read(&engine);
         assert!(settings.is_on(GameObjects) && settings.word(AllFog) == "off" && settings.number(Fog) == 2.);
@@ -1202,6 +1247,26 @@ mod tests {
         assert_eq!(found, [(5, Some(Bloom)), (9, None), (12, None), (16, None)]);
         write(&engine, &[(SunColour, Some("#0000ff".into()))]).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), own.replace("#00ff00", "#0000ff"));
+    }
+
+    #[test]
+    fn who_stands_beside_the_character_is_a_number_of_doubles_and_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = newest(folder.path());
+        let file = folder.path().join("mira-game.ini");
+        write(&engine, &[(GuestCount, Some(3.0.into())), (Guest2, Some("/Game/Role/Anna.Anna".into())), (Formation, Some("arc".into()))]).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "[guests]\r\ncount=3\r\nguest2=/Game/Role/Anna.Anna\r\nformation=arc\r\n");
+        let settings = read(&engine);
+        // Somebody by name takes the place of a double.
+        assert_eq!((settings.doubles(), settings.guests().collect::<Vec<_>>()), (2, vec![(Guest2, "/Game/Role/Anna.Anna".to_owned())]));
+        assert_eq!((settings.number(GuestDistance), settings.word(Guest1).as_str()), (1.2, "off"));
+        assert!(write(&engine, &[(Guest1, Some("two words".into()))]).is_err());
+        write(&engine, &[(GuestCount, None), (Guest2, None)]).unwrap();
+        assert!(read(&engine).doubles() == 0 && read(&engine).guests().next().is_none());
+        fs::write(&file, "[guests]\ncount=off\nguest1=off\nguest3=game\nformation=ring\nkey=F9\n").unwrap();
+        let settings = read(&engine);
+        assert_eq!((settings.doubles(), settings.guests().count(), settings.key(GuestsKey).as_deref()), (0, 0, Some("F9")));
+        assert_eq!(settings.problems.iter().map(|problem| problem.field).collect::<Vec<_>>(), [Some(Formation)]);
     }
 
     #[test]

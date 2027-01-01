@@ -43,6 +43,8 @@ pub struct Support {
     pub media: bool,
     /// What the game itself shows, `mira-game.ini`.
     pub game: bool,
+    /// Others can stand beside the player's character.
+    pub guests: bool,
     /// What the engine, each Mod and each script cost.
     pub perf: bool,
     /// The entries of its own file the add-on for Direct3D 12 knows, which grew over its versions: a bit for each by its
@@ -68,7 +70,7 @@ impl Support {
             Some(Options) => self.control,
             Some(Video) => self.memory && (self.mips || field != EngineField::AllMips),
             Some(Media) => self.media,
-            Some(Game) => self.game,
+            Some(Game) => self.game && (self.guests || !field.needs_guests()),
             Some(Addon) => addon_fields().position(|(known, _)| known == field).is_some_and(|place| self.addon >> place & 1 == 1),
         }
     }
@@ -103,6 +105,8 @@ pub(super) fn of(bytes: &[u8]) -> Support {
         media: contains_wide(bytes, "mira-media.ini"),
         // The file came with the way to the game's objects, and what can be done with them later.
         game: contains_wide(bytes, "mira-game.ini") && names(b"missing_pack"),
+        // Of how somebody is who cannot come.
+        guests: names(b"not_a_person"),
         perf: names(b"hitches"),
         addon: addon_entries(bytes),
     }
@@ -143,6 +147,9 @@ mod tests {
         assert_eq!(later.map(|field| older.takes(field, Backend::Dx11)), [false; 3]);
         assert_eq!(later.map(|field| newer.takes(field, Backend::Dx11)), [true; 3]);
         assert!(older.takes(EngineField::HideUid, Backend::Dx11) && older.takes(EngineField::Cloth, Backend::Dx11));
+        let of_game = Support { game: true, ..Default::default() };
+        let guests = |support: Support| [EngineField::Bloom, EngineField::Formation].map(|field| support.takes(field, Backend::Dx12));
+        assert_eq!((guests(of_game), guests(Support { guests: true, ..of_game })), ([true, false], [true, true]));
         assert!(addon_fields().count() <= u64::BITS as usize);
         // The author's add-on got its entries one after the other.
         let addon = of(&[wide("hide_uid"), wide("tex_background")].concat());

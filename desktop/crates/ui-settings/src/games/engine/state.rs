@@ -212,6 +212,11 @@ impl Engine {
         send(self, [(field, Some(value.into()))], cx);
     }
 
+    /// Goes back to the engine's own.
+    pub fn unset(&mut self, field: EngineField, cx: &mut Context<Self>) {
+        send(self, [(field, None)], cx);
+    }
+
     /// Where the stage and dancers stand after a move.
     pub fn placed(&mut self, places: Vec<Placed>, cx: &mut Context<Self>) {
         self.change(cx, |held| held.settings.places = places);

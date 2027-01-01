@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Duration};
 use qaqr_core::{
     api::{
         efmr::Heard,
-        engine::{self, EngineField, EngineFile, EngineSettings, GameLook, LayerState, Outcome, Widget, WidgetRule},
+        engine::{self, EngineField, EngineFile, EngineSettings, GameLook, LayerPart, LayerState, Outcome, Widget, WidgetRule},
     },
     prefs, task,
 };
@@ -27,7 +27,7 @@ const VOICES: &str = "qaqr.engine.installedVoices";
 /// Controls of the interface that are listed at once.
 const WIDGETS: usize = 12;
 
-/// What a part of the page sets. A later part, such as guests on the stage, is one more entry.
+/// What a part of the page sets. Who stands beside the player's character is on the page of the movements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Block {
     Picture,
@@ -262,12 +262,7 @@ impl GamePage {
             let reset = Button::new(SharedString::from(format!("reset-{name}")), text("game.reset")).small().ghost().icon(Lucide::Undo2);
             group = group.action(reset.on_click(cx.listener(move |page, _, _, cx| page.reset(block, cx))));
         }
-        let trouble = part.flatten().and_then(|part| match (&part.problem, part.failed) {
-            (_, true) => Some(text("game.partFailed")),
-            (Some(problem), _) => Some(t!("desktop.engine.game.partRefused", problem = problem)),
-            _ => None,
-        });
-        Some(group.children(trouble.map(|words| div().py(px(12.)).child(Notice::new(Tone::Warning, words)))))
+        Some(group.children(part.flatten().and_then(trouble).map(|words| div().py(px(12.)).child(Notice::new(Tone::Warning, words)))))
     }
 
     fn reset(&mut self, block: Block, cx: &mut Context<Self>) {
@@ -503,6 +498,15 @@ impl GamePage {
     }
 }
 
+/// Why the running game does nothing of what a part sets.
+pub(super) fn trouble(part: &LayerPart) -> Option<String> {
+    match (&part.problem, part.failed) {
+        (_, true) => Some(text("game.partFailed")),
+        (Some(problem), _) => Some(t!("desktop.engine.game.partRefused", problem = problem)),
+        _ => None,
+    }
+}
+
 /// The controls a search leaves, those with a rule first and those of a fight last, and how many more there are.
 fn visible(widgets: &[Widget], settings: &EngineSettings, query: &str) -> (Vec<Widget>, usize) {
     let query = query.trim().to_lowercase();
@@ -604,7 +608,9 @@ mod tests {
     fn every_setting_of_the_game_is_in_one_block() {
         let count: usize = Block::ALL.iter().map(|block| block.fields().count()).sum();
         let of_game = EngineField::ALL.iter().filter(|field| field.name().contains('.')).count();
-        // The switch for all of it stands above them, and the camera has what keeps characters whole.
-        assert_eq!(count + 2, of_game);
+        let of_guests = EngineField::ALL.iter().filter(|field| field.name().starts_with("guests.")).count();
+        // The switch for all of it stands above them, the camera has what keeps characters whole, and the movements have
+        // the guests.
+        assert_eq!(count + 2 + of_guests, of_game);
     }
 }

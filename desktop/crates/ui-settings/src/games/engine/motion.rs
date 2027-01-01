@@ -1,4 +1,4 @@
-//! Movements of MikuMikuDance: the works, what plays in the game, how it plays and where the dancers stand.
+//! Movements of MikuMikuDance: the works, what plays in the game, how it plays, who stands there for it and where.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -14,6 +14,7 @@ use qaqr_ui::{
 
 use super::{
     faces::FacesPart,
+    guests::GuestsPart,
     state::{Engine, Held, keys_button, text, told},
 };
 use crate::{
@@ -34,6 +35,7 @@ pub struct MotionPage {
     playing: Option<StageState>,
     /// The names of the newest list of the game, which has its own numbers.
     listed: (u32, HashMap<u32, StageSet>),
+    guests: Entity<GuestsPart>,
     faces: Entity<FacesPart>,
     stage: Entity<PlacePanel>,
     shown: bool,
@@ -68,6 +70,9 @@ impl MotionPage {
             page.tell_stage(cx);
         })
         .detach();
+        let guests = cx.new(|cx| GuestsPart::new(engine.clone(), cx));
+        // Whether there is such a part shows only once the game was asked.
+        cx.observe(&guests, |_, _, cx| cx.notify()).detach();
         let faces = cx.new(|cx| FacesPart::new(engine.clone(), cx));
         let stage = Self::panel(engine.read(cx).game_id.clone(), cx);
         Self {
@@ -75,6 +80,7 @@ impl MotionPage {
             works: None,
             playing: None,
             listed: Default::default(),
+            guests,
             faces,
             stage,
             shown: false,
@@ -490,11 +496,12 @@ impl MotionPage {
             EngineField::NextKey,
             EngineField::LeadKey,
             EngineField::DragKey,
+            EngineField::GuestsKey,
         ];
         let shown = keys.into_iter().filter_map(|field| {
             let key = settings.key(field)?;
             let name = div().flex().items_center().gap(px(6.)).text_size(text::SMALL);
-            Some(name.child(t!(format!("desktop.engine.keys.names.{}", field.key()))).child(Key::new(engine::key_label(&key))))
+            Some(name.child(t!(format!("desktop.engine.keys.names.{}", field.name()))).child(Key::new(engine::key_label(&key))))
         });
         let keys = SettingRow::new("motion-keys", text("motion.keys"))
             .control(div().flex().flex_wrap().items_center().gap_x(px(18.)).gap_y(px(8.)).children(shown))
@@ -536,6 +543,7 @@ impl SettingsPart for MotionPage {
 
     fn shown(&mut self, shown: bool, _: Option<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        self.guests.update(cx, |guests, _| guests.show(shown));
         self.engine.update(cx, |engine, cx| engine.show(shown, cx));
         self.faces.update(cx, |faces, cx| faces.show(shown, cx));
         if shown {
@@ -560,14 +568,20 @@ impl Render for MotionPage {
             _ if !running => Some(Notice::new(Tone::Neutral, text("motion.notRunning")).into_any_element()),
             _ => None,
         };
+        // Whoever was asked to come can be sent away with the movements off as well.
+        let has_guests = held.settings.doubles() > 0 || held.settings.guests().next().is_some();
+        let guests = ((on || has_guests) && self.guests.read(cx).is_offered(cx)).then(|| self.guests.clone());
+        let files: &[EngineFile] = if guests.is_some() { &[EngineFile::Stage, EngineFile::Game] } else { &[EngineFile::Stage] };
         groups()
-            .children(Engine::notes(&self.engine, &[EngineFile::Stage], COMMAND, cx))
+            .children(Engine::notes(&self.engine, files, COMMAND, cx))
             .child(SettingGroup::new("").child(rows.switch(EngineField::Stage)))
             .children(player)
             .child(self.works(live && on, cx))
+            .when(on, |page| page.child(self.settings(&rows, &held, cx)))
+            .children(guests)
             .when(on, |page| {
                 let stage = self.standing(cx).map(|_| self.stage.clone());
-                page.child(self.settings(&rows, &held, cx)).children(stage).child(self.faces.clone())
+                page.children(stage).child(self.faces.clone())
             })
     }
 }
