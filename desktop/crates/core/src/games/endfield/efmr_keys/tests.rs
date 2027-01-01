@@ -452,6 +452,31 @@ fn the_reload_key_of_a_running_older_version_is_its_fixed_one() {
 }
 
 #[test]
+fn the_key_of_the_phone_layout_is_compared_with_the_others() {
+    const NEW: Option<&str> = Some("1.1.0.442");
+    let folder = Folder::new();
+    folder.write("efmr-options.ini", "[native]\nhud_key=f6\nphone_layout_key=\n");
+    folder.write("efmr-motion.ini", "[motion]\nplay=f7\n");
+    folder.write("Mods/a/b/keys.ini", "[KeyOne]\nkey = f8\n");
+    let gone = Game::new(Err(Failure::NotRunning), Err(Failure::NotRunning));
+    let load = |game: &Game| {
+        let data = read_hotkeys(folder.root(), NEW, game);
+        Page(data.rows, data.conflicts)
+    };
+    const ROW: &str = "framework:phone_layout_key";
+    let page = load(&gone);
+    assert_eq!((page.row(ROW).key.as_deref(), page.row(ROW).chords.len(), saved(page.row(ROW))), (Some("off"), 0, "off"));
+    for (key, winner, loser) in [("f6", Some("framework:hud_key"), None), ("f7", None, Some("motion:play")), ("f8", Some(r"mod:a\b:keyone"), None)] {
+        folder.write("efmr-options.ini", &format!("[native]\nhud_key=f6\nphone_layout_key={key}\n"));
+        let page = load(&gone);
+        assert_eq!(page.lost_to(ROW), winner, "{key}");
+        assert!(loser.is_none_or(|loser| page.lost_to(loser) == Some(ROW)), "{key}");
+        let (disabled, together) = page.conflict(key);
+        assert!(disabled.iter().chain(&together).any(|row| *row == ROW), "{key}");
+    }
+}
+
+#[test]
 fn performances_and_keys_of_the_player_give_way_to_everything_else() {
     const NEW: Option<&str> = Some("1.1.0.414");
     let folder = Folder::new();
@@ -470,6 +495,7 @@ fn performances_and_keys_of_the_player_give_way_to_everything_else() {
     };
     let page = load(&gone);
     assert_eq!(page.lost_to("framework:perf_key"), Some("framework:hud_key"));
+    assert!(!page.0.iter().any(|row| row.id == "framework:phone_layout_key"));
     assert_eq!([page.lost_to("motion:play"), page.lost_to("motion:next")], [Some("framework:hud_key"), None]);
     assert_eq!(page.lost_to("bind:0"), Some("framework:hud_key"));
     // Another press than the key alone.

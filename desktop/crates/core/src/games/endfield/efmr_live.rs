@@ -543,6 +543,25 @@ pub struct Dash {
     pub characters: Vec<Dasher>,
 }
 
+/// The layout of phones in the running game.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PhoneLayout {
+    pub state: Standing,
+    /// What this version of the game lacks. It can do without some of it.
+    pub missing: Option<String>,
+}
+
+/// Nothing inside for an EFMR without that layout.
+pub fn phone_if_free(control: &Control) -> Answer<Option<Option<PhoneLayout>>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Reply {
+        phone_layout: Option<PhoneLayout>,
+    }
+    Ok(control.call_if_free::<Reply>("hotkeys", &[])?.map(|reply| reply.phone_layout))
+}
+
 /// What the running game says about all three. Nothing for what an older EFMR does not know.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Play {
@@ -783,6 +802,18 @@ mod tests {
         // An EFMR that has only one of them.
         let found = std::iter::repeat_with(|| play_if_free(&some.control(&SPEC)).unwrap()).find_map(|found| found).unwrap();
         assert!(found.voices.is_none() && found.login.is_some() && found.dash.is_none());
+    }
+
+    #[test]
+    fn the_layout_of_phones_is_told_with_the_keys() {
+        let phone = json!({ "enabled": true, "state": "unavailable", "shown": "unknown", "changedBy": "none", "keysLost": 0, "missing": "Beyond.UI.X" });
+        let heard = |reply: Value| {
+            let pipe = serve(&[("hotkeys", reply)]);
+            std::iter::repeat_with(|| phone_if_free(&pipe.control(&SPEC)).unwrap()).find_map(|found| found).unwrap()
+        };
+        let expected = PhoneLayout { state: Standing::Unavailable, missing: Some("Beyond.UI.X".into()) };
+        assert_eq!(heard(json!({ "generation": 1, "phoneLayout": phone })), Some(expected));
+        assert_eq!(heard(json!({ "generation": 1 })), None);
     }
 
     #[test]

@@ -1139,7 +1139,8 @@
     },
     "characters": {
       "page": "角色与配音",
-      "unavailable": "当前游戏版本不支持，EFMR 已自动停用这项功能"
+      "unavailable": "当前游戏版本不支持，EFMR 已自动停用这项功能",
+      "phonePartly": "当前游戏版本缺少部分接口，已打开的界面可能要重新打开才会切换"
     },
     "login": {
       "title": "开屏角色",

@@ -12,14 +12,23 @@ pub enum Shortcut {
     ModsKey,
     OutlineKey,
     PerfKey,
+    PhoneLayoutKey,
     ReloadKey,
     CaptureKey,
     SkipKey,
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 7] =
-        [Self::HudKey, Self::ModsKey, Self::OutlineKey, Self::PerfKey, Self::ReloadKey, Self::CaptureKey, Self::SkipKey];
+    pub const ALL: [Self; 8] = [
+        Self::HudKey,
+        Self::ModsKey,
+        Self::OutlineKey,
+        Self::PerfKey,
+        Self::PhoneLayoutKey,
+        Self::ReloadKey,
+        Self::CaptureKey,
+        Self::SkipKey,
+    ];
 
     /// The name in the file, and of its texts below `settings.efmrKeys`.
     pub const fn name(self) -> &'static str {
@@ -28,6 +37,7 @@ impl Shortcut {
             Self::ModsKey => "mods_key",
             Self::OutlineKey => "outline_key",
             Self::PerfKey => "perf_key",
+            Self::PhoneLayoutKey => "phone_layout_key",
             Self::ReloadKey => "reload_key",
             Self::CaptureKey => "capture_key",
             Self::SkipKey => "skip_key",
@@ -36,7 +46,7 @@ impl Shortcut {
 
     pub const fn default_key(self) -> &'static str {
         match self {
-            Self::HudKey | Self::OutlineKey | Self::PerfKey => "off",
+            Self::HudKey | Self::OutlineKey | Self::PerfKey | Self::PhoneLayoutKey => "off",
             Self::ModsKey => "f11",
             Self::ReloadKey => "f10",
             Self::CaptureKey => "ctrl f8",
@@ -51,9 +61,14 @@ impl Shortcut {
             Self::HudKey | Self::OutlineKey => Some(&["off", "f6", "f7", "f8", "f9"]),
             Self::ModsKey => Some(&["off", "f6", "f7", "f8", "f9", "f11"]),
             // They have no such shortcut.
-            Self::PerfKey => Some(&["off"]),
+            Self::PerfKey | Self::PhoneLayoutKey => Some(&["off"]),
             _ => None,
         }
+    }
+
+    /// The file has an empty entry where there is no key, instead of `off`.
+    pub const fn is_empty_when_off(self) -> bool {
+        matches!(self, Self::PhoneLayoutKey)
     }
 
     pub const fn allows_ctrl(self) -> bool {

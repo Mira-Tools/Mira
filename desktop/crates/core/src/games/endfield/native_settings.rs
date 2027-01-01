@@ -6,7 +6,7 @@ use regex::Regex;
 
 use super::{
     efmr_shortcuts::{self, Shortcut},
-    runtime_version::{Version, at_least},
+    runtime_version::{PLAY, Version, at_least},
     settings_file::{self, Contents, Document, Extent},
 };
 use crate::{
@@ -114,6 +114,7 @@ macro_rules! options {
                 Self::Shortcut(Shortcut::ModsKey),
                 Self::Shortcut(Shortcut::OutlineKey),
                 Self::Shortcut(Shortcut::PerfKey),
+                Self::Shortcut(Shortcut::PhoneLayoutKey),
                 Self::Shortcut(Shortcut::ReloadKey),
                 Self::Shortcut(Shortcut::CaptureKey),
                 Self::Shortcut(Shortcut::SkipKey),
@@ -147,6 +148,7 @@ macro_rules! options {
                 match self {
                     Self::Shortcut(Shortcut::OutlineKey) => Some([1, 1, 0, 256]),
                     Self::Shortcut(Shortcut::PerfKey) => Some([1, 1, 0, 396]),
+                    Self::Shortcut(Shortcut::PhoneLayoutKey) => Some(PLAY),
                     Self::Shortcut(Shortcut::ReloadKey | Shortcut::CaptureKey | Shortcut::SkipKey) => Some(ANY_SHORTCUT),
                     Self::Shortcut(_) => None,
                     $(Self::$variant => $since),*
@@ -217,6 +219,7 @@ options! {
     InkWeapon "ink_weapon" "off" Switch Some(INK),
     InkCharacter "ink_character" "off" Switch Some(INK),
     InkEffects "ink_effects" "off" Switch Some(INK),
+    PhoneLayout "phone_layout" "off" Switch Some(PLAY),
 }
 
 /// The sizes `texture_max_size` takes.
@@ -243,6 +246,7 @@ impl OptionField {
         let color = || value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
         let up_to = |most: f64| number(value).is_some_and(|amount| amount > 0. && amount <= most);
         match self.kind() {
+            Kind::Shortcut(shortcut) if value.is_empty() => shortcut.is_empty_when_off(),
             Kind::Shortcut(shortcut) => shortcut.accepts(value, any_shortcut),
             Kind::Switch => matches!(value, "on" | "off"),
             Kind::TextureSize => TEXTURE_SIZES.contains(&value),
@@ -254,6 +258,10 @@ impl OptionField {
             Kind::SlotWidth => value == "inherit" || up_to(1.),
             Kind::SlotIntensity => value == "inherit" || up_to(20.),
         }
+    }
+
+    const fn is_empty_when_off(self) -> bool {
+        matches!(self, Self::Shortcut(shortcut) if shortcut.is_empty_when_off())
     }
 
     fn is_read_by(self, version: Option<&str>) -> bool {
@@ -332,6 +340,8 @@ struct Group<F: 'static> {
     name: fn(F) -> &'static str,
     accepts: fn(F, &str, bool) -> bool,
     default_value: fn(F) -> &'static str,
+    /// The entry is empty while the value is `off`.
+    is_empty_when_off: fn(F) -> bool,
     /// The runtime wants every entry of the file, rather than taking the default for a missing one.
     complete: bool,
 }
@@ -355,6 +365,7 @@ const NAMES: Group<Place> = Group {
     },
     accepts: |_, value, _| Visibility::ALL.iter().any(|visibility| visibility.name() == value),
     default_value: |_| Visibility::Inherit.name(),
+    is_empty_when_off: |_| false,
     complete: true,
 };
 const OPTIONS: Group<OptionField> = Group {
@@ -365,6 +376,7 @@ const OPTIONS: Group<OptionField> = Group {
     name: OptionField::name,
     accepts: OptionField::accepts,
     default_value: OptionField::default_value,
+    is_empty_when_off: OptionField::is_empty_when_off,
     complete: false,
 };
 
@@ -428,7 +440,7 @@ impl<F: Copy + Ord> Group<F> {
             if !(self.accepts)(field, entry.value, any_shortcut) || document.positions.contains_key(entry.name) {
                 return None;
             }
-            values.insert(field, entry.value.to_owned());
+            values.insert(field, if entry.value.is_empty() { "off" } else { entry.value }.to_owned());
             document.positions.insert(entry.name.to_owned(), entry.line);
         }
         document.lines = lines;
@@ -443,9 +455,10 @@ impl<F: Copy + Ord> Group<F> {
         if changes.iter().all(|(field, value)| values.get(field) == Some(value)) {
             return Ok(());
         }
+        let written = |field: F, value: String| if value == "off" && (self.is_empty_when_off)(field) { String::new() } else { value };
         let text = if let Some(mut document) = document {
             for (field, value) in changes {
-                document.set((self.name)(*field), value, Extent::Line);
+                document.set((self.name)(*field), &written(*field, value.clone()), Extent::Line);
             }
             document.text()
         } else {
@@ -455,7 +468,7 @@ impl<F: Copy + Ord> Group<F> {
                 .fields
                 .iter()
                 .filter(|field| !optional(**field) || changes.iter().any(|change| change.0 == **field))
-                .filter_map(|field| Some(((self.name)(*field), values.remove(field)?)));
+                .filter_map(|field| Some(((self.name)(*field), written(*field, values.remove(field)?))));
             settings_file::new_text(self.section, entries)
         };
         if text.len() > settings_file::MAX_BYTES {
@@ -640,6 +653,28 @@ mod tests {
             assert!(set(field, value, "1.1.0.414").is_err(), "{field}={value}");
         }
         assert_eq!(OptionField::outline_slot(OptionField::OutlineIntensity, 3), Some(OptionField::OutlineIntensity3));
+    }
+
+    #[test]
+    fn the_key_of_the_phone_layout_is_empty_while_there_is_none() {
+        const KEY: OptionField = OptionField::Shortcut(Shortcut::PhoneLayoutKey);
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let version = Some("1.1.0.442");
+        let text = || fs::read_to_string(root.join(OPTIONS_FILE)).unwrap();
+        let set = |field, value: &str| set_native_options(root, &[(field, value.into())], version);
+        assert!(!native_options(root, Some("1.1.0.441")).has(OptionField::PhoneLayout));
+        set(OptionField::PhoneLayout, "on").unwrap();
+        assert!(text().ends_with("phone_layout=on\r\n") && !text().contains("phone_layout_key"));
+        fs::write(root.join(OPTIONS_FILE), "[native]\r\nphone_layout_key = \r\n; mine\r\nhud_key=f7\r\n").unwrap();
+        assert_eq!(native_options(root, version).get(KEY), Some("off"));
+        assert!(set(KEY, "f7").is_err());
+        set(KEY, "f8").unwrap();
+        assert_eq!(text(), "[native]\r\nphone_layout_key = f8\r\n; mine\r\nhud_key=f7\r\n");
+        set(KEY, "off").unwrap();
+        assert_eq!(text(), "[native]\r\nphone_layout_key = \r\n; mine\r\nhud_key=f7\r\n");
+        fs::write(root.join(OPTIONS_FILE), "[native]\nperf_key=\n").unwrap();
+        assert!(native_options(root, version).read_only);
     }
 
     #[test]

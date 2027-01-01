@@ -67,6 +67,7 @@ pub fn pages() -> Vec<PageDef> {
                 "desktop.efmr.cloth.title",
                 "settings.efmr.options.radial_blur",
                 "settings.efmr.options.damage_text",
+                "settings.efmr.options.phone_layout",
                 "settings.efmr.uid.title",
                 "settings.efmr.uid.watermark",
                 "settings.efmr.uid.menuName",
@@ -119,6 +120,7 @@ pub fn pages() -> Vec<PageDef> {
                     "settings.efmrKeys.actions.mods_key",
                     "settings.efmrKeys.actions.outline_key",
                     "settings.efmrKeys.actions.perf_key",
+                    "settings.efmrKeys.actions.phone_layout_key",
                     "settings.efmrKeys.actions.capture",
                 ],
             )

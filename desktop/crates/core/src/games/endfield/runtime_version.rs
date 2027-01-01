@@ -2,8 +2,8 @@
 
 pub type Version = [u32; 4];
 
-/// The first EFMR with languages of short lines, packs of voices, a character of the player's at the login, and dashes
-/// that go on.
+/// The first EFMR with languages of short lines, packs of voices, a character of the player's at the login, dashes that
+/// go on, and the layout of phones.
 pub const PLAY: Version = [1, 1, 0, 442];
 
 /// The four numbers of a version, or nothing for any other form.

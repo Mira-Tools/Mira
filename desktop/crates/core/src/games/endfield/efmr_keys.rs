@@ -198,6 +198,7 @@ pub enum FrameworkAction {
     ModsKey,
     OutlineKey,
     PerfKey,
+    PhoneLayoutKey,
     Capture,
     Skip,
 }
@@ -212,6 +213,7 @@ impl FrameworkAction {
             Self::ModsKey => "mods_key",
             Self::OutlineKey => "outline_key",
             Self::PerfKey => "perf_key",
+            Self::PhoneLayoutKey => "phone_layout_key",
             Self::Capture => "capture",
             Self::Skip => "skip",
         }
@@ -224,6 +226,7 @@ impl FrameworkAction {
             Shortcut::ModsKey => Self::ModsKey,
             Shortcut::OutlineKey => Self::OutlineKey,
             Shortcut::PerfKey => Self::PerfKey,
+            Shortcut::PhoneLayoutKey => Self::PhoneLayoutKey,
             Shortcut::CaptureKey => Self::Capture,
             Shortcut::SkipKey => Self::Skip,
         }
@@ -901,7 +904,11 @@ impl Summary {
                 Some(FrameworkAction::Capture) => (id == "framework:skip" || is_motion) && has_key(row),
                 Some(FrameworkAction::Skip) => is_motion && has_key(row),
                 Some(
-                    FrameworkAction::HudKey | FrameworkAction::ModsKey | FrameworkAction::OutlineKey | FrameworkAction::PerfKey,
+                    FrameworkAction::HudKey
+                    | FrameworkAction::ModsKey
+                    | FrameworkAction::OutlineKey
+                    | FrameworkAction::PerfKey
+                    | FrameworkAction::PhoneLayoutKey,
                 ) => has_key(row),
                 _ => false,
             })
@@ -1023,6 +1030,7 @@ impl Summary {
             Shortcut::ModsKey,
             Shortcut::OutlineKey,
             Shortcut::PerfKey,
+            Shortcut::PhoneLayoutKey,
             Shortcut::CaptureKey,
             Shortcut::SkipKey,
         ] {
@@ -1046,7 +1054,7 @@ impl Summary {
             let bound = key != "off";
             // F10 and a chord with Ctrl work whatever else is held.
             let chord = if key.starts_with("ctrl ") || key == "f10" { key.clone() } else { format!("{key} no_modifiers") };
-            let persists = shortcut == Shortcut::OutlineKey && options.outline_saved;
+            let persists = shortcut == Shortcut::PhoneLayoutKey || shortcut == Shortcut::OutlineKey && options.outline_saved;
             let mut row = KeyRow::new(
                 id.clone(),
                 KeySubject::Framework { action, persists },

@@ -493,7 +493,8 @@
         "ink_character": "For both administrators. An enabled Mod for them may cover it",
         "damage_text": "Off hides the numbers of damage and healing. Words such as the names of reactions stay",
         "outline_opacity": "Lower values let the picture behind show through",
-        "outline_intensity": "Higher values make the line glow, lower ones darken it"
+        "outline_intensity": "Higher values make the line glow, lower ones darken it",
+        "phone_layout": "Shows the touch interface of the phone version, still played with mouse and keyboard. Buttons that only the keyboard layout has disappear, and their keys stop working. A gamepad keeps its own layout"
       },
       "unlimited": "No limit",
       "weatherSummary": "Only the four squad members are affected. Map weather stays unchanged. An effect left to the game returns when the game next updates its weather",
@@ -533,7 +534,8 @@
       "ink_effects": "Ink attack effects of the female administrator",
       "damage_text": "Show damage numbers",
       "outline_opacity": "Outline opacity",
-      "outline_intensity": "Outline brightness"
+      "outline_intensity": "Outline brightness",
+      "phone_layout": "Phone layout"
     },
     "camera": {
       "enabled": "Use the free camera",
@@ -1088,7 +1090,8 @@
       "outline_key": "Show or hide the squad outline",
       "capture": "Capture frames",
       "skip": "Skip matching draws",
-      "perf_key": "Show the performance panel"
+      "perf_key": "Show the performance panel",
+      "phone_layout_key": "Switch the phone layout"
     },
     "hints": {
       "reload": "Reloads scripts and settings and restores hidden Mods and outlines. After a change, press the old key once to apply it",
@@ -1102,7 +1105,8 @@
       "toggle": "Switches the free camera on or off in game",
       "hold": "Leaves the camera where it is and gives the controls back to the character. Press again to fly",
       "pad_pad_toggle": "Switches the free camera with the combination below. Turning this off keeps the combination",
-      "perf_key": "Frame rate, graphics memory and the most expensive Mods in the top left corner. Press again to close it"
+      "perf_key": "Frame rate, graphics memory and the most expensive Mods in the top left corner. Press again to close it",
+      "phone_layout_key": "Changes between the layouts for computers and phones. The choice is kept"
     },
     "camera": {
       "toggle": "Switch key",

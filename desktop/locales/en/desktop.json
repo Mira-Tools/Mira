@@ -361,7 +361,8 @@
     },
     "characters": {
       "page": "Characters and voices",
-      "unavailable": "This version of the game does not support it, so EFMR has turned it off"
+      "unavailable": "This version of the game does not support it, so EFMR has turned it off",
+      "phonePartly": "This version of the game lacks a part of it, so open windows may have to be opened again to change"
     },
     "login": {
       "title": "Login character",

@@ -22,7 +22,7 @@ pub use crate::games::{
         efmr_dash::{DashChange, DashSettings, KNOWN as KNOWN_DASHERS},
         efmr_live::{
             CompareState, Comparison, Dancer, Dash, DashSupport, Dasher, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, LoadedPack, Login, Motion,
-            MotionCommand, Need, Pack, Packs, PerfCommand, Performance, Phase, Placed, Play, Spot, Standing, Switched, Voices,
+            MotionCommand, Need, Pack, Packs, PerfCommand, Performance, Phase, PhoneLayout, Placed, Play, Spot, Standing, Switched, Voices,
         },
         efmr_login::{LoginChange, LoginSettings},
         efmr_motion::{MotionField, MotionSettings, MotionValue, PARTNERS},
@@ -228,6 +228,16 @@ pub fn set_dash(change: &DashChange) -> Result<DashSettings> {
 /// The voices, the login and the dashes of the running game.
 pub fn play_state() -> Heard<Play> {
     heard(live::play_if_free(&control()))
+}
+
+/// How the layout of phones stands in the running game. Nothing for what it does not tell now.
+pub fn phone_layout() -> Option<PhoneLayout> {
+    live::phone_if_free(&control()).ok()??
+}
+
+/// When the options were written last. Keys in the game write them too.
+pub fn options_written() -> Option<std::time::SystemTime> {
+    std::fs::metadata(settings_file("efmr-options.ini")).ok()?.modified().ok()
 }
 
 /// Gives something of a Mod a key of the player's own, or takes it away.
