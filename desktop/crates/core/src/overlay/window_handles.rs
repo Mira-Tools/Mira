@@ -3,14 +3,15 @@
 use std::{thread, time::{Duration, Instant}};
 
 use windows::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::{HWND, LPARAM, POINT},
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
     UI::{
         HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput},
         WindowsAndMessaging::{
-            GW_HWNDNEXT, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-            HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+            EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+            GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
+            SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE,
             WS_EX_TOOLWINDOW,
         },
@@ -115,6 +116,43 @@ pub(super) fn bring_to_front(window: Handle) -> bool {
         SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
         SetForegroundWindow(hwnd(window)).as_bool()
     }
+}
+
+/// The process a window belongs to, 0 for one that is gone.
+pub(super) fn process_of(window: Handle) -> u32 {
+    let mut process = 0;
+    // SAFETY: the output is live for the call.
+    unsafe { GetWindowThreadProcessId(hwnd(window), Some(&mut process)) };
+    process
+}
+
+/// Brings the largest window of another program to the front, also when it was minimized.
+pub(super) fn activate_program(process: u32) {
+    struct Search {
+        process: u32,
+        found: Option<(i64, Handle)>,
+    }
+    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> windows::core::BOOL {
+        // SAFETY: the search outlives the synchronous enumeration below.
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let handle = window.0 as Handle;
+        if is_visible(handle) && process_of(handle) == search.process {
+            let size = bounds(handle).map_or(0, |area| i64::from(area.width) * i64::from(area.height));
+            search.found = search.found.max(Some((size, handle)));
+        }
+        true.into()
+    }
+    let mut search = Search { process, found: None };
+    // SAFETY: the callback gets the search and is done when the call returns.
+    let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut search as isize)) };
+    let Some((_, window)) = search.found else { return };
+    // SAFETY: calls on a window that is gone fail.
+    unsafe {
+        if IsIconic(hwnd(window)).as_bool() {
+            let _ = ShowWindow(hwnd(window), SW_RESTORE);
+        }
+    }
+    bring_to_front(window);
 }
 
 fn can_take_focus(window: HWND) -> bool {

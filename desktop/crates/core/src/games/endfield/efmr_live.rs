@@ -352,13 +352,23 @@ pub struct Hitch {
     pub ago: f64,
 }
 
-/// MiB of graphics memory.
+/// A number that is nothing where the runtime does not know it.
+fn or_zero<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// MiB of graphics memory, all 0 where it is not read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct VideoMemory {
+    #[serde(deserialize_with = "or_zero")]
     pub usage: f64,
     /// What Windows grants the game at the moment.
+    #[serde(deserialize_with = "or_zero")]
     pub budget: f64,
+    /// What files of Mods take, where the runtime tells.
+    #[serde(deserialize_with = "or_zero")]
+    pub mods: f64,
 }
 
 /// What Mods take of each frame on the processor.
@@ -369,6 +379,21 @@ pub struct Load {
     pub path: String,
     pub ms: f64,
     pub draws: f64,
+}
+
+/// A script file by the time its commands take, whoever calls them.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ScriptLoad {
+    pub path: String,
+    pub ms: f64,
+}
+
+/// What a part of the runtime's work takes of each frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StageLoad {
+    pub ms: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -409,6 +434,9 @@ pub struct Performance {
     pub mods: Load,
     /// At most 32, the most expensive first.
     pub packs: Vec<Load>,
+    /// The same of script files. Only the engine of the importers has these two.
+    pub scripts: Vec<ScriptLoad>,
+    pub stages: std::collections::BTreeMap<String, StageLoad>,
     pub compare: Comparison,
 }
 

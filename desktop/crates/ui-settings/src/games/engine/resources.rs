@@ -1,10 +1,13 @@
-//! What Mods may take of the graphics card, and their sounds and videos. On Direct3D 12 the memory is the business of the
-//! add-on, which has other plans for it.
+//! What Mods may take of the graphics card, their sounds and videos, and what they cost. On Direct3D 12 the memory is the
+//! business of the add-on, which has other plans for it.
 
 use qaqr_core::api::engine::{Backend, EngineField, EngineFile, EngineSettings, EngineStatus};
 use qaqr_ui::prelude::*;
 
-use super::state::{Engine, Held, text};
+use super::{
+    performance::PerformancePart,
+    state::{Engine, Held, text},
+};
 use crate::{
     registry::{Head, SettingsPart, groups},
     rows::Rows,
@@ -16,11 +19,13 @@ const CARDS: [f64; 3] = [1024., 32_768., 512.];
 
 pub struct ResourcesPage {
     engine: Entity<Engine>,
+    performance: Entity<PerformancePart>,
 }
 
 impl ResourcesPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { engine: Engine::of(window, cx) }
+        let engine = Engine::of(window, cx);
+        Self { performance: cx.new(|cx| PerformancePart::new(engine.clone(), cx)), engine }
     }
 
     /// The words of a setting with their names.
@@ -82,6 +87,7 @@ impl SettingsPart for ResourcesPage {
 
     fn shown(&mut self, shown: bool, _: Option<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
         self.engine.update(cx, |engine, cx| engine.show(shown, cx));
+        self.performance.update(cx, |part, cx| part.show(shown, cx));
     }
 }
 
@@ -93,10 +99,12 @@ impl Render for ResourcesPage {
         }
         let Some(Held { status, settings, .. }) = self.engine.read(cx).held(cx).cloned() else { return groups() };
         let rows = Rows::new(&self.engine, &settings, "resources");
+        let measures = PerformancePart::is_offered(&status, self.engine.read(cx));
         let file = if status.backend == Backend::Dx12 { EngineFile::Addon } else { EngineFile::Video };
         groups()
             .children(Engine::notes(&self.engine, &[file, EngineFile::Media], "", cx))
             .when(status.takes(EngineField::LoadBehind), |page| page.child(Self::memory(&rows, &settings, &status)))
             .when(status.takes(EngineField::Sounds), |page| page.child(Self::media(&rows, &settings)))
+            .when(measures, |page| page.child(self.performance.clone()))
     }
 }

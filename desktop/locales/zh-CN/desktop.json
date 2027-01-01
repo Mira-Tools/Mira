@@ -956,6 +956,7 @@
       "frameMs": "每帧耗时（毫秒）",
       "memory": "显存",
       "memoryOf": "{{used}} / {{all}} GB",
+      "memoryMods": "Mod {{size}} GB",
       "hitch": "最近卡顿",
       "hitchAgo": "{{seconds}} 秒前，{{ms}} 毫秒",
       "noHitch": "一分钟内没有",
@@ -2559,7 +2560,7 @@
       "motion": "动作",
       "motionSummary": "让角色跟着 MMD 动作、镜头和音乐表演",
       "resources": "Mod 资源",
-      "resourcesSummary": "控制 Mod 占用的显存，以及 Mod 自带的声音和视频",
+      "resourcesSummary": "控制 Mod 占用的显存、声音和视频，查看每个 Mod 的耗时",
       "matches": "Mod 适配",
       "matchesSummary": "游戏更新后，看看哪些 Mod 还能用、哪些需要等作者更新"
     },
@@ -2864,6 +2865,28 @@
       "volumeHint": "不受游戏内音量影响",
       "mute_in_background": "切到其他窗口时静音",
       "videos": "播放 Mod 的视频"
+    },
+    "performance": {
+      "title": "性能",
+      "hint": "查看引擎和每个 Mod 每帧要用多少时间",
+      "start": "开始测量",
+      "stop": "停止",
+      "notRunning": "启动游戏后，可以查看帧率和每个 Mod 的耗时",
+      "engine": "引擎和 Mod 每帧占用",
+      "compareHint": "会切到游戏约 8 秒，依次测量显示和隐藏 Mod 时的帧率。请先让角色站定，期间不要操作",
+      "more": "脚本和引擎",
+      "scripts": "占用最多的脚本",
+      "scriptsHint": "每帧执行脚本命令的时间，包括被其他脚本调用的部分",
+      "work": "引擎的工作",
+      "workHint": "每帧花在各项工作上的时间",
+      "stages": {
+        "draws": "处理绘制",
+        "dispatches": "处理计算",
+        "uploads": "跟踪游戏数据",
+        "resources": "识别新资源",
+        "shaders": "检查着色器",
+        "present": "每帧固定工作"
+      }
     },
     "camera": {
       "invalidValue": "镜头不接受这个值",

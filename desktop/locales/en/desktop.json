@@ -178,6 +178,7 @@
       "frameMs": "Frame time (ms)",
       "memory": "Graphics memory",
       "memoryOf": "{{used}} / {{all}} GB",
+      "memoryMods": "Mods {{size}} GB",
       "hitch": "Last hitch",
       "hitchAgo": "{{seconds}} s ago, {{ms}} ms",
       "noHitch": "None within a minute",

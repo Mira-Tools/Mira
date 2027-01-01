@@ -9,7 +9,7 @@ use std::{
 use image::{RgbImage, imageops::FilterType};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
-use super::window;
+use super::{window, window_handles};
 use crate::{
     games::{
         endfield::control_pipe::Control,
@@ -114,11 +114,16 @@ fn encode(picture: RgbImage) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Puts the in-game window out of the way, waits until the game is in front, and brings the window back after `work`.
+/// Puts the in-game window out of the way, or the main one when it was asked from there, waits until the game is in
+/// front, and brings the window back after `work`.
 pub(super) fn with_game_in_front<T>(process: u32, behind: impl Fn() -> String, work: impl FnOnce(HWND) -> Result<T>) -> Result<T> {
     let (was_visible, was_pinned) = (window::is_visible(), window::is_pinned());
+    let front = window_handles::front();
+    let main = (!was_visible && window_handles::process_of(front) == std::process::id()).then_some(front);
     if was_visible {
         window::hide();
+    } else if main.is_some() {
+        window_handles::activate_program(process);
     }
     let answer = (|| {
         let since = Instant::now();
@@ -135,6 +140,9 @@ pub(super) fn with_game_in_front<T>(process: u32, behind: impl Fn() -> String, w
     if was_visible && !window::is_visible() {
         window::toggle();
         window::set_pinned(was_pinned);
+    }
+    if let Some(main) = main {
+        window_handles::bring_to_front(main);
     }
     answer
 }

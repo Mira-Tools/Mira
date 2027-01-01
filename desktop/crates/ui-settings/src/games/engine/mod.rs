@@ -8,6 +8,7 @@ mod game;
 mod hdr;
 mod matches;
 mod motion;
+mod performance;
 mod resources;
 pub mod state;
 mod view;
@@ -117,6 +118,10 @@ pub fn pages() -> Vec<PageDef> {
                 "desktop.engine.resources.sounds",
                 "desktop.engine.resources.volume",
                 "desktop.engine.resources.videos",
+                "desktop.engine.resources.tex_share",
+                "desktop.engine.performance.title",
+                "desktop.efmr.perf.costs",
+                "desktop.efmr.perf.compareTitle",
             ],
         ),
         PageDef::game("engine-matches", |_, window, cx| cx.new(|cx| matches::MatchesPage::new(window, cx)).into())

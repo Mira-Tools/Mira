@@ -3,22 +3,21 @@
 use std::{sync::Arc, time::Duration};
 
 use qaqr_core::{
-    api::efmr::{self, CompareState, Comparison, FrameTimes, Heard, ModNames, Performance},
+    api::efmr::{self, Comparison, Heard, ModNames, Performance},
     error::Result,
     task,
 };
 use qaqr_ui::prelude::*;
-use qaqr_ui_extras::efmr_diagnostics::DiagnosticsPanel;
+use qaqr_ui_extras::{
+    efmr_diagnostics::DiagnosticsPanel,
+    performance::{self, Cost},
+};
 
 use super::{LOOK, follow, keep, notice, placeholder, said, text};
 use crate::{chrome, say, state::OverlayState, view::Page};
 
 /// Mods that are listed, the most expensive first.
 const LISTED: usize = 8;
-/// More than this part of the memory in use makes the game load again and again.
-const FULL: f64 = 0.95;
-/// A hitch of longer ago says little about now.
-const RECENT: f64 = 60.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Part {
@@ -38,17 +37,6 @@ pub struct DiagnosticsPage {
     comparing: bool,
     revision: u64,
     _follow: Task<()>,
-}
-
-fn stat(label: String, value: String, tokens: &Tokens) -> Div {
-    div()
-        .flex_1()
-        .min_w(px(84.))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(div().text_size(text::SMALL).text_color(tokens.fg3).child(label))
-        .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(value))
 }
 
 impl DiagnosticsPage {
@@ -120,84 +108,10 @@ impl DiagnosticsPage {
         [name.name, name.part].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" / ")
     }
 
-    fn numbers(&self, perf: &Performance, tokens: &Tokens) -> SettingGroup {
-        let times = perf.times;
-        if times.frames == 0 {
-            return SettingGroup::new("").child(div().py(px(14.)).flex().justify_center().child(Spinner::new().color(tokens.accent_text)));
-        }
-        let stats = div()
-            .py(px(10.))
-            .flex()
-            .flex_wrap()
-            .gap(px(12.))
-            .child(stat(text("perf.fps"), format!("{:.0}", times.fps), tokens))
-            .child(stat(text("perf.low1"), format!("{:.0}", times.low1), tokens))
-            .child(stat(text("perf.frame"), format!("{:.1} ms", times.median), tokens));
-        let memory = perf.memory;
-        let used = if memory.budget > 0. { memory.usage / memory.budget } else { 0. };
-        let gigabytes = |mebibytes: f64| format!("{:.1}", mebibytes / 1024.);
-        let memory = (memory.budget > 0.).then(|| {
-            let words = t!("desktop.efmr.perf.memoryOf", used = gigabytes(memory.usage), all = gigabytes(memory.budget));
-            InfoRow::new(text("perf.memory"), words).tone(if used > FULL { Tone::Warning } else { Tone::Neutral })
-        });
-        let hitch = perf.hitch.filter(|hitch| hitch.ago < RECENT);
-        let hitch = match hitch {
-            Some(hitch) => t!("desktop.efmr.perf.hitchAgo", ms = format!("{:.0}", hitch.ms), seconds = format!("{:.0}", hitch.ago)),
-            None => text("perf.noHitch"),
-        };
-        let mods = if perf.hidden { text("perf.modsHidden") } else { format!("{:.2} ms", perf.mods.ms) };
-        SettingGroup::new("")
-            .child(stats)
-            .children(memory)
-            .child(InfoRow::new(text("perf.hitch"), hitch))
-            .child(InfoRow::new(text("perf.mods"), mods))
-    }
-
-    fn costs(&self, perf: &Performance, tokens: &Tokens) -> Option<SettingGroup> {
-        let mut costs: Vec<_> = perf.packs.iter().filter(|load| load.ms >= 0.005).collect();
-        costs.sort_by(|a, b| b.ms.total_cmp(&a.ms));
-        costs.truncate(LISTED);
-        (!costs.is_empty() && !perf.hidden).then(|| {
-            let bars = RankBars::new("costs").name_width(px(150.)).format(|value| format!("{value:.2} ms"));
-            let bars = costs.into_iter().fold(bars, |bars, load| bars.row(self.name(&load.path), load.ms));
-            SettingGroup::new(text("perf.costs")).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(div().text_size(text::SMALL).text_color(tokens.fg3).child(text("perf.costsHint")))
-                    .child(bars),
-            )
-        })
-    }
-
-    fn results(shown: FrameTimes, hidden: FrameTimes, tokens: &Tokens) -> Div {
-        let line = |label: String, values: [String; 2]| {
-            let [with, without] = values;
-            div()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .child(div().flex_1().min_w_0().truncate().text_color(tokens.fg2).child(label))
-                .child(div().w(px(92.)).text_right().child(with))
-                .child(div().w(px(92.)).text_right().child(without))
-        };
-        let both = |value: fn(&FrameTimes) -> f64, digits: usize| [shown, hidden].map(|times| format!("{:.digits$}", value(&times)));
-        let more = shown.average - hidden.average;
-        let words = match more {
-            more if more.abs() < 0.05 => text("perf.same"),
-            more if more > 0. => t!("desktop.efmr.perf.slower", ms = format!("{more:.1}")),
-            more => t!("desktop.efmr.perf.faster", ms = format!("{:.1}", -more)),
-        };
-        div()
-            .pb(px(8.))
-            .flex()
-            .flex_col()
-            .child(line(String::new(), [text("perf.withMods"), text("perf.withoutMods")]).text_size(text::SMALL).text_color(tokens.fg3))
-            .child(line(text("perf.fps"), both(|times| times.fps, 0)))
-            .child(line(text("perf.low1"), both(|times| times.low1, 0)))
-            .child(line(text("perf.frameMs"), both(|times| times.average, 1)))
-            .child(div().pt(px(4.)).text_color(tokens.fg2).child(words))
+    fn costs(&self, perf: &Performance) -> Option<SettingGroup> {
+        let costs = perf.packs.iter().map(|load| Cost { name: self.name(&load.path).into(), ms: load.ms });
+        let bars = performance::costs("costs", costs, LISTED, px(150.)).filter(|_| !perf.hidden)?;
+        Some(performance::ranked(text("perf.costs"), text("perf.costsHint"), bars))
     }
 
     fn comparison(&self, compare: &Comparison, tokens: &Tokens, cx: &mut Context<Self>) -> SettingGroup {
@@ -207,19 +121,9 @@ impl DiagnosticsPage {
                 this.send(efmr::compare, |this| this.comparing = false, window, cx);
             },
         ));
-        let results = match (compare.state, compare.shown, compare.hidden) {
-            (CompareState::Done, Some(shown), Some(hidden)) => Some(Self::results(shown, hidden, tokens).into_any_element()),
-            (CompareState::Stopped, ..) => {
-                let reason = compare.reason.as_deref().unwrap_or_default();
-                let known = format!("desktop.efmr.perf.ended.{reason}");
-                let words = if qaqr_core::i18n::exists(&known) { t!(known) } else { text("perf.ended.other") };
-                Some(div().pb(px(8.)).child(Notice::new(Tone::Info, words)).into_any_element())
-            }
-            _ => None,
-        };
         SettingGroup::new(text("perf.compare"))
             .child(SettingRow::new("compare", text("perf.compareTitle")).description(text("perf.compareHint")).control(start))
-            .children(results)
+            .children(performance::comparison(compare, tokens))
     }
 
     fn performance(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -243,8 +147,8 @@ impl DiagnosticsPage {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(self.numbers(&perf, &tokens))
-            .children(self.costs(&perf, &tokens))
+            .child(performance::numbers(&perf, text("perf.mods"), &tokens))
+            .children(self.costs(&perf))
             .child(self.comparison(&perf.compare, &tokens, cx))
             .child(SettingGroup::new("").child(panel))
             .into_any_element()
