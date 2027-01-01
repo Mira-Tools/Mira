@@ -39,7 +39,9 @@ pub(super) fn merge(merge: Merge<'_>) -> Result<PathBuf> {
     let work = Work(merge.folder.join(format!("build-{}", uuid::Uuid::new_v4().simple())));
     let output = work.0.join("out");
     let plan = plan::read(&library, plan::in_order(merge.entries), None)?;
-    let mods: Vec<_> = plan.mods.iter().filter_map(|supply| supply.row(|it| it.bundle == merge.bundle)).collect();
+    // The tools find the bundle of a file that does not say which it is for.
+    let concerned = |it: &plan::Resource| it.bundle.is_empty() || it.bundle == merge.bundle;
+    let mods: Vec<_> = plan.mods.iter().filter_map(|supply| supply.row(concerned)).collect();
     let request = json!({
         "action": "build-bundles", "patch": true, "skipUnboundMods": true, "library": library, "output": output,
         "bundles": [merge.bundle], "mods": mods, "approvedPairs": plan.rivals,
