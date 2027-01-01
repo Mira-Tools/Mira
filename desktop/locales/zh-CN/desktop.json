@@ -898,6 +898,43 @@
       "connecting": "正在连接游戏界面",
       "connectingHint": "一直没有列出时，请回到游戏等几秒，再打开悬浮窗",
       "gone": "游戏界面已变化，列表已刷新，请再试一次"
+    },
+    "perf": {
+      "title": "性能",
+      "log": "日志",
+      "fps": "平均帧率",
+      "low1": "最慢 1% 帧率",
+      "frame": "每帧耗时",
+      "frameMs": "每帧耗时（毫秒）",
+      "memory": "显存",
+      "memoryOf": "{{used}} / {{all}} GB",
+      "hitch": "最近卡顿",
+      "hitchAgo": "{{seconds}} 秒前，{{ms}} 毫秒",
+      "noHitch": "一分钟内没有",
+      "mods": "Mod 每帧占用",
+      "modsHidden": "Mod 已隐藏",
+      "costs": "占用最多的 Mod",
+      "costsHint": "每帧占用处理器的时间，不含显卡",
+      "compare": "开关对比",
+      "compareTitle": "测量全部 Mod 的影响",
+      "compareHint": "窗口会收起约 8 秒，依次测量显示和隐藏 Mod 时的帧率。请先让角色站定，期间不要操作",
+      "compareAction": "开始",
+      "withMods": "显示 Mod",
+      "withoutMods": "隐藏 Mod",
+      "same": "两次测量几乎没有差别",
+      "slower": "显示 Mod 时每帧多用 {{ms}} 毫秒",
+      "faster": "显示 Mod 时每帧少用 {{ms}} 毫秒，多半是画面变化造成的",
+      "ended": {
+        "unfocused": "游戏不在前台，测量已停止",
+        "cancelled": "测量已取消",
+        "switched": "测量期间切换了 Mod 的显示，测量已停止",
+        "reload": "测量期间重载了 Mod，测量已停止",
+        "other": "测量没有完成"
+      },
+      "behind": "游戏没有回到前台，没能开始测量",
+      "panel": "在游戏中显示性能小窗",
+      "panelHint": "在左上角显示帧率、显存和占用最多的 Mod，下次启动游戏时关闭",
+      "absentHint": "启动游戏后可查看帧率、显存和各个 Mod 的占用"
     }
   },
   "hdr": {

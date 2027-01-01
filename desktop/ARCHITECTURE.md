@@ -135,7 +135,7 @@ The free camera shares its rules (`endfield/native_camera.rs`, `CameraProfile`) 
 
 `api/efmr.rs` has what goes beyond the older settings of `api/endfield.rs`. What asks the game all the time answers with `Heard`: EFMR names no features, so a command it refuses as unknown is `Old`, and a page says so instead of failing. `games/endfield/efmr_live.rs` has the commands, and the in-game window asks them only while their page is open (`ui-overlay/src/efmr`).
 
-Leaving a Mod or a part of the interface out of a run is the game's own memory and ends with it. Nothing is renamed or written, unlike the switches of the library. A Mod that others need something of goes together with them, after a question.
+Leaving a Mod or a part of the interface out of a run is the game's own memory and ends with it. Nothing is renamed or written, unlike the switches of the library. A Mod that others need something of goes together with them, after a question. A comparison with and without Mods needs the game in front, so the in-game window hides for it (`overlay/mod_comparison.rs`).
 
 Works of MikuMikuDance are read by `games/mmd.rs` for SPF and EFMR, and `ui-overlay/src/works.rs` is the player and the list of both.
 

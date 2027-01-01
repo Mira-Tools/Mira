@@ -9,6 +9,7 @@ pub mod helper;
 pub mod hotkey_expression;
 pub mod hotkey_translation;
 pub mod keypress;
+pub mod mod_comparison;
 pub mod mod_controls;
 pub mod quick_actions;
 mod spf_activity;

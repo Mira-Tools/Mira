@@ -114,32 +114,39 @@ fn encode(picture: RgbImage) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Hides the in-game window for a moment and answers with a JPEG of the game.
-pub fn take(game_id: &str) -> Result<Vec<u8>> {
-    let game = running_game(game_id)?.with_context(|| t!("overlay.quick.errors.notRunning"))?;
+/// Puts the in-game window out of the way, waits until the game is in front, and brings the window back after `work`.
+pub(super) fn with_game_in_front<T>(process: u32, behind: impl Fn() -> String, work: impl FnOnce(HWND) -> Result<T>) -> Result<T> {
     let (was_visible, was_pinned) = (window::is_visible(), window::is_pinned());
-    let _interface = WithoutInterface::start();
     if was_visible {
         window::hide();
     }
-    let picture = (|| {
+    let answer = (|| {
         let since = Instant::now();
         // SAFETY: the call has no conditions.
         let mut front = unsafe { GetForegroundWindow() };
-        while !is_of(front, game.pid) {
-            ensure!(since.elapsed() < PATIENCE, t!("desktop.overlay.cover.behind"));
+        while !is_of(front, process) {
+            ensure!(since.elapsed() < PATIENCE, behind());
             std::thread::sleep(Duration::from_millis(50));
             // SAFETY: as above.
             front = unsafe { GetForegroundWindow() };
         }
-        std::thread::sleep(SETTLES);
-        grab(front).and_then(encode)
+        work(front)
     })();
     if was_visible && !window::is_visible() {
         window::toggle();
         window::set_pinned(was_pinned);
     }
-    picture
+    answer
+}
+
+/// Hides the in-game window for a moment and answers with a JPEG of the game.
+pub fn take(game_id: &str) -> Result<Vec<u8>> {
+    let game = running_game(game_id)?.with_context(|| t!("overlay.quick.errors.notRunning"))?;
+    let _interface = WithoutInterface::start();
+    with_game_in_front(game.pid, || t!("desktop.overlay.cover.behind"), |front| {
+        std::thread::sleep(SETTLES);
+        grab(front).and_then(encode)
+    })
 }
 
 #[cfg(test)]

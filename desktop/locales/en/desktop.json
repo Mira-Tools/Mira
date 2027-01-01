@@ -124,6 +124,43 @@
       "connecting": "Connecting to the interface of the game",
       "connectingHint": "If nothing shows up, return to the game for a few seconds and open this window again",
       "gone": "The interface has changed and the list was refreshed. Try again"
+    },
+    "perf": {
+      "title": "Performance",
+      "log": "Log",
+      "fps": "Average FPS",
+      "low1": "Slowest 1%",
+      "frame": "Frame time",
+      "frameMs": "Frame time (ms)",
+      "memory": "Graphics memory",
+      "memoryOf": "{{used}} / {{all}} GB",
+      "hitch": "Last hitch",
+      "hitchAgo": "{{seconds}} s ago, {{ms}} ms",
+      "noHitch": "None within a minute",
+      "mods": "Mods per frame",
+      "modsHidden": "Mods are hidden",
+      "costs": "Most expensive Mods",
+      "costsHint": "Time on the processor in each frame, without the graphics card",
+      "compare": "With and without Mods",
+      "compareTitle": "Measure what all Mods cost",
+      "compareHint": "This window hides for about 8 seconds while the game is measured with and without Mods. Stand still meanwhile",
+      "compareAction": "Start",
+      "withMods": "With Mods",
+      "withoutMods": "Without",
+      "same": "There is almost no difference",
+      "slower": "With Mods each frame takes {{ms}} ms more",
+      "faster": "With Mods each frame takes {{ms}} ms less, most likely because the scene changed",
+      "ended": {
+        "unfocused": "The game was no longer in front, so the measurement stopped",
+        "cancelled": "The measurement was cancelled",
+        "switched": "The Mods were shown or hidden meanwhile, so the measurement stopped",
+        "reload": "The Mods were reloaded meanwhile, so the measurement stopped",
+        "other": "The measurement did not finish"
+      },
+      "behind": "The game did not come to the front, so nothing was measured",
+      "panel": "Show a small panel in the game",
+      "panelHint": "Frame rate, graphics memory and the most expensive Mods in the top left corner, until the game ends",
+      "absentHint": "Start the game to see its frame rate, memory and what each Mod costs"
     }
   }
 }

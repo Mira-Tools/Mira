@@ -7,6 +7,7 @@ use crate::{
         control_pipe::{Control, ControlError, Failure},
         efmr_control, efmr_live as live, efmr_motion, service,
     },
+    overlay::mod_comparison,
     prelude::*,
     system::files,
 };
@@ -16,8 +17,8 @@ pub use crate::games::{
         FileFault,
         control_pipe::ControlStatus,
         efmr_live::{
-            Layer, LayerChange, Layers, LayersState, Motion, MotionCommand, Need, Pack, Packs,
-            Phase, Switched,
+            CompareState, Comparison, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, Motion, MotionCommand, Need, Pack, Packs,
+            PerfCommand, Performance, Phase, Switched,
         },
         efmr_motion::{MotionField, MotionSettings, MotionValue},
         efmr_names::{ModName, ModNames},
@@ -173,6 +174,22 @@ pub fn change_layers(change: &LayerChange) -> Result<()> {
             _ => error.into(),
         })
     })
+}
+
+/// How the game runs and what its Mods take of it. It starts to measure with the first question.
+pub fn performance() -> Heard<Performance> {
+    heard(live::performance_if_free(&control()))
+}
+
+/// Shows the small panel in the game, or hides it.
+pub fn show_panel(on: bool) -> Result<Performance> {
+    let command = if on { PerfCommand::Show } else { PerfCommand::Hide };
+    operation_log::run("efmr:performance", command, || Ok(live::measure(&control(), command)?))
+}
+
+/// Measures the scene with the Mods and without them, which takes eight seconds. The in-game window hides meanwhile.
+pub fn compare() -> Result<Performance> {
+    operation_log::run("efmr:performance", PerfCommand::Compare, || mod_comparison::run(&control()))
 }
 
 #[cfg(test)]

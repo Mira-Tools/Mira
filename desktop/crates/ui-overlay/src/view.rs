@@ -8,13 +8,12 @@ use qaqr_core::{
 };
 use qaqr_ui::prelude::*;
 use qaqr_ui_arknights::{ArknightsPage, CompactOptions};
-use qaqr_ui_extras::efmr_diagnostics::DiagnosticsPanel;
 
 use crate::{
     chrome::{self, DOCK, DockItem},
     controls::ControlsPage,
     dlss5::Dlss5Page,
-    efmr::{MotionPage as EfmrMotionPage, SessionPage},
+    efmr::{DiagnosticsPage as EfmrDiagnosticsPage, MotionPage as EfmrMotionPage, SessionPage},
     mods::ModsPage,
     presets::PresetsPage,
     settings::SettingsPage,
@@ -66,7 +65,7 @@ struct Pages {
     spf_diagnostics: Option<Entity<SpfDiagnosticsPage>>,
     dlss5: Option<Entity<Dlss5Page>>,
     session: Option<Entity<SessionPage>>,
-    diagnostics: Option<Entity<DiagnosticsPanel>>,
+    diagnostics: Option<Entity<EfmrDiagnosticsPage>>,
     settings: Option<Entity<SettingsPage>>,
 }
 
@@ -215,8 +214,9 @@ impl OverlayView {
         if !has_efmr(cx) {
             return;
         }
-        let panel = self.pages.diagnostics.get_or_insert_with(|| DiagnosticsPanel::shared(cx));
-        panel.update(cx, |panel, cx| panel.refresh(cx));
+        if let Some(page) = &self.pages.diagnostics {
+            page.update(cx, |page, cx| page.read(cx));
+        }
     }
 
     /// Escape goes back one step, and from the library to the game.
@@ -308,18 +308,8 @@ impl OverlayView {
                 page.clone().into_any_element()
             }
             Page::Diagnostics => {
-                let mark = icon(Lucide::Activity, px(22.), cx.tokens().accent_text);
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(chrome::header(mark, t!("desktop.efmr.diagnostics.title").into(), "EFMR".into(), &state, cx))
-                    .child(
-                        div().flex_1().min_h_0().child(ScrollArea::new("efmr-diagnostics").child(
-                            div().px(px(14.)).pt(px(4.)).pb(DOCK + px(14.)).children(self.pages.diagnostics.clone()),
-                        )),
-                    )
-                    .into_any_element()
+                let page = self.pages.diagnostics.get_or_insert_with(|| cx.new(|cx| EfmrDiagnosticsPage::new(state, cx)));
+                page.clone().into_any_element()
             }
             Page::Settings => {
                 let page = self.pages.settings.get_or_insert_with(|| cx.new(|cx| SettingsPage::new(state, cx)));

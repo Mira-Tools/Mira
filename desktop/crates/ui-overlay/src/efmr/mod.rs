@@ -1,5 +1,6 @@
 //! EFMR of Endfield while playing. Each page asks the game itself, and only while it is open.
 
+mod diagnostics;
 mod motion;
 mod session;
 
@@ -8,7 +9,7 @@ use std::time::Duration;
 use qaqr_core::{api::efmr::Heard, task};
 use qaqr_ui::prelude::*;
 
-pub use self::{motion::MotionPage, session::SessionPage};
+pub use self::{diagnostics::DiagnosticsPage, motion::MotionPage, session::SessionPage};
 
 const LOOK: Duration = Duration::from_secs(1);
 /// While something moves on the page.

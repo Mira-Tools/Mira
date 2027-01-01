@@ -615,7 +615,8 @@ impl Control {
         self.process().is_some()
     }
 
-    fn process(&self) -> Option<u32> {
+    /// The game's process.
+    pub(crate) fn process(&self) -> Option<u32> {
         self.overrides.process.unwrap_or_else(|| self.spec.game_process(&self.root))
     }
 

@@ -1,11 +1,13 @@
-//! What the running EFMR can do beside the controls of Mods: performances, switching Mods for this run, and
-//! parts of the game's interface
-//! (`native/efmr/docs/control.md`). An older one refuses a command it does not know, which [`is_missing`] tells.
+//! What the running EFMR can do beside the controls of Mods: performances, switching Mods for this run, parts of the
+//! game's interface, and how fast it runs (`native/efmr/docs/control.md`). An older one refuses a command it does not
+//! know, which [`is_missing`] tells.
+
+use std::time::{Duration, Instant};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use super::{
-    control_pipe::{Connection, Control, ControlError, ReloadReply},
+    control_pipe::{Connection, Control, ControlError, Failure, ReloadReply},
     efmr_said as said,
 };
 use crate::{games::mmd::MotionSet, prelude::*, support::js};
@@ -288,10 +290,150 @@ pub fn change_layers(control: &Control, change: &LayerChange) -> Answer<()> {
     control.session(|connection| done(control, connection, &["layers", verb, &layers]))
 }
 
+// ---- How fast it runs ----
+
+/// Milliseconds of the game's own frames and the rates that follow from them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FrameTimes {
+    pub frames: u32,
+    pub average: f64,
+    pub median: f64,
+    pub p99: f64,
+    pub fps: f64,
+    /// Of the slowest hundredth of the frames.
+    pub low1: f64,
+}
+
+/// The last frame that took much longer than the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Hitch {
+    pub ms: f64,
+    /// Seconds since then.
+    pub ago: f64,
+}
+
+/// MiB of graphics memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct VideoMemory {
+    pub usage: f64,
+    /// What Windows grants the game at the moment.
+    pub budget: f64,
+}
+
+/// What Mods take of each frame on the processor.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Load {
+    /// The pack. Nothing for all of them together.
+    pub path: String,
+    pub ms: f64,
+    pub draws: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompareState {
+    #[default]
+    Idle,
+    Running,
+    Done,
+    Stopped,
+}
+
+/// The same scene with the Mods and without them.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Comparison {
+    pub state: CompareState,
+    /// Seconds left of the half that is measured.
+    pub remaining: f64,
+    /// Why it was stopped: `unfocused`, `cancelled`, `switched` or `reload`.
+    pub reason: Option<String>,
+    pub shown: Option<FrameTimes>,
+    pub hidden: Option<FrameTimes>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Performance {
+    /// The small panel shows in the game.
+    pub panel: bool,
+    /// Every Mod is hidden.
+    pub hidden: bool,
+    /// Without frames in the first answer, which starts the measurement. It goes on for ten seconds after each.
+    #[serde(flatten)]
+    pub times: FrameTimes,
+    pub hitch: Option<Hitch>,
+    pub memory: VideoMemory,
+    pub mods: Load,
+    /// At most 32, the most expensive first.
+    pub packs: Vec<Load>,
+    pub compare: Comparison,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PerfCommand {
+    Show,
+    Hide,
+    /// Takes seven seconds and works only with the game in front.
+    Compare,
+    Cancel,
+}
+
+pub fn performance(control: &Control) -> Answer<Performance> {
+    control.call("perf", &[])
+}
+
+/// Nothing while another request has the pipe.
+pub fn performance_if_free(control: &Control) -> Answer<Option<Performance>> {
+    control.call_if_free("perf", &[])
+}
+
+pub fn measure(control: &Control, command: PerfCommand) -> Answer<Performance> {
+    let word = match command {
+        PerfCommand::Show => "show",
+        PerfCommand::Hide => "hide",
+        PerfCommand::Compare => "compare",
+        PerfCommand::Cancel => "cancel",
+    };
+    control.call("perf", &[word])
+}
+
+/// Between two questions of a comparison.
+pub(crate) const STEP: Duration = Duration::from_millis(100);
+
+/// Measures the scene with the Mods and without them and answers when that has ended, also when something stopped it.
+/// The game has to be in front, which EFMR notices a moment later.
+pub(crate) fn compare(control: &Control, step: Duration) -> Result<Performance> {
+    const PATIENCE: Duration = Duration::from_secs(3);
+    /// Both halves take seven seconds.
+    const LONGEST: Duration = Duration::from_secs(25);
+    let since = Instant::now();
+    while let Err(error) = measure(control, PerfCommand::Compare) {
+        if error.remote() != Some("unavailable") {
+            return Err(error.into());
+        }
+        ensure!(since.elapsed() < PATIENCE, t!("desktop.efmr.perf.behind"));
+        std::thread::sleep(step);
+    }
+    loop {
+        std::thread::sleep(step * 4);
+        let performance = performance(control)?;
+        if performance.compare.state != CompareState::Running {
+            return Ok(performance);
+        }
+        ensure!(since.elapsed() < LONGEST, control.spec.error(Failure::Timeout));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{super::efmr_control::SPEC, *};
-    use crate::games::endfield::control_pipe::{Failure, tests::{Answer as Reply, FakePipe}};
+    use crate::games::endfield::control_pipe::tests::{Answer as Reply, FakePipe};
 
     /// Answers each command with a reply, others as an older runtime does.
     fn serve(answers: &[(&str, Value)]) -> FakePipe {
@@ -309,7 +451,7 @@ mod tests {
     fn an_older_runtime_is_told_apart_from_one_that_refuses() {
         let old = serve(&[("pack", json!({ "ok": false, "error": "not_ready" }))]);
         let control = old.control(&SPEC);
-        for missing in [motion(&control).map(drop), layers(&control).map(drop)] {
+        for missing in [motion(&control).map(drop), layers(&control).map(drop), performance(&control).map(drop)] {
             assert!(is_missing(&missing.unwrap_err()));
         }
         // The pipe takes a moment to be free again.
@@ -409,5 +551,46 @@ mod tests {
         assert_eq!(change_layers(&control, &LayerChange::Show(vec![9])).unwrap_err().remote(), Some("not_found"));
         let waiting = serve(&[("layers", json!({ "state": "connecting", "complete": true, "layers": [] }))]);
         assert_eq!(layers(&waiting.control(&SPEC)).unwrap().state, LayersState::Connecting);
+    }
+
+    #[test]
+    fn a_comparison_waits_for_the_game_and_for_its_end() {
+        let mut asked = 0;
+        let pipe = FakePipe::serve(move |request| {
+            asked += 1;
+            let state = |state: &str| json!({ "ok": true, "compare": { "state": state, "shown": { "fps": 119 } } });
+            Reply::Json(match (request.arguments.first().map(String::as_str), asked) {
+                (Some("compare"), 1) => json!({ "ok": false, "error": "unavailable" }),
+                (Some("compare"), _) | (None, ..4) => state("running"),
+                _ => state("done"),
+            })
+        });
+        let found = compare(&pipe.control(&SPEC), Duration::from_millis(5)).unwrap();
+        assert_eq!((found.compare.state, found.compare.shown.unwrap().fps), (CompareState::Done, 119.));
+        assert_eq!(pipe.requests(), ["perf compare", "perf compare", "perf", "perf"]);
+        let old = serve(&[]);
+        assert!(compare(&old.control(&SPEC), Duration::from_millis(5)).is_err());
+    }
+
+    #[test]
+    fn the_numbers_of_the_panel_and_a_comparison_are_read() {
+        let times = json!({ "frames": 358, "average": 8.4, "median": 8.3, "p99": 12, "fps": 119, "low1": 88 });
+        let pipe = serve(&[
+            ("perf", json!({ "panel": true, "hidden": false, "seconds": 9.99, "frames": 1190, "average": 8.395, "median": 8.31,
+                "p99": 12.02, "fps": 119.1, "low1": 83.2, "hitch": { "ms": 45.1, "ago": 12.3 },
+                "memory": { "usage": 10035.2, "budget": 15257.6, "peak": 10240 }, "mods": { "ms": 1.236, "draws": 312 },
+                "packs": [{ "path": "Mods\\Role\\Coat", "ms": 0.41, "draws": 42 }],
+                "compare": { "state": "done", "part": null, "remaining": 0, "reason": null, "shown": times.clone(), "hidden": times } })),
+            ("perf show", json!({ "panel": true })),
+            ("perf compare", json!({ "ok": false, "error": "unavailable" })),
+        ]);
+        let control = pipe.control(&SPEC);
+        let found = performance_if_free(&control).unwrap().unwrap();
+        assert_eq!((found.times.frames, found.times.low1, found.hitch.unwrap().ms), (1190, 83.2, 45.1));
+        assert_eq!((found.packs[0].path.as_str(), found.mods.draws, found.compare.state), ("Mods\\Role\\Coat", 312., CompareState::Done));
+        assert_eq!(found.compare.hidden.unwrap().frames, 358);
+        let started = measure(&control, PerfCommand::Show).unwrap();
+        assert!(started.panel && started.times.frames == 0 && started.hitch.is_none());
+        assert_eq!(measure(&control, PerfCommand::Compare).unwrap_err().remote(), Some("unavailable"));
     }
 }
