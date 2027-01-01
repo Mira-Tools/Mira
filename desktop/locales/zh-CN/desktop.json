@@ -2384,6 +2384,9 @@
       "foreign": "游戏目录里已有不是由 Mira 安装的 HDR 插件，Mira 不会改动它。想在这里管理，请先把它移走",
       "auto": "Windows 自动 HDR 也对鸣潮开启了，两者同时生效会让画面过亮",
       "autoOff": "关闭自动 HDR",
+      "confirmTitle": "开启 HDR？",
+      "confirmDetail": "Windows 自动 HDR 现在对鸣潮开启。两者同时生效会让画面过亮，所以会一并关闭，只影响鸣潮。",
+      "confirm": "开启",
       "switchedOffThere": "ReShade 里停用了这个插件，请按 Home 打开 ReShade，在「插件」页重新启用",
       "search": {
         "watching": "还没有识别当前版本的画面。进入游戏跑动一会儿，下次启动时就是 HDR",

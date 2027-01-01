@@ -56,6 +56,23 @@ impl HdrPart {
         act(self, "switch", work, done, cx);
     }
 
+    /// Switching it on also changes a setting of Windows for the game, where that would make HDR of the picture too.
+    fn ask(&mut self, enabled: bool, auto_hdr: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !enabled || !auto_hdr {
+            self.set_enabled(enabled, cx);
+            return;
+        }
+        let part = cx.weak_entity();
+        Question::new(text("hdr.confirmTitle"))
+            .detail(text("hdr.confirmDetail"))
+            .action(text("hdr.confirm"))
+            .then(window, cx, move |_, cx| {
+                let _ = part.update(cx, |part, cx| part.set_enabled(true, cx));
+            });
+        // The switch goes back until it is settled.
+        cx.notify();
+    }
+
     fn update_fork(&mut self, cx: &mut Context<Self>) {
         let work = updates::perform("hdr", wuwa::wuwa_hdr_update_fork, cx);
         let done = |part: &mut Self, update: WuwaHdrUpdate, cx: &mut Context<Self>| {
@@ -138,9 +155,10 @@ impl Render for HdrPart {
             return group.child(row.description(text("hdr.needsDx12")).control(open));
         }
         let locked = self.busy(cx) || status.foreign || status.available.is_none() && !status.enabled;
+        let auto_hdr = status.auto_hdr;
         let switch = Switch::new("hdr", status.enabled)
             .disabled(locked)
-            .on_change(cx.listener(|part, on: &bool, _, cx| part.set_enabled(*on, cx)));
+            .on_change(cx.listener(move |part, on: &bool, window, cx| part.ask(*on, auto_hdr, window, cx)));
         let row = row.description(text("hdr.hint")).when(self.acting.is("switch"), |row| row.control(Spinner::new()));
         let notes = self.notes(&status, cx);
         group
