@@ -51,7 +51,7 @@ impl Tools for Real {
             "explicit-resources-v1",
             "serve-all-v1",
             "skeleton-check-v1",
-            "incremental-bundle-build-v9",
+            "incremental-bundle-build-v10",
             "bundle-variants-v1",
             "launch-state-v1",
             "texture-store-v1",

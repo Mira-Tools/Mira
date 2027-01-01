@@ -173,7 +173,7 @@ impl Stand {
 
 impl Tools for Stand {
     fn capabilities(&self) -> Vec<&'static str> {
-        let mut all = vec!["manifest-error-v1", "explicit-resources-v1", "incremental-bundle-build-v9", "launch-state-v1"];
+        let mut all = vec!["manifest-error-v1", "explicit-resources-v1", "incremental-bundle-build-v10", "launch-state-v1"];
         if self.0.lock().unwrap().enlarges {
             all.extend(["enhance-v1", "texture-store-v1", "texture-hd-v1"]);
         }
@@ -860,7 +860,7 @@ fn a_launch_does_the_work_of_what_changed() {
     assert_eq!((builds(), first.bundle_count, first.resource_count), (1, 1, 3));
     let state: Value = serde_json::from_slice(&fs::read(fixture.bundles.join(".qaqr-build-state.json")).unwrap()).unwrap();
     assert_eq!(state["schemaVersion"], 3);
-    assert_eq!(state["buildGeneration"], "incremental-bundle-build-v9");
+    assert_eq!(state["buildGeneration"], "incremental-bundle-build-v10");
     assert_eq!(state["resourceFingerprint"], current_plan().unwrap().fingerprint());
     assert_eq!(state["skippedMods"][0]["error"], "cannot be read");
     assert!(state.get("building").is_none());

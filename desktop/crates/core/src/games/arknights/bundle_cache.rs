@@ -99,7 +99,7 @@ pub fn evaluate(state: Option<&BuildState>, target: &Target) -> Verdict {
         Regex::new(r"^incremental-bundle-build-v[4-8](?:\+stock)?(?:\+[0-9a-f]{16})?$").expect("a valid pattern")
     });
     static V9: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^incremental-bundle-build-v9(?:\+stock)?(?:\+[0-9a-f]{16})?$").expect("a valid pattern")
+        Regex::new(r"^incremental-bundle-build-v(?:9|10)(?:\+stock)?(?:\+[0-9a-f]{16})?$").expect("a valid pattern")
     });
     let Some(state) = state else { return Verdict::default() };
     let previous = match state.schema_version {
@@ -115,7 +115,8 @@ pub fn evaluate(state: Option<&BuildState>, target: &Target) -> Verdict {
         || (previous == SCHEMA_2_GENERATION && next == V2)
         || ((V3.is_match(next) || V4.is_match(next)) && (previous == V2 || V3.is_match(previous)))
         || (V4.is_match(next) && V4.is_match(previous))
-        // v9 stores textures in another way, so nothing from before it is kept.
+        // v9 stores textures in another way, so nothing from before it is kept. v10 stores enlarged
+        // ones so that the game can read them, and the tools make just the bundles with such anew.
         || (V9.is_match(next) && V9.is_match(previous));
     let repairable = state.skipped_mods.iter().flatten().any(|skipped| !skipped.is_left_out());
     let complete = state.skipped_mods.as_ref().is_none_or(Vec::is_empty);
@@ -238,6 +239,8 @@ mod tests {
             // v8 checks Spine overrides per bundle. Keep unrelated cached bundles.
             (plus(stock(7), "+0123456789abcdef"), plus(stock(8), "+0123456789abcdef")),
             (plus(stock(9), "+0123456789abcdef"), version(9)),
+            // The tools tell by each bundle whether the game can read its enlarged pages.
+            (version(9), version(10)),
         ] {
             assert_eq!(verdict(&record(&from, 0, 0, Vec::new()), &to), (true, false));
         }
