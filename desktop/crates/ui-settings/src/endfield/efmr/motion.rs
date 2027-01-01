@@ -1,5 +1,7 @@
 //! How performances play, and the folder they are in. They are played from the in-game window.
 
+use std::time::Duration;
+
 use qaqr_core::{
     api::efmr::{self, MotionField, MotionSets, MotionSettings, MotionValue},
     i18n, task,
@@ -107,7 +109,11 @@ impl MotionPage {
             })
             .detach();
         }));
-        let group = SettingGroup::new(text("works")).description(text("worksHint")).child(place);
+        let again = IconButton::new("works-again", Lucide::RefreshCw, text("again")).on_click(cx.listener(|page, _, _, cx| {
+            page.efmr.update(cx, |efmr, cx| efmr.hand_over_motion(Duration::ZERO, cx));
+            page.read(cx);
+        }));
+        let group = SettingGroup::new(text("works")).description(text("worksHint")).action(again).child(place);
         let Some(MotionSets { sets: works, .. }) = &self.works else { return group.child(placeholder_rows(2)) };
         if works.is_empty() {
             return group.child(EmptyState::new(Lucide::Music, text("none")).detail(text("noneHint")));

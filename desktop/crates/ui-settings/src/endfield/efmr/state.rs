@@ -6,7 +6,7 @@ use std::time::Duration;
 use qaqr_core::{
     api::{
         desktop,
-        efmr::{self, FileFault, MotionField, MotionSettings, MotionValue},
+        efmr::{self, FileFault, MotionField, MotionReload, MotionSettings, MotionValue},
         endfield::{
             self, CameraField, CameraSettings, CameraValue, EfmrStatus, NativeOptions, OptionField, ProfileChange,
         },
@@ -28,6 +28,8 @@ use crate::{
 
 /// How often a game that has yet to read changes is asked whether it still runs.
 const LOOK: Duration = Duration::from_secs(4);
+/// Settings of performances that follow each other quickly are handed over together.
+const SETTLES: Duration = Duration::from_millis(300);
 /// One message for a row of changes.
 const SAVED: &str = "efmr-saved";
 
@@ -36,6 +38,7 @@ pub struct Efmr {
     options: Outbox<OptionField, String>,
     camera: Outbox<CameraField, CameraValue>,
     motion: Outbox<MotionField, Option<MotionValue>>,
+    handing: Option<Task<()>>,
     /// The running game has not read the last changes.
     waiting: bool,
     looking: bool,
@@ -56,6 +59,7 @@ impl Efmr {
                 options: Outbox::default(),
                 camera: Outbox::default(),
                 motion: Outbox::default(),
+                handing: None,
                 waiting: false,
                 looking: false,
                 reloading: false,
@@ -103,7 +107,29 @@ impl Efmr {
 
     /// `None` goes back to EFMR's own value.
     pub fn set_motion(&mut self, field: MotionField, value: Option<MotionValue>, cx: &mut Context<Self>) {
-        send(self, [(field, value)], cx);
+        self.set_motions([(field, value)], cx);
+    }
+
+    pub fn set_motions(&mut self, changes: impl IntoIterator<Item = (MotionField, Option<MotionValue>)>, cx: &mut Context<Self>) {
+        send(self, changes, cx);
+    }
+
+    /// Has the running game read the settings of performances and their folder, without the Mods where it can.
+    pub fn hand_over_motion(&mut self, after: Duration, cx: &mut Context<Self>) {
+        self.handing = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let answer = task::attempt(efmr::reload_motion).await;
+            let _ = this.update(cx, |this, cx| {
+                let toast = match answer {
+                    Ok(MotionReload::Done) => Toast::new(t!("desktop.efmr.applied")).success(),
+                    Ok(MotionReload::Later) => Toast::new(t!("desktop.efmr.motion.savedForLater")).success(),
+                    // It takes them over with its Mods, as it does everything else.
+                    Ok(MotionReload::WithScripts) => return this.saved(Ok(()), cx),
+                    Err(error) => Toast::error(&error),
+                };
+                toast.key(SAVED).show(cx);
+            });
+        }));
     }
 
     /// Writes settings that have a file of their own, and keeps what they are then.
@@ -308,8 +334,13 @@ impl Sends<MotionField, Option<MotionValue>> for Efmr {
         Box::new(|changes| efmr::set_motion(&changes))
     }
     fn delivered(&mut self, answer: Result<MotionSettings>, cx: &mut Context<Self>) {
-        let answer = answer.map(|motion| self.change(cx, |status| status.motion = Some(motion)));
-        self.saved(answer, cx);
+        match answer {
+            Ok(motion) => {
+                self.change(cx, |status| status.motion = Some(motion));
+                self.hand_over_motion(SETTLES, cx);
+            }
+            Err(error) => self.saved(Err(error), cx),
+        }
     }
 }
 

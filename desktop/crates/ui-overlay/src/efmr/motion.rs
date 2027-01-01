@@ -3,7 +3,7 @@
 use std::{rc::Rc, time::Duration};
 
 use qaqr_core::{
-    api::efmr::{self, Heard, Motion, MotionCommand, MotionField, MotionSet, MotionSettings, MotionValue, Phase},
+    api::efmr::{self, Heard, Motion, MotionCommand, MotionField, MotionReload, MotionSet, MotionSettings, MotionValue, Phase},
     error::Result,
     task,
 };
@@ -19,7 +19,7 @@ use crate::{
 
 const TEXTS: &str = "desktop.efmr.motion";
 /// Changes that follow each other quickly are handed over together.
-const SETTLES: Duration = Duration::from_millis(600);
+const SETTLES: Duration = Duration::from_millis(300);
 
 pub struct MotionPage {
     state: Entity<OverlayState>,
@@ -155,7 +155,7 @@ impl MotionPage {
         .detach();
     }
 
-    /// Has the game read its settings and the folder again, which takes it a moment.
+    /// Has the game read its settings and the folder again. An older EFMR reads its scripts with them.
     fn hand_over(&mut self, after: Duration, window: &mut Window, cx: &mut Context<Self>) {
         self.handing = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(after).await;
@@ -163,7 +163,11 @@ impl MotionPage {
                 this.applying = true;
                 cx.notify();
             });
-            let answer = task::attempt(efmr::reload).await;
+            let answer = task::attempt(|| match efmr::reload_motion()? {
+                MotionReload::WithScripts => efmr::reload(),
+                MotionReload::Later | MotionReload::Done => Ok(()),
+            });
+            let answer = answer.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.applying = false;
                 if let Err(error) = answer {

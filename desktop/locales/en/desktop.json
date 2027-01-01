@@ -37,9 +37,9 @@
       "notRunning": "Start the game to play them here",
       "stopped": "Could not play: {{reason}}",
       "works": "My motions",
-      "worksHint": "One folder for each, with its VMD motion, camera and music. Reload the Mods after adding one",
+      "worksHint": "One folder for each, with its VMD motion, camera and music. Refresh the list after adding one",
       "none": "No motions yet",
-      "noneHint": "Put folders with VMD motions into the motion folder and reload the Mods",
+      "noneHint": "Put folders with VMD motions into the motion folder and refresh",
       "openFolder": "Open folder",
       "search": "Search motions",
       "again": "Read the folder again",
@@ -110,7 +110,8 @@
         "broken": "The file is incomplete or damaged",
         "file": "{{file}}: {{text}}"
       },
-      "gone": "This motion is no longer in the motion folder"
+      "gone": "This motion is no longer in the motion folder",
+      "savedForLater": "Saved. It takes effect when the game starts"
     },
     "layers": {
       "hint": "The names are the ones inside the game. Switch them off one by one to see what they are. Open the bag or map and refresh for more",

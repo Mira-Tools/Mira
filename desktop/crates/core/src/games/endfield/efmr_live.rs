@@ -117,6 +117,17 @@ pub fn play(control: &Control, command: MotionCommand) -> Answer<Motion> {
         .map(Motion::told)
 }
 
+/// Has the game read the settings of performances and their folder again. The scripts stay, and so does what plays. It
+/// answers before the folder is read. An EFMR from before this takes it for a mistake.
+pub fn reload_motion(control: &Control) -> Answer<()> {
+    control.session(|connection| done(control, connection, &["motion", "reload"]))
+}
+
+/// The running EFMR knows the command and not this use of it.
+pub fn is_unread(error: &ControlError) -> bool {
+    is_missing(error) || error.remote() == Some("malformed")
+}
+
 // ---- Mods of this run ----
 
 /// A folder with scripts the game has loaded, or left out for this run.
@@ -486,6 +497,8 @@ mod tests {
         assert_eq!((state.neighbour(1), state.neighbour(-1)), (Some(1), Some(1)));
         let idle = Motion { current: None, ..state };
         assert_eq!((idle.neighbour(1), idle.neighbour(-1), Motion::default().neighbour(1)), (Some(0), Some(1), None));
+        let older = serve(&[("motion reload", json!({ "ok": false, "error": "malformed" }))]);
+        assert!(reload_motion(&older.control(&SPEC)).is_err_and(|error| is_unread(&error) && !is_missing(&error)));
         let failed = serve(&[("motion", json!({ "phase": "idle", "problem": "no character in the world" }))]);
         assert_eq!(motion(&failed.control(&SPEC)).unwrap().problem.as_deref(), Some("场景里没有可以跳的角色"));
     }

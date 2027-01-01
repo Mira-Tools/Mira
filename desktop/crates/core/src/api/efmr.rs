@@ -82,6 +82,30 @@ pub fn play(command: MotionCommand) -> Result<Motion> {
     operation_log::run("efmr:motion", command, || Ok(live::play(&control(), command)?))
 }
 
+/// What became of settings for performances that were just saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionReload {
+    /// The game does not run. It reads them when it starts.
+    Later,
+    /// The game has them, and what plays goes on.
+    Done,
+    /// The running EFMR is from before this. It reads them with its scripts.
+    WithScripts,
+}
+
+/// Has the running game read the settings of performances and their folder again, and nothing else.
+pub fn reload_motion() -> Result<MotionReload> {
+    let control = control();
+    if !control.is_running() {
+        return Ok(MotionReload::Later);
+    }
+    operation_log::run("efmr:reload-motion", (), || match live::reload_motion(&control) {
+        Ok(()) => Ok(MotionReload::Done),
+        Err(error) if live::is_unread(&error) => Ok(MotionReload::WithScripts),
+        Err(error) => Err(error.into()),
+    })
+}
+
 /// Plays the work of a folder. Its place in the list changes with the folder, so it is looked up first.
 pub fn play_work(id: &str) -> Result<Motion> {
     operation_log::run("efmr:play", json!({ "id": id }), || {
@@ -102,7 +126,7 @@ pub fn motion_settings() -> Option<MotionSettings> {
     service::efmr().motion()
 }
 
-/// Changes how performances play. A running game takes it over on its next reload. `None` goes back to EFMR's own.
+/// Changes how performances play, which a running game takes over with [`reload_motion`]. `None` goes back to EFMR's own.
 pub fn set_motion(changes: &[(MotionField, Option<MotionValue>)]) -> Result<MotionSettings> {
     let keys: Vec<_> = changes.iter().map(|(field, _)| field.key()).collect();
     operation_log::run("settings:efmr-motion", json!({ "keys": keys }), || service::efmr().set_motion(changes))
