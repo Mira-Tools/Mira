@@ -530,7 +530,7 @@ impl SettingsPart for MotionPage {
 
 impl Render for MotionPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(instead) = Engine::instead(&self.engine, cx) {
+        if let Some(instead) = Engine::instead(&self.engine, |status| status.support.motion, COMMAND, cx) {
             return groups().child(instead);
         }
         let engine = self.engine.read(cx);
@@ -545,7 +545,7 @@ impl Render for MotionPage {
             _ => None,
         };
         groups()
-            .children(Engine::notes(&self.engine, &[EngineFile::Stage], |support| support.motion, COMMAND, cx))
+            .children(Engine::notes(&self.engine, &[EngineFile::Stage], COMMAND, cx))
             .child(SettingGroup::new("").child(rows.switch(EngineField::Stage)))
             .children(player)
             .child(self.works(live && on, cx))

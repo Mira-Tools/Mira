@@ -36,6 +36,10 @@ pub use crate::games::{
 pub struct EngineStatus {
     /// The importer is in its folder.
     pub installed: bool,
+    /// The program of the engine is where the game loads it from: in the importer's folder, or the add-on in the game's.
+    pub loadable: bool,
+    /// On Direct3D 12 nothing can be set before the game is known.
+    pub located: bool,
     pub backend: Backend,
     /// What the build for the next start can do.
     pub support: Support,
@@ -43,11 +47,20 @@ pub struct EngineStatus {
     pub folder: PathBuf,
 }
 
+impl EngineStatus {
+    /// Whether the build for the next start does something for a setting.
+    pub fn takes(&self, field: EngineField) -> bool {
+        self.support.takes(field, self.backend)
+    }
+}
+
 /// Nothing for a game without an importer.
 pub fn status(game_id: &str) -> Option<EngineStatus> {
     let engine = Engine::of(game_id)?;
     Some(EngineStatus {
         installed: engine.is_installed(),
+        loadable: engine.is_loadable(),
+        located: engine.is_located(),
         backend: engine.backend,
         support: engine.support(),
         folder: engine.root,

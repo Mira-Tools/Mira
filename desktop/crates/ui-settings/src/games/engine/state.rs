@@ -5,8 +5,8 @@ use std::time::Duration;
 use qaqr_core::{
     api::{
         engine::{
-            self, Applied, CameraCommand, CameraField, CameraSettings, CameraState, CameraValue, EngineField, EngineFile,
-            EngineSettings, EngineStatus, EngineValue, Placed, Saved, Support,
+            self, Applied, Backend, CameraCommand, CameraField, CameraSettings, CameraState, CameraValue, EngineField, EngineFile,
+            EngineSettings, EngineStatus, EngineValue, Placed, Saved,
         },
         endfield::CameraAction,
         install::ComponentSource,
@@ -266,22 +266,13 @@ impl Engine {
         }
     }
 
-    /// What keeps the settings of these files from the game, with what helps. `has` tells whether the build for the next
-    /// start can do it, and `word` is what a running one calls it.
-    pub fn notes(
-        this: &Entity<Self>,
-        files: &[EngineFile],
-        has: fn(Support) -> bool,
-        word: &str,
-        cx: &App,
-    ) -> Option<AnyElement> {
+    /// What keeps the settings of these files from the game, with what helps. `word` is what a running game calls it.
+    pub fn notes(this: &Entity<Self>, files: &[EngineFile], word: &str, cx: &App) -> Option<AnyElement> {
         let engine = this.read(cx);
         let Held { status, settings, .. } = engine.held(cx)?;
         let mut notes = Vec::new();
         let is_open = settings.is_on(EngineField::ControlPipe);
-        if !has(status.support) && !engine.can(word) {
-            notes.push(Notice::new(Tone::Info, text("notes.old")).action(versions_button(text("notes.update"))));
-        } else if engine.live().is_some_and(|live| !word.is_empty() && !live.can(word)) {
+        if engine.live().is_some_and(|live| !word.is_empty() && !live.can(word)) {
             notes.push(Notice::new(Tone::Info, text("notes.oldInGame")));
         } else if let Some(Err(silence)) = &engine.live
             && is_open
@@ -328,20 +319,37 @@ impl Engine {
         (!notes.is_empty()).then(|| div().flex().flex_col().gap(px(8.)).children(notes).into_any_element())
     }
 
-    /// What a page shows before anything was read, or without the importer.
-    pub fn instead(this: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+    /// What a page shows before anything was read, and while nothing on it would do anything. `has` tells whether the
+    /// build for the next start can do it, and `word` is what a running one calls it.
+    pub fn instead(this: &Entity<Self>, has: fn(&EngineStatus) -> bool, word: &str, cx: &App) -> Option<AnyElement> {
         let engine = this.read(cx);
         let status = engine.status.read(cx);
-        match (status.value(), status.failure()) {
-            (Some(held), _) if held.status.installed => None,
-            (Some(_), _) => {
-                let words = t!("desktop.engine.notes.notInstalled", name = importer_name(&engine.game_id));
-                let install = versions_button(text("notes.install")).primary();
-                Some(EmptyState::new(Lucide::PackageOpen, words).action(install).into_any_element())
-            }
-            (None, Some(failure)) => Some(failure.into_any_element()),
-            (None, None) => Some(groups().child(super::super::placeholder_rows(6)).into_any_element()),
-        }
+        let held = match (status.value(), status.failure()) {
+            (Some(held), _) => &held.status,
+            (None, Some(failure)) => return Some(failure.into_any_element()),
+            (None, None) => return Some(groups().child(super::super::placeholder_rows(6)).into_any_element()),
+        };
+        let missing = |name: &str| {
+            let words = t!("desktop.engine.notes.notInstalled", name = name);
+            EmptyState::new(Lucide::PackageOpen, words).action(versions_button(text("notes.install")).primary())
+        };
+        let importer = importer_name(&engine.game_id);
+        let state = if !held.installed {
+            missing(importer)
+        } else if !held.located {
+            let locate = Button::new("locate-game", text("notes.locate")).small().primary();
+            EmptyState::new(Lucide::FolderSearch, text("notes.gameMissing"))
+                .action(locate.on_click(|_, _, cx| session::open(Route::GameSettings(Some("game-paths".into())), cx)))
+        } else if !held.loadable {
+            missing(if held.backend == Backend::Dx12 { "WWMI-DX12" } else { importer })
+        } else if !has(held) && !engine.can(word) {
+            EmptyState::new(Lucide::CircleArrowUp, text("notes.old"))
+                .detail(text("notes.oldHint"))
+                .action(versions_button(text("notes.update")).primary())
+        } else {
+            return None;
+        };
+        Some(state.into_any_element())
     }
 
     /// Uses the free camera of the running game, which answers with how it is then.
@@ -439,10 +447,10 @@ impl CameraHost for Engine {
         Self::bar(this, head, "camera", cx)
     }
     fn instead(this: &Entity<Self>, cx: &App) -> Option<AnyElement> {
-        Self::instead(this, cx)
+        Self::instead(this, |status| status.support.camera, "camera", cx)
     }
     fn above(this: &Entity<Self>, cx: &App) -> Vec<AnyElement> {
-        let notes = Self::notes(this, &[], |support| support.camera, "camera", cx);
+        let notes = Self::notes(this, &[], "camera", cx);
         notes.into_iter().chain(flight(this, cx).map(IntoElement::into_any_element)).collect()
     }
     fn camera(&self, cx: &App) -> Option<CameraSettings> {

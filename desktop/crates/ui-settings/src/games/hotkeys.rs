@@ -262,6 +262,7 @@ impl Render for LoaderHotkeysPage {
         let engine: Vec<_> = engine.collect();
         // Mira's own keys are the same whatever loader runs, so they are on the page of the main one.
         let own = if self.loader == HotkeyLoader::Xxmi { hotkeys::groups(cx) } else { Vec::new() };
-        page.child(common).children(engine).children(self.binds.clone()).children(debug).children(own)
+        let binds = self.binds.clone().filter(|_| keys.engine.is_some());
+        page.child(common).children(engine).children(binds).children(debug).children(own)
     }
 }

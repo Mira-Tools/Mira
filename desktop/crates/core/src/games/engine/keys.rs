@@ -107,20 +107,41 @@ fn of_settings(settings: &EngineSettings, field: EngineField, part: KeyPart, idl
     }
 }
 
-/// `in_wuwa` adds what only works in Wuthering Waves.
+/// The keys this build listens to. `in_wuwa` adds what only works in Wuthering Waves.
 pub fn own(engine: &Engine, in_wuwa: bool) -> Vec<OwnKey> {
-    let settings = settings::read(engine);
-    let mut keys = vec![of_settings(&settings, EngineField::ModsKey, KeyPart::Mods, None)];
+    let (settings, support) = (settings::read(engine), engine.support());
+    let mut keys = Vec::new();
+    if support.control {
+        keys.push(of_settings(&settings, EngineField::ModsKey, KeyPart::Mods, None));
+    }
     if !in_wuwa {
         return keys;
     }
-    keys.push(of_settings(&settings, EngineField::HudKey, KeyPart::Picture, None));
+    if support.takes(EngineField::HudKey, engine.backend) {
+        keys.push(of_settings(&settings, EngineField::HudKey, KeyPart::Picture, None));
+    }
+    if support.camera {
+        keys.extend(of_camera(engine));
+    }
+    let off = (!settings.is_on(EngineField::Stage)).then_some(Idle::MotionOff);
+    if support.motion {
+        keys.extend(MOTION.map(|field| of_settings(&settings, field, KeyPart::Motion, off)));
+    }
+    // An older build would refuse the whole file for one of these.
+    if support.places {
+        keys.push(of_settings(&settings, EngineField::DragKey, KeyPart::Motion, off));
+        keys.extend(STAGE.map(|field| of_settings(&settings, field, KeyPart::Stage, off)));
+    }
+    keys
+}
+
+fn of_camera(engine: &Engine) -> Vec<OwnKey> {
     let camera = camera::ENGINE.keys(&engine.root, None);
     // The keys that start something come first, the others only move the camera.
     let first = [CameraAction::Toggle, CameraAction::Hold];
     let moving = CameraAction::ALL.into_iter().filter(|action| !first.contains(action));
     let known = first.into_iter().chain(moving).filter_map(|action| Some((action, camera.actions.get(&action)?)));
-    keys.extend(known.map(|(action, key)| OwnKey {
+    let keys = known.map(|(action, key)| OwnKey {
         key: EngineKey::Camera(action),
         part: KeyPart::Camera,
         label: camera::label(action),
@@ -132,15 +153,8 @@ pub fn own(engine: &Engine, in_wuwa: bool) -> Vec<OwnKey> {
             (true, true) => None,
         },
         takes_modifiers: false,
-    }));
-    let off = (!settings.is_on(EngineField::Stage)).then_some(Idle::MotionOff);
-    keys.extend(MOTION.map(|field| of_settings(&settings, field, KeyPart::Motion, off)));
-    // An older build would refuse the whole file for one of these.
-    if engine.support().places {
-        keys.push(of_settings(&settings, EngineField::DragKey, KeyPart::Motion, off));
-        keys.extend(STAGE.map(|field| of_settings(&settings, field, KeyPart::Stage, off)));
-    }
-    keys
+    });
+    keys.collect()
 }
 
 /// Saves a key, or none. The camera refuses one that another of its actions has.
@@ -223,13 +237,13 @@ pub fn in_game(engine: &Engine) -> Option<Running> {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::engine, *};
+    use super::{super::tests::newest, *};
     use crate::games::test_files::write;
 
     #[test]
     fn keys_are_listed_with_what_keeps_them_from_working() {
         let folder = tempfile::tempdir().unwrap();
-        let engine = engine(folder.path());
+        let engine = newest(folder.path());
         write(folder.path(), "mira-camera.ini", "[camera]\ntoggle=f7\nhold=f6\n");
         write(folder.path(), "mira-options.ini", "[mira]\nmods_key = ctrl f11\n");
         let keys = own(&engine, true);
@@ -240,10 +254,10 @@ mod tests {
         assert_eq!((key("mira:play").idle, key("mira:play").text.as_str()), (Some(Idle::MotionOff), ""));
         assert!(keys.iter().all(|key| !key.label.contains('.')), "{keys:?}");
         assert_eq!(own(&engine, false).len(), 1);
-        assert!(!keys.iter().any(|key| key.part == KeyPart::Stage || key.key == EngineKey::Setting(EngineField::DragKey)));
-        write(folder.path(), "d3d11.dll", "place_turn_left");
-        let engine = Engine { runtime: Some(folder.path().join("d3d11.dll")), ..engine };
-        let keys = own(&engine, true);
+        // What a build does not listen to is not offered.
+        write(folder.path(), "d3d11.dll", "mira-rigs");
+        let older = own(&Engine { runtime: Some(folder.path().join("d3d11.dll")), ..engine }, true);
+        assert!(older.len() == MOTION.len() && older.iter().all(|key| key.part == KeyPart::Motion));
         assert_eq!(keys.iter().filter(|key| key.part == KeyPart::Stage && !key.label.contains('.')).count(), STAGE.len());
     }
 

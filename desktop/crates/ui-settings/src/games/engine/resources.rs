@@ -46,17 +46,19 @@ impl ResourcesPage {
                     "balanced" | "mods" | "original" => text(&format!("resources.plans.{word}")),
                     size => t!("desktop.engine.resources.plans.size", size = size),
                 });
+                // The add-on got these one after the other.
+                let has = |field| status.takes(field);
                 let plan = settings.word(EngineField::BudgetPlan);
                 group
-                    .child(rows.select(EngineField::BudgetPlan, &plans))
-                    .when(plan == "balanced", |group| group.child(share()))
-                    .when(plan != "original", |group| group.child(rows.switch(EngineField::FollowDistance)))
+                    .when(has(EngineField::BudgetPlan), |group| group.child(rows.select(EngineField::BudgetPlan, &plans)))
+                    .when(has(EngineField::GameShare) && plan == "balanced", |group| group.child(share()))
+                    .when(has(EngineField::FollowDistance) && plan != "original", |group| {
+                        group.child(rows.switch(EngineField::FollowDistance))
+                    })
             }
         };
-        // The limit came to the add-on later than the rest.
-        let limits = settings.backend == Backend::Dx11 || status.support.addon_extras;
         group
-            .when(limits, |group| group.child(rows.choice(EngineField::TextureSize, &sizes)))
+            .when(status.takes(EngineField::TextureSize), |group| group.child(rows.choice(EngineField::TextureSize, &sizes)))
             .child(rows.switch(EngineField::LoadBehind))
     }
 
@@ -84,19 +86,16 @@ impl SettingsPart for ResourcesPage {
 
 impl Render for ResourcesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(instead) = Engine::instead(&self.engine, cx) {
+        let has = |status: &EngineStatus| status.takes(EngineField::LoadBehind) || status.takes(EngineField::Sounds);
+        if let Some(instead) = Engine::instead(&self.engine, has, "", cx) {
             return groups().child(instead);
         }
         let Some(Held { status, settings, .. }) = self.engine.read(cx).held(cx).cloned() else { return groups() };
         let rows = Rows::new(&self.engine, &settings, "resources");
-        let (files, has): (_, fn(_) -> bool) = match status.backend {
-            Backend::Dx11 => ([EngineFile::Video, EngineFile::Media], |support: qaqr_core::api::engine::Support| support.memory),
-            Backend::Dx12 => ([EngineFile::Addon, EngineFile::Media], |_| true),
-        };
-        let media = status.backend == Backend::Dx11 || status.support.media;
+        let file = if status.backend == Backend::Dx12 { EngineFile::Addon } else { EngineFile::Video };
         groups()
-            .children(Engine::notes(&self.engine, &files, has, "", cx))
-            .child(Self::memory(&rows, &settings, &status))
-            .when(media, |page| page.child(Self::media(&rows, &settings)))
+            .children(Engine::notes(&self.engine, &[file, EngineFile::Media], "", cx))
+            .when(status.takes(EngineField::LoadBehind), |page| page.child(Self::memory(&rows, &settings, &status)))
+            .when(status.takes(EngineField::Sounds), |page| page.child(Self::media(&rows, &settings)))
     }
 }

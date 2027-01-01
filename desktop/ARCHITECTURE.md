@@ -154,6 +154,12 @@ Settings are files beside `d3dx.ini`, one table in `settings.rs`: `mira-display.
 - `matches.rs` puts what the engine says about scripts together by Mod. The record of new hashes, `mira-remap.txt`, is held by the running engine, which writes it back: a build with `matches_forget` clears it on request, and with an older one it is only removed while the game is closed.
 - Keys of the engine, of the camera and of the player (`mira-binds.ini`) stand on the importer's page of keys, where `loader_hotkeys.rs` compares all of them. Those of the player name a script by its path, which follows when a Mod or its item moves (`characters/item_moves.rs`). A Mod that is switched off keeps the path it has otherwise.
 
+A page offers only what the build for the next start can do (`Support`). An older one, a missing one and an unknown game folder each have a page of their own instead, `Engine::instead`, and the keys a build does not listen to are not listed.
+
+`run_log.rs` keeps a record of the last twenty runs for a report of a fault, `data/Diagnostics/engine-runs.jsonl`, since the logs of the engine are off. While a game runs it asks the channel for numbers: a full look half a minute after the player is in the world and every five minutes then, and a small one each minute that is only written when the game ends. Names of Mods, files, characters and keys are not even read from the answers. A busy channel is left alone. The diagnostic package takes the file along.
+
+A repaired build in use goes along with the one at hand before a start, as EFMR does: the runtime and the Core of the importers (`xxmi::follow_forks`), `wwmi-dx12` (`follow_fork`) and its HDR. The update on the page does the same when no release is newer than the build that came with the manager. `ownership.json` of `wwmi-dx12` records whose build the files are, because an older one has a digest no package knows any more. Records from before tell it by the number: the fork counts on behind the author's.
+
 HDR of Wuthering Waves (`wuwa/dx12/hdr.rs`) is a RenoDX add-on beside `wwmi-dx12`, off at first. One file goes into the game's folder, and only the one the manager put there is replaced or removed. It tells in `ReShade.ini` whether it knows the shaders of this version of the game.
 
 ## EFMR preview resources

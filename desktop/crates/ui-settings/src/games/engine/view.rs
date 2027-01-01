@@ -23,7 +23,13 @@ pub struct ViewPage {
 
 /// The add-on is from before some of its switches.
 fn is_old(status: &EngineStatus) -> bool {
-    status.backend == Backend::Dx12 && !status.support.addon_extras
+    status.backend == Backend::Dx12 && !status.takes(EngineField::RayTracedMods)
+}
+
+/// A part of the page with the settings this build does something for, or nothing without any.
+fn part(title: &str, rows: impl IntoIterator<Item = Option<SettingRow>>) -> Option<SettingGroup> {
+    let rows: Vec<SettingRow> = rows.into_iter().flatten().collect();
+    (!rows.is_empty()).then(|| SettingGroup::new(text(title)).children(rows))
 }
 
 impl ViewPage {
@@ -31,41 +37,43 @@ impl ViewPage {
         Self { engine: Engine::of(window, cx), hdr: cx.new(|cx| HdrPart::new(window, cx)) }
     }
 
-    fn interface(rows: &Rows<Engine>, settings: &EngineSettings, status: &EngineStatus) -> SettingGroup {
+    fn interface(rows: &Rows<Engine>, settings: &EngineSettings, status: &EngineStatus) -> Option<SettingGroup> {
+        let has = |field| status.takes(field);
         let key = settings.key(EngineField::HudKey);
-        let hide = SettingRow::new("hide-key", text("view.hud_key"))
-            .description(text("view.hud_keyHint"))
-            .when_some(key, |row, key| row.control(Key::new(engine::key_label(&key))))
-            .control(keys_button());
-        SettingGroup::new(text("view.interface"))
-            .child(rows.switch(EngineField::HideUid))
-            .when(!is_old(status), |group| group.child(hide))
-            .when(settings.has(EngineField::HideHud), |group| group.child(rows.switch(EngineField::HideHud)))
+        let hide = || {
+            SettingRow::new("hide-key", text("view.hud_key"))
+                .description(text("view.hud_keyHint"))
+                .when_some(key.clone(), |row, key| row.control(Key::new(engine::key_label(&key))))
+                .control(keys_button())
+        };
+        part("view.interface", [
+            has(EngineField::HideUid).then(|| rows.switch(EngineField::HideUid)),
+            has(EngineField::HudKey).then(hide),
+            has(EngineField::HideHud).then(|| rows.switch(EngineField::HideHud)),
+        ])
     }
 
-    fn characters(rows: &Rows<Engine>, settings: &EngineSettings, status: &EngineStatus) -> SettingGroup {
-        let group = SettingGroup::new(text("view.figures")).child(rows.switch(EngineField::HideOutlines));
-        if settings.has(EngineField::OutlineWidth) && !is_old(status) {
-            return group
-                .when(!settings.is_on(EngineField::HideOutlines), |group| {
-                    group.child(rows.percent(EngineField::OutlineWidth, [0.25, 3., 0.25]))
-                })
-                .child(rows.switch(EngineField::RayTracedMods));
-        }
-        if !settings.has(EngineField::Copies) {
-            return group;
-        }
+    fn characters(rows: &Rows<Engine>, settings: &EngineSettings, status: &EngineStatus) -> Option<SettingGroup> {
+        let has = |field| status.takes(field);
+        let width = has(EngineField::OutlineWidth) && !settings.is_on(EngineField::HideOutlines);
         let copies = [("on", "copiesOn"), ("one", "copiesOne"), ("off", "copiesOff")];
-        group.child(rows.choice(EngineField::Copies, &copies.map(|(word, name)| (word, text(&format!("view.{name}"))))))
+        let copies = || rows.choice(EngineField::Copies, &copies.map(|(word, name)| (word, text(&format!("view.{name}")))));
+        part("view.figures", [
+            has(EngineField::HideOutlines).then(|| rows.switch(EngineField::HideOutlines)),
+            width.then(|| rows.percent(EngineField::OutlineWidth, [0.25, 3., 0.25])),
+            has(EngineField::RayTracedMods).then(|| rows.switch(EngineField::RayTracedMods)),
+            has(EngineField::Copies).then(copies),
+        ])
     }
 
-    fn lights(rows: &Rows<Engine>, settings: &EngineSettings) -> SettingGroup {
+    fn lights(rows: &Rows<Engine>, settings: &EngineSettings, status: &EngineStatus) -> Option<SettingGroup> {
+        let has = |field| status.takes(field);
         let most = settings.number(EngineField::LightBrightness).max(BRIGHTEST);
-        SettingGroup::new(text("view.lights"))
-            .child(rows.switch(EngineField::CharacterLights))
-            .when(settings.is_on(EngineField::CharacterLights), |group| {
-                group.child(rows.slider(EngineField::LightBrightness, [0., most, 0.1], text("view.times")))
-            })
+        let shines = has(EngineField::LightBrightness) && settings.is_on(EngineField::CharacterLights);
+        part("view.lights", [
+            has(EngineField::CharacterLights).then(|| rows.switch(EngineField::CharacterLights)),
+            shines.then(|| rows.slider(EngineField::LightBrightness, [0., most, 0.1], text("view.times"))),
+        ])
     }
 }
 
@@ -82,29 +90,25 @@ impl SettingsPart for ViewPage {
 
 impl Render for ViewPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(instead) = Engine::instead(&self.engine, cx) {
+        let has = |status: &EngineStatus| status.takes(EngineField::HideUid);
+        if let Some(instead) = Engine::instead(&self.engine, has, "", cx) {
             return groups().child(instead);
         }
         let Some(Held { status, settings, .. }) = self.engine.read(cx).held(cx).cloned() else { return groups() };
         let rows = Rows::new(&self.engine, &settings, "view");
-        // The add-on had these before it had anything to ask.
-        let notes = match status.backend {
-            Backend::Dx11 => Engine::notes(&self.engine, &[EngineFile::Display], |support| support.display, "", cx),
-            Backend::Dx12 => Engine::notes(&self.engine, &[EngineFile::Addon], |_| true, "", cx),
-        };
+        let file = if status.backend == Backend::Dx12 { EngineFile::Addon } else { EngineFile::Display };
         groups()
-            .children(notes)
+            .children(Engine::notes(&self.engine, &[file], "", cx))
             .children(is_old(&status).then(|| {
                 Notice::new(Tone::Info, text("view.oldAddon")).action(versions_button(text("notes.update")))
             }))
-            .child(Self::interface(&rows, &settings, &status))
-            .child(Self::characters(&rows, &settings, &status))
-            .child(Self::lights(&rows, &settings))
-            .child(
-                SettingGroup::new(text("view.textures"))
-                    .child(rows.switch(EngineField::Mips))
-                    .child(rows.switch(EngineField::Look)),
-            )
+            .children(Self::interface(&rows, &settings, &status))
+            .children(Self::characters(&rows, &settings, &status))
+            .children(Self::lights(&rows, &settings, &status))
+            .children(part(
+                "view.textures",
+                [EngineField::Mips, EngineField::Look].map(|field| status.takes(field).then(|| rows.switch(field))),
+            ))
             .child(self.hdr.clone())
     }
 }

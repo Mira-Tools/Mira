@@ -128,7 +128,7 @@ pub struct LoaderHotkeys {
     pub overrides: Option<PathBuf>,
     pub hunting: bool,
     pub rows: Vec<HotkeyRow>,
-    /// Only for the importers.
+    /// Only for the importers, with a build that has its own keys.
     pub engine: Option<EngineKeys>,
     /// What to say of a change, where that is not the usual.
     pub note: Option<String>,
@@ -638,10 +638,11 @@ impl MigotoFiles {
             _ => Default::default(),
         };
         let options = self.engine.as_ref().map(engine::settings::read);
-        let engine = options.map(|options| EngineKeys {
+        let support = self.engine.as_ref().map(Engine::support).unwrap_or_default();
+        let engine = options.filter(|_| support.control).map(|options| EngineKeys {
             menu_only: options.is_on(EngineField::MenuOnly),
             protected: options.protected(EngineField::MenuOnly).map(str::to_owned),
-            applies: options.is_on(EngineField::ControlPipe) && self.engine.as_ref().is_some_and(|engine| engine.support().control),
+            applies: options.is_on(EngineField::ControlPipe),
         });
         let row = |row: State| {
             let (taken_by, shared_with) = others(&row);
@@ -983,7 +984,7 @@ mod tests {
         let root = folder.path();
         let d3dx = write(root, "d3dx.ini", "[Hunting]\nhunting = 0\nshow_original = ctrl no_shift no_alt VK_F11\n");
         let with = |engine| MigotoFiles::new(LoaderEnvironment { root: root.into(), d3dx: d3dx.clone() }, Some(engine));
-        let mut engine = engine::tests::engine(root);
+        let mut engine = engine::tests::newest(root);
         assert!(!row(&with(engine.clone()).status(), "showOriginal").unwrap().active);
         engine.backend = Backend::Dx12;
         let files = with(engine);

@@ -10,6 +10,10 @@ use std::{
 
 use memchr::memmem;
 
+use super::{
+    Backend,
+    settings::{EngineField, EngineFile},
+};
 use crate::{install::mi_forks::contains_wide, prelude::*};
 
 /// Nothing of it is there in a build from before the features, and in the original ones.
@@ -29,14 +33,35 @@ pub struct Support {
     pub memory: bool,
     /// Sounds and videos of Mods.
     pub media: bool,
-    /// What the add-on got of its own with the key that hides the interface.
-    pub addon_extras: bool,
+    /// The entries of its own file the add-on for Direct3D 12 knows, which grew over its versions: a bit for each field
+    /// by its place in [`EngineField::ALL`].
+    addon: u128,
 }
 
 impl Support {
     pub fn is_empty(self) -> bool {
         self == Self::default()
     }
+
+    /// Whether the build does something for a setting.
+    pub fn takes(self, field: EngineField, backend: Backend) -> bool {
+        use EngineFile::*;
+        match field.file(backend) {
+            None => false,
+            Some(Display) => self.display,
+            Some(Stage) => if field.needs_places() { self.places } else { self.motion },
+            Some(Match) => self.matches,
+            Some(Options) => self.control,
+            Some(Video) => self.memory,
+            Some(Media) => self.media,
+            Some(Addon) => EngineField::ALL.iter().position(|known| *known == field).is_some_and(|place| self.addon >> place & 1 == 1),
+        }
+    }
+}
+
+fn addon_entries(bytes: &[u8]) -> u128 {
+    let named = |field: &EngineField| field.addon_key().is_some_and(|key| contains_wide(bytes, key));
+    EngineField::ALL.iter().enumerate().filter(|(_, field)| named(field)).map(|(place, _)| 1 << place).sum()
 }
 
 pub(super) fn of(bytes: &[u8]) -> Support {
@@ -50,7 +75,7 @@ pub(super) fn of(bytes: &[u8]) -> Support {
         display: contains_wide(bytes, "mira-display.ini"),
         memory: contains_wide(bytes, "mira-video.ini"),
         media: contains_wide(bytes, "mira-media.ini"),
-        addon_extras: contains_wide(bytes, "rt_textures"),
+        addon: addon_entries(bytes),
     }
 }
 
@@ -82,6 +107,11 @@ mod tests {
         let build = [wide(r"\\.\pipe\XXMI.Control."), wide("mira-camera.ini"), wide("mira-stage.ini")].concat();
         assert_eq!(of(&build), Support { control: true, camera: true, ..Default::default() });
         assert!(of(&[build, b"mira-rigs".to_vec()].concat()).motion);
+        // The author's add-on got its entries one after the other.
+        let addon = of(&[wide("hide_uid"), wide("tex_background")].concat());
+        let takes = [EngineField::HideUid, EngineField::LoadBehind, EngineField::CharacterLights, EngineField::HudKey, EngineField::Volume];
+        assert_eq!(takes.map(|field| addon.takes(field, Backend::Dx12)), [true, true, false, false, false]);
+        assert!(!addon.takes(EngineField::HideUid, Backend::Dx11));
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("d3d11.dll");
         assert!(of_file(&file).is_empty());

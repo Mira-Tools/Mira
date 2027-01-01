@@ -87,6 +87,16 @@ impl Engine {
         self.root.join("d3dx.ini").is_file()
     }
 
+    /// The program that is the engine, or carries it, is there.
+    pub fn is_loadable(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| runtime.is_file())
+    }
+
+    /// Every file of settings has a place.
+    pub fn is_located(&self) -> bool {
+        self.backend == Backend::Dx11 || self.addon.is_some()
+    }
+
     pub fn support(&self) -> Support {
         self.runtime.as_deref().map(support::of_file).unwrap_or_default()
     }
@@ -263,6 +273,16 @@ pub(super) mod tests {
     pub fn engine(root: &Path) -> Engine {
         let addon = Some(root.join("wwmi_dx12.ini"));
         Engine { game_id: WUTHERING_WAVES.into(), root: root.into(), backend: Backend::Dx11, runtime: None, addon }
+    }
+
+    /// An engine that can do everything.
+    pub fn newest(root: &Path) -> Engine {
+        let names = ["XXMI.Control.", "mira-match.ini", "mira-camera.ini", "mira-display.ini", "mira-video.ini", "mira-media.ini"];
+        let entries = EngineField::ALL.iter().filter_map(|field| field.addon_key());
+        let wide = names.into_iter().chain(entries).flat_map(|name| name.encode_utf16().chain([0])).flat_map(u16::to_le_bytes);
+        let runtime = root.join("engine.dll");
+        std::fs::write(&runtime, wide.chain(*b"mira-rigs\0place_turn_left\0").collect::<Vec<u8>>()).unwrap();
+        Engine { runtime: Some(runtime), ..engine(root) }
     }
 
     #[test]

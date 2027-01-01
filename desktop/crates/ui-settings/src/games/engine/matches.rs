@@ -296,7 +296,7 @@ impl SettingsPart for MatchesPage {
 
 impl Render for MatchesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(instead) = Engine::instead(&self.engine, cx) {
+        if let Some(instead) = Engine::instead(&self.engine, |status| status.support.matches, COMMAND, cx) {
             return groups().child(instead);
         }
         let engine = self.engine.read(cx);
@@ -321,7 +321,7 @@ impl Render for MatchesPage {
             }
         };
         groups()
-            .children(Engine::notes(&self.engine, &[EngineFile::Match], |support| support.matches, COMMAND, cx))
+            .children(Engine::notes(&self.engine, &[EngineFile::Match], COMMAND, cx))
             .child(self.rules(&held, running, cx))
             .children(report)
     }

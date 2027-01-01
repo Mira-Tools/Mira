@@ -314,6 +314,16 @@ impl EngineField {
         }
     }
 
+    /// The name in the add-on's file. Nothing for what it has no entry for.
+    pub(super) const fn addon_key(self) -> Option<&'static str> {
+        self.entry().4.key()
+    }
+
+    /// It is about putting dancers elsewhere, which came after the rest of the movements.
+    pub(super) fn needs_places(self) -> bool {
+        self == Self::DragKey || self.entry().2.starts_with("place_")
+    }
+
     /// The name in the engine's file.
     pub const fn key(self) -> &'static str {
         self.entry().2
