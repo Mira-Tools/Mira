@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 
 use super::{
     Backend, Engine,
-    control::SPEC,
+    control::{SPEC, control_for},
     pipe::{Answer, Bones},
     said,
 };
@@ -260,12 +260,13 @@ struct Found {
     pid: u32,
 }
 
+/// Nothing while another loader, like EFMR, goes into the game in place of this engine.
 fn active_game() -> Option<Found> {
     let game_id = settings::active_game_id();
-    let engine = Engine::of(&game_id).filter(|engine| engine.support().control)?;
-    let control = engine.control();
+    let control = control_for(&game_id)?;
     let pid = control.process()?;
-    Some(Found { game_id, backend: engine.backend, control: control.in_process(pid), pid })
+    let backend = Engine::of(&game_id)?.backend;
+    Some(Found { game_id, backend, control: control.in_process(pid), pid })
 }
 
 struct Run {
