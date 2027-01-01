@@ -161,6 +161,36 @@
       "panel": "Show a small panel in the game",
       "panelHint": "Frame rate, graphics memory and the most expensive Mods in the top left corner, until the game ends",
       "absentHint": "Start the game to see its frame rate, memory and what each Mod costs"
+    },
+    "binds": {
+      "title": "My own keys",
+      "summary": "Keys for the animations, buttons and sliders of Mods, without changing the Mods. Every other shortcut comes first",
+      "add": "Add a key",
+      "addHint": "Choose something and press the keys for it",
+      "none": "No keys of your own yet",
+      "search": "Search Mods or controls",
+      "nothing": "The loaded Mods have no animations, buttons or sliders",
+      "needsGame": "Keys are added while the game runs",
+      "press": "Press the keys",
+      "invalid": "Press one key, with Ctrl, Shift or Alt if you like. F10 cannot be used",
+      "taken": "Already used for something else. Choose other keys",
+      "tooMany": "There can be 128 keys at most",
+      "animation": "Animation",
+      "button": "Button",
+      "slider": "Slider, {{min}} to {{max}}",
+      "buttonNumber": "Button {{id}}",
+      "sliderNumber": "Slider {{id}}",
+      "more": "More",
+      "less": "Less",
+      "actions": {
+        "play": "Play",
+        "stop": "Stop",
+        "toggle": "Play or stop",
+        "press": "Press",
+        "secondary": "Second action",
+        "more": "{{step}} more each time",
+        "less": "{{step}} less each time"
+      }
     }
   }
 }

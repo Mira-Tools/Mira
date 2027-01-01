@@ -450,3 +450,52 @@ fn the_reload_key_of_a_running_older_version_is_its_fixed_one() {
     info["shortcuts"] = json!([{ "id": "framework:reload", "key": "p", "disabledBy": null }]);
     assert_eq!(load(&info), ("p".into(), "r".into()));
 }
+
+#[test]
+fn performances_and_keys_of_the_player_give_way_to_everything_else() {
+    const NEW: Option<&str> = Some("1.1.0.414");
+    let folder = Folder::new();
+    folder.write("efmr-options.ini", "[native]\nhud_key=f6\nperf_key=f6\n");
+    folder.write("efmr-motion.ini", "[motion]\nplay=f6\nnext=f8\npause=f9\n");
+    folder.write(
+        "efmr-binds.ini",
+        "[binds]\nf6 = Mods\\a\\b\\main.efvk, NativeAnimationWave, toggle\nctrl f6 = Mods\\a\\b\\m.efpart, NativeMenuMain, button 3\n\
+         f8 = Mods\\a\\b\\m.efpart, NativeMenuMain, slider 5 -0.1\nctrl 1 = Mods\\gone\\b\\m.ini, NativeMenuMain, button 1\n",
+    );
+    folder.write("Mods/a/b/keys.ini", "[KeyOne]\nkey = 1\n");
+    let gone = Game::new(Err(Failure::NotRunning), Err(Failure::NotRunning));
+    let load = |game: &Game| {
+        let data = read_hotkeys(folder.root(), NEW, game);
+        Page(data.rows, data.conflicts)
+    };
+    let page = load(&gone);
+    assert_eq!(page.lost_to("framework:perf_key"), Some("framework:hud_key"));
+    assert_eq!([page.lost_to("motion:play"), page.lost_to("motion:next")], [Some("framework:hud_key"), None]);
+    assert_eq!(page.lost_to("bind:0"), Some("framework:hud_key"));
+    // Another press than the key alone.
+    assert_eq!([page.lost_to("bind:1"), page.lost_to("bind:2")], [None, Some("motion:next")]);
+    // A script that listens for the key alone answers with Ctrl as well.
+    assert_eq!(page.lost_to("bind:3"), Some(r"mod:a\b:keyone"));
+    assert!(matches!(&page.row("bind:2").subject, KeySubject::Bind { group, label: None, .. } if group.title == "a / b"));
+    // The running game knows better, and what the Mods call it.
+    let mut info = snapshot();
+    info["files"] = json!(["Mods\\a\\b\\m.efpart"]);
+    info["keys"] = json!([]);
+    info["menus"] = json!([{ "index": 0, "file": 0, "section": "nativemenumain", "bindings": [] }]);
+    info["shortcuts"] = json!([
+        { "id": "bind:0", "key": "f6", "disabledBy": null, "found": false },
+        { "id": "bind:1", "key": "ctrl f6", "disabledBy": null, "found": true },
+        { "id": "bind:2", "key": "f8", "disabledBy": { "row": "motion:next" }, "found": true },
+        { "id": "bind:3", "key": "f7", "disabledBy": null, "found": true }
+    ]);
+    let list = json!({ "generation": info["generation"], "keys": [], "menus": [{ "index": 0, "scope": "x", "section": "nativemenumain",
+        "active": true, "controls": [{ "id": 3, "kind": "button", "image": "resourcescarf", "enabled": true, "primary": { "run": true } }] }] });
+    let page = load(&Game::new(Ok(info), Ok(list)));
+    assert_eq!(page.row("bind:0").inactive, Some(Inactive::TargetMissing));
+    assert!(matches!(&page.row("bind:1").subject, KeySubject::Bind { label: Some(label), .. } if label == "scarf"));
+    assert_eq!((page.lost_to("bind:2"), page.row("bind:2").reported), (Some("motion:next"), true));
+    // The game has not read the last change of this line.
+    assert!(!page.row("bind:3").reported);
+    folder.write("efmr-motion.ini", "[motion]\nenabled=off\nplay=f6\n");
+    assert_eq!(load(&gone).row("motion:play").inactive, Some(Inactive::MotionOff));
+}

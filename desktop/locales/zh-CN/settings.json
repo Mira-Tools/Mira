@@ -491,9 +491,18 @@
         "menuOff": "换装菜单已关闭",
         "dof": "开启景深后可用",
         "path": "开启关键帧记录后可用",
-        "huntingOff": "需先开启抓帧功能"
+        "huntingOff": "需先开启抓帧功能",
+        "motionOff": "动作播放已关闭",
+        "targetMissing": "对应的 Mod 没有载入，或已没有这一项"
       },
-      "manualEnter": "请在游戏中手动按小键盘回车键"
+      "manualEnter": "请在游戏中手动按小键盘回车键",
+      "filters": {
+        "motion": "动作",
+        "own": "自定义"
+      },
+      "sources": {
+        "motion": "动作播放"
+      }
     },
     "enhance": {
       "summary": "超分辨率和帧生成设置在下次启动游戏时生效",

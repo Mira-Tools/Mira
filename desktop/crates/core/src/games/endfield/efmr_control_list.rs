@@ -81,6 +81,9 @@ pub struct AnimationTrack {
     pub active: bool,
     pub paused: bool,
     pub speed: f64,
+    /// Empty for one without a section of its own, and for older runtimes.
+    #[serde(default)]
+    pub section: String,
 }
 
 /// The Mod a script belongs to.

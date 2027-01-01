@@ -13,6 +13,7 @@ use std::{
 };
 
 use super::{
+    efmr_binds::{self, BindChange, BindSettings},
     efmr_control::{self, LoadedScripts},
     efmr_diagnostics::{self, DiagnosticChange, DiagnosticUpdate, Diagnostics},
     efmr_keys::{self, EfmrHotkeys},
@@ -74,6 +75,8 @@ pub struct EfmrStatus {
     pub camera: Option<CameraSettings>,
     /// Nothing for an EFMR that plays no performances.
     pub motion: Option<MotionSettings>,
+    /// The player's own keys.
+    pub binds: Option<BindSettings>,
     /// The package at hand.
     pub package: Option<ForkBuild>,
     pub updates: PackageUpdates,
@@ -317,6 +320,7 @@ impl EfmrService {
             options: installed.then(|| native_settings::native_options(&self.root, version.as_deref())),
             camera: installed.then(|| native_camera::camera_settings(&self.root, version.as_deref())),
             motion: installed.then(|| efmr_motion::read(&self.root, version.as_deref())).flatten(),
+            binds: installed.then(|| efmr_binds::read(&self.root, version.as_deref())).flatten(),
             version,
             updates: self.package.state(package.as_ref().and_then(|package| package.version.as_deref())),
             package,
@@ -431,6 +435,11 @@ impl EfmrService {
             || efmr_motion::write(&self.root, changes, version.as_deref()),
             || efmr_motion::read(&self.root, version.as_deref()).unwrap_or_default(),
         )
+    }
+
+    pub fn set_bind(&self, change: &BindChange) -> Result<BindSettings> {
+        let version = self.version();
+        self.write(|| efmr_binds::write(&self.root, change), || efmr_binds::read(&self.root, version.as_deref()).unwrap_or_default())
     }
 
     pub fn diagnostics(&self) -> Result<Diagnostics> {

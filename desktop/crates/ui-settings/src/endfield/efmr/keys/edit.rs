@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use qaqr_core::{
+    api::efmr::MotionField,
     api::endfield::{
         CameraField, KeyEdit, KeyRow, Modifiers, OptionField, Shortcut,
         efmr_shortcuts::{is_taken, key_by_code, recorded},
@@ -59,7 +60,28 @@ impl KeysPage {
                     None => self.camera_key(field, default_key, value, locked, cx).into_any_element(),
                 }
             }
+            KeyEdit::Motion { field, value } => self.motion_key(field, &value, cx).into_any_element(),
             KeyEdit::PadSwitch { .. } | KeyEdit::Pad { .. } => return None,
+        })
+    }
+
+    fn motion_key(&self, field: MotionField, value: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let motion = self.efmr.read(cx).read(cx).and_then(|status| status.motion.clone()).unwrap_or_default();
+        let capture = recorder(field.key(), value)
+            .accept(move |chord: &Chord| match camera_key(chord.code) {
+                None => Err(text("recordHint").into()),
+                Some(key) if motion.key_owner(field, key).is_some() => Err(text("taken").into()),
+                Some(_) => Ok(()),
+            })
+            .on_change(cx.listener(move |page, chord: &Chord, _, cx| {
+                if let Some(key) = camera_key(chord.code) {
+                    page.efmr.update(cx, |efmr, cx| efmr.set_motion(field, Some(key.into()), cx));
+                }
+            }));
+        capture.when(value != "off", |capture| {
+            capture.on_clear(handler(cx, move |page, _, cx| {
+                page.efmr.update(cx, |efmr, cx| efmr.set_motion(field, None, cx));
+            }))
         })
     }
 

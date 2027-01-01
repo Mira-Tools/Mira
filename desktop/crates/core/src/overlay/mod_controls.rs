@@ -114,6 +114,11 @@ fn groups(source: ControlSource, control: &Control, listed: &Listed) -> Vec<Cont
     }
 }
 
+/// The controls of EFMR alone, also of hidden Mods.
+pub(crate) fn efmr_groups(control: &Control, listed: &Listed) -> Vec<ControlGroup> {
+    groups(ControlSource::Efmr, control, listed)
+}
+
 type Source = (ControlSource, Control);
 type ControlResult<T> = std::result::Result<T, ControlError>;
 

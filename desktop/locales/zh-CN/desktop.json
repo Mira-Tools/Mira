@@ -935,6 +935,36 @@
       "panel": "在游戏中显示性能小窗",
       "panelHint": "在左上角显示帧率、显存和占用最多的 Mod，下次启动游戏时关闭",
       "absentHint": "启动游戏后可查看帧率、显存和各个 Mod 的占用"
+    },
+    "binds": {
+      "title": "自定义快捷键",
+      "summary": "给 Mod 的动画、按钮和滑块指定按键，不改动 Mod 文件。与其他快捷键相同时，其他功能优先",
+      "add": "添加快捷键",
+      "addHint": "选择一项，再按下要用的按键",
+      "none": "还没有自定义快捷键",
+      "search": "搜索 Mod 或控件",
+      "nothing": "已载入的 Mod 没有可指定按键的动画、按钮或滑块",
+      "needsGame": "需要在游戏运行时添加",
+      "press": "按下快捷键",
+      "invalid": "请按一个键，可加 Ctrl、Shift、Alt。F10 不能使用",
+      "taken": "已用于另一项，请换一个按键",
+      "tooMany": "最多添加 128 个自定义快捷键",
+      "animation": "动画",
+      "button": "按钮",
+      "slider": "滑块，{{min}} 到 {{max}}",
+      "buttonNumber": "按钮 {{id}}",
+      "sliderNumber": "滑块 {{id}}",
+      "more": "增加",
+      "less": "减少",
+      "actions": {
+        "play": "播放",
+        "stop": "停止",
+        "toggle": "播放或停止",
+        "press": "按下",
+        "secondary": "次要操作",
+        "more": "每次增加 {{step}}",
+        "less": "每次减少 {{step}}"
+      }
     }
   },
   "hdr": {

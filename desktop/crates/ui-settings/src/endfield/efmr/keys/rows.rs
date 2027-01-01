@@ -51,7 +51,7 @@ impl KeysPage {
         if !attention.is_empty() {
             element = element.note(Tone::Warning, attention.join(" "));
         }
-        match self.editor(list, row, cx) {
+        match self.editor(list, row, cx).or_else(|| self.bind_editor(&row.subject, cx)) {
             Some(editor) => element.control(editor),
             None => element.control(caps(row, cx)),
         }

@@ -106,6 +106,23 @@ impl Efmr {
         send(self, [(field, value)], cx);
     }
 
+    /// Writes settings that have a file of their own, and keeps what they are then.
+    pub fn write<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+        keep: impl FnOnce(&mut EfmrStatus, T) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let answer = task::attempt(work).await;
+            let _ = this.update(cx, |this, cx| {
+                let answer = answer.map(|settings| this.change(cx, |status| keep(status, settings)));
+                this.saved(answer, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Says why a settings file counts for nothing, with a way to put it right.
     pub fn broken(fault: FileFault, _: &App) -> Notice {
         Notice::new(Tone::Warning, fault.to_string()).action(

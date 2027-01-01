@@ -4,6 +4,7 @@
 pub mod controller;
 mod edit;
 pub mod gamepad;
+mod own;
 mod pad;
 mod rows;
 mod scripts;
@@ -111,7 +112,15 @@ impl KeysPage {
     }
 
     fn toolbar(&self, list: &KeyList, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let filters = KeyFilter::ALL.into_iter().fold(Segmented::new("key-filter", self.filter), |filters, filter| {
+        // An older EFMR has neither.
+        let status = self.efmr.read(cx).read(cx);
+        let (plays, binds) = (status.is_some_and(|status| status.motion.is_some()), status.is_some_and(|status| status.binds.is_some()));
+        let known = KeyFilter::ALL.into_iter().filter(|filter| match filter {
+            KeyFilter::Motion => plays,
+            KeyFilter::Own => binds,
+            _ => true,
+        });
+        let filters = known.fold(Segmented::new("key-filter", self.filter), |filters, filter| {
             let filters = filters.option(filter, text(&format!("filters.{}", filter.name())));
             match (filter, list.keys.conflicts.len()) {
                 (KeyFilter::Conflict, count) if count > 0 => filters.count(count.to_string()),
@@ -284,7 +293,9 @@ impl Render for KeysPage {
         });
         let wants_mods = matches!(self.filter, KeyFilter::All | KeyFilter::Mod)
             || (self.filter == KeyFilter::Conflict && !visible.mods.is_empty());
-        let empty = visible.is_empty() && !wants_mods && no_camera.is_none();
+        let wants_own = matches!(self.filter, KeyFilter::All | KeyFilter::Own) && self.query.is_empty() || !visible.own.is_empty();
+        let own = wants_own.then(|| self.own(&list, &visible.own, cx)).flatten();
+        let empty = visible.is_empty() && !wants_mods && no_camera.is_none() && own.is_none();
         page.child(
             div()
                 .flex()
@@ -299,6 +310,8 @@ impl Render for KeysPage {
         .children(self.gamepad(&list, &visible, cx))
         .children(self.section("sources.camera", Some("cameraHint"), &visible.camera, &list, cx))
         .children(no_camera)
+        .children(self.section("sources.motion", None, &visible.motion, &list, cx))
+        .children(own)
         .when(wants_mods, |page| page.child(self.mods(&list, &visible, cx)))
         .when(empty, |page| {
             let words = if self.filter == KeyFilter::Conflict && self.query.is_empty() {

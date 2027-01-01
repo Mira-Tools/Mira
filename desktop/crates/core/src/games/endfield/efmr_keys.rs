@@ -12,10 +12,12 @@ use std::collections::{BTreeMap, HashMap};
 use super::{
     control_pipe::{Control, ControlError},
     controls::KeyTrigger,
+    efmr_binds::{self, Bind, BindSettings, MenuFiles},
     efmr_camera_pad::{CameraPad, PadField},
     efmr_control,
-    efmr_control_list::ScriptKey,
+    efmr_control_list::{self, ScriptKey},
     efmr_key_files::{self, Script},
+    efmr_motion::{self, MotionField, MotionSettings},
     efmr_shortcuts::Shortcut,
     native_camera::{self, CameraAction, CameraFeature, CameraKeys},
     native_settings::{self, NativeOptions, OptionField},
@@ -295,6 +297,17 @@ pub enum KeySubject {
         /// The running game does not tell its bindings, but it is known to use the first ones.
         legacy: bool,
     },
+    /// Plays performances.
+    Motion(MotionField),
+    /// A key the player gave something of a Mod.
+    Bind {
+        /// Its place in the file.
+        place: usize,
+        bind: Bind,
+        group: KeyGroup,
+        /// What the Mod calls it. Only the running game tells.
+        label: Option<String>,
+    },
     Mod {
         group: KeyGroup,
         /// Relative to EFMR's folder.
@@ -311,6 +324,8 @@ pub enum KeySubject {
 pub enum KeySource {
     Framework,
     Camera,
+    Motion,
+    Own,
     Mod,
 }
 
@@ -333,13 +348,18 @@ pub enum KeyEdit {
     },
     PadSwitch { value: String },
     Pad { field: PadField, value: String },
+    Motion { field: MotionField, value: String },
 }
 
 impl KeyEdit {
     /// What is saved, whatever the game uses until its next reload.
     pub fn value(&self) -> &str {
         match self {
-            Self::Option { value, .. } | Self::Camera { value, .. } | Self::PadSwitch { value } | Self::Pad { value, .. } => value,
+            Self::Option { value, .. }
+            | Self::Camera { value, .. }
+            | Self::PadSwitch { value }
+            | Self::Pad { value, .. }
+            | Self::Motion { value, .. } => value,
         }
     }
 }
@@ -377,6 +397,9 @@ pub enum Inactive {
     /// A group of the camera that is off.
     Dof,
     Path,
+    MotionOff,
+    /// No loaded Mod has what the key is for.
+    TargetMissing,
 }
 
 impl Inactive {
@@ -391,6 +414,8 @@ impl Inactive {
             Self::PadOff => "padOff",
             Self::Dof => "dof",
             Self::Path => "path",
+            Self::MotionOff => "motionOff",
+            Self::TargetMissing => "targetMissing",
         }
     }
 }
@@ -434,6 +459,8 @@ impl KeyRow {
         match self.subject {
             KeySubject::Framework { .. } => KeySource::Framework,
             KeySubject::Mod { .. } => KeySource::Mod,
+            KeySubject::Motion(_) => KeySource::Motion,
+            KeySubject::Bind { .. } => KeySource::Own,
             _ => KeySource::Camera,
         }
     }
@@ -517,6 +544,9 @@ pub(super) struct ReportedShortcut {
     key: String,
     #[serde(default)]
     disabled_by: Option<Winner>,
+    /// Whether the loaded scripts have what a key of the player's is for.
+    #[serde(default)]
+    found: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -799,6 +829,9 @@ struct Facts {
     scripts: Vec<ScriptBinding>,
     menus: Vec<MenuBindings>,
     snapshot: Option<HotkeySnapshot>,
+    motion: Option<MotionSettings>,
+    /// The keys of the player with the Mod and the name of what they are for.
+    binds: Vec<(Bind, KeyGroup, Option<String>)>,
 }
 
 /// Camera buttons are named after Xbox and stand for their place on any controller.
@@ -857,12 +890,16 @@ impl Summary {
             return None;
         }
         let has_key = |row: &KeyRow| row.key.as_deref() == Some(key);
+        let is_motion = id.starts_with("motion:");
         let reload = self.rows.iter().find(|row| row.action() == Some(FrameworkAction::Reload) && has_key(row));
         let winner = reload.or_else(|| {
             self.rows.iter().filter(|row| row.is_active()).find(|row| match row.action() {
                 None if row.source() == KeySource::Mod => row.chords.iter().any(|chord| is_single_key(chord, key)),
+                // Performances give way to everything else.
+                None => is_motion && row.source() == KeySource::Camera && !row.is_pad() && has_key(row),
                 // Only the same binding again takes a chord with Ctrl.
-                Some(FrameworkAction::Capture) => id == "framework:skip" && has_key(row),
+                Some(FrameworkAction::Capture) => (id == "framework:skip" || is_motion) && has_key(row),
+                Some(FrameworkAction::Skip) => is_motion && has_key(row),
                 Some(
                     FrameworkAction::HudKey | FrameworkAction::ModsKey | FrameworkAction::OutlineKey | FrameworkAction::PerfKey,
                 ) => has_key(row),
@@ -870,6 +907,62 @@ impl Summary {
             })
         });
         winner.map(|row| row.id.clone())
+    }
+
+    /// Who has the keys of the player's own binding instead: whoever answers them at all. Estimated.
+    fn claimed_bind(&self, chord: &str) -> Option<String> {
+        let mut shape = ChordShape::new(chord);
+        for held in &mut shape.modifiers {
+            held.get_or_insert(false);
+        }
+        let is_bare = shape.modifiers.iter().all(|held| *held == Some(false));
+        let answers = |row: &KeyRow| {
+            row.chords.iter().map(|chord| ChordShape::new(chord)).any(|other| {
+                !other.keys.is_empty() && other.keys.iter().all(|key| shape.keys.contains(key)) && shape.is_compatible(&other)
+            })
+        };
+        let winner = self.rows.iter().filter(|row| row.is_active() && !row.is_pad()).find(|row| match row.source() {
+            KeySource::Own => false,
+            KeySource::Camera | KeySource::Motion => is_bare && answers(row),
+            KeySource::Framework | KeySource::Mod => answers(row),
+        });
+        winner.map(|row| row.id.clone())
+    }
+
+    fn add_motion(&mut self, facts: &Facts) {
+        let Some(motion) = facts.motion.as_ref().filter(|motion| motion.fault.is_none()) else { return };
+        let off = (!motion.is_on(MotionField::Enabled)).then_some(Inactive::MotionOff);
+        for field in MotionField::KEYS {
+            let value = motion.word(field).to_owned();
+            let id = format!("motion:{}", field.key());
+            let bound = value != "off";
+            let mut row = KeyRow::new(id.clone(), KeySubject::Motion(field), if bound { vec![value.clone()] } else { Vec::new() });
+            row.inactive = off;
+            row.disabled_by = if bound && row.is_active() { self.claimed(&id, &value) } else { None };
+            row.key = Some(value.clone());
+            row.edit = Some(KeyEdit::Motion { field, value });
+            self.add(row);
+        }
+    }
+
+    fn add_binds(&mut self, facts: &Facts) {
+        for (place, (bind, group, label)) in facts.binds.iter().enumerate() {
+            let id = format!("bind:{place}");
+            // The running game goes by the file it has read.
+            let reported = self.reported.get(&id).filter(|shortcut| shortcut.key == bind.chord).cloned();
+            let subject = KeySubject::Bind { place, bind: bind.clone(), group: group.clone(), label: label.clone() };
+            // Modifiers the line does not name must be up.
+            let free = ["ctrl", "shift", "alt"].into_iter().filter(|held| !bind.chord.split(' ').any(|word| word == *held));
+            let pressed = free.map(|held| format!("no_{held} ")).chain([bind.chord.clone()]).collect();
+            let mut row = KeyRow::new(id.clone(), subject, vec![pressed]);
+            row.key = Some(bind.chord.clone());
+            row.inactive = reported.as_ref().is_some_and(|shortcut| shortcut.found == Some(false)).then_some(Inactive::TargetMissing);
+            row.reported = reported.is_some();
+            if row.is_active() {
+                row.disabled_by = if row.reported { self.claimed(&id, &bind.chord) } else { self.claimed_bind(&bind.chord) };
+            }
+            self.add(row);
+        }
     }
 
     fn add_mods(&mut self, facts: &Facts) {
@@ -1094,6 +1187,8 @@ fn summarize(facts: &Facts) -> (Vec<KeyRow>, Vec<KeyConflict>) {
     summary.add_mods(facts);
     summary.add_framework(facts);
     summary.add_camera(facts);
+    summary.add_motion(facts);
+    summary.add_binds(facts);
     let conflicts = conflicts(&summary.rows);
     (summary.rows, conflicts)
 }
@@ -1192,6 +1287,8 @@ fn read_hotkeys(root: &Path, version: Option<&str>, game: &impl LiveKeys) -> Efm
             None => {}
         }
     }
+    facts.motion = efmr_motion::read(root, version);
+    facts.binds = own_binds(root, version, facts.snapshot.as_ref(), game);
     let snapshot = facts.snapshot.as_ref();
     let runtime_menu_only =
         snapshot.map(|snapshot| snapshot.menu_only).or(status.as_ref().and_then(|status| status.menu_only));
@@ -1216,6 +1313,32 @@ fn read_hotkeys(root: &Path, version: Option<&str>, game: &impl LiveKeys) -> Efm
     facts.options = options;
     (answer.rows, answer.conflicts) = summarize(&facts);
     answer
+}
+
+/// The keys of the player. What they are for has a name only in the running game.
+fn own_binds(
+    root: &Path,
+    version: Option<&str>,
+    snapshot: Option<&HotkeySnapshot>,
+    game: &impl LiveKeys,
+) -> Vec<(Bind, KeyGroup, Option<String>)> {
+    let BindSettings { binds, .. } = efmr_binds::read(root, version).unwrap_or_default();
+    if binds.is_empty() {
+        return Vec::new();
+    }
+    let listed = snapshot.and_then(|snapshot| {
+        let list = game.list().ok().filter(|listed| listed.list.generation == snapshot.generation)?.list;
+        let files = MenuFiles::new(&snapshot.files, snapshot.menus.iter().map(|menu| (menu.index, menu.file)));
+        let groups = efmr_control_list::organize(&list, false, |_| 1, |group| group.id.clone());
+        Some(efmr_binds::targets(&groups, &list, &files))
+    });
+    let targets: Vec<_> = listed.into_iter().flatten().flat_map(|group| group.targets).collect();
+    let groups = Groups::of(root);
+    let named = |bind: Bind| {
+        let label = targets.iter().find(|target| target.is_of(&bind)).map(|target| target.label.clone());
+        (bind.clone(), groups.of_file(&bind.source), label)
+    };
+    binds.into_iter().map(named).collect()
 }
 
 #[cfg(test)]

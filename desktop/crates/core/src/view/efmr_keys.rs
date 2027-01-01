@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
     games::endfield::{
+        efmr_binds::{Bind, BindAction},
         efmr_camera_pad::{CameraPad, PadField},
         efmr_keys::{
             EfmrHotkeys, FixedBy, FrameworkAction, Inactive, KeyConflict, KeyEdit, KeyGroup, KeyRow, KeySource,
@@ -75,6 +76,35 @@ pub fn value_name(value: &str) -> String {
     if value == "off" { text("off") } else { chord_name(value) }
 }
 
+/// What a key of the player's does.
+pub fn bind_action_name(action: BindAction) -> String {
+    let words = |key: &str| t!(format!("desktop.efmr.binds.actions.{key}"));
+    match action {
+        BindAction::Play => words("play"),
+        BindAction::Stop => words("stop"),
+        BindAction::Toggle => words("toggle"),
+        BindAction::Button { secondary: false, .. } => words("press"),
+        BindAction::Button { secondary: true, .. } => words("secondary"),
+        BindAction::Slider { step, .. } => {
+            let key = if step < 0. { "less" } else { "more" };
+            t!(format!("desktop.efmr.binds.actions.{key}"), step = js::number(step.abs()))
+        }
+    }
+}
+
+/// What it is for, when the Mod does not tell.
+fn bind_target_name(bind: &Bind) -> String {
+    match bind.action {
+        BindAction::Button { id, .. } => t!("desktop.efmr.binds.buttonNumber", id = id),
+        BindAction::Slider { id, .. } => t!("desktop.efmr.binds.sliderNumber", id = id),
+        _ => {
+            let section = bind.section.to_lowercase();
+            let name = section.strip_prefix("nativeanimation").filter(|name| !name.is_empty()).unwrap_or(&section);
+            name.to_owned()
+        }
+    }
+}
+
 /// A button of the camera's gamepad.
 pub fn pad_button_name(button: &str) -> String {
     match button {
@@ -114,12 +144,15 @@ pub enum KeyFilter {
     All,
     Framework,
     Camera,
+    Motion,
+    Own,
     Mod,
     Conflict,
 }
 
 impl KeyFilter {
-    pub const ALL: [Self; 5] = [Self::All, Self::Framework, Self::Camera, Self::Mod, Self::Conflict];
+    pub const ALL: [Self; 7] =
+        [Self::All, Self::Framework, Self::Camera, Self::Motion, Self::Own, Self::Mod, Self::Conflict];
 
     /// The name of its text below `settings.efmrKeys.filters`, and the part of the page a link asks for.
     pub const fn name(self) -> &'static str {
@@ -127,6 +160,8 @@ impl KeyFilter {
             Self::All => "all",
             Self::Framework => "framework",
             Self::Camera => "camera",
+            Self::Motion => "motion",
+            Self::Own => "own",
             Self::Mod => "mod",
             Self::Conflict => "conflict",
         }
@@ -144,6 +179,9 @@ pub struct VisibleKeys {
     /// The keyboard keys of the camera. Its switches come first, the others work only once it flies.
     pub camera: Vec<usize>,
     pub pad: Vec<usize>,
+    pub motion: Vec<usize>,
+    /// The keys the player gave Mods.
+    pub own: Vec<usize>,
     pub mods: Vec<(KeyGroup, Vec<usize>)>,
     /// Positions in the conflicts.
     pub conflicts: Vec<usize>,
@@ -151,7 +189,8 @@ pub struct VisibleKeys {
 
 impl VisibleKeys {
     pub fn is_empty(&self) -> bool {
-        self.framework.is_empty() && self.camera.is_empty() && self.pad.is_empty() && self.mods.is_empty()
+        [&self.framework, &self.camera, &self.pad, &self.motion, &self.own].iter().all(|rows| rows.is_empty())
+            && self.mods.is_empty()
     }
 }
 
@@ -218,6 +257,8 @@ impl KeyList {
             KeySubject::Mod { label, .. } => label.into(),
             KeySubject::Framework { action, .. } => text(&format!("actions.{}", action.name())).into(),
             KeySubject::Camera { action, .. } => text(&format!("camera.{}", action.name())).into(),
+            KeySubject::Motion(field) => t!(format!("desktop.efmr.motion.keys.{}", field.key())).into(),
+            KeySubject::Bind { bind, label, .. } => label.clone().unwrap_or_else(|| bind_target_name(bind)).into(),
             KeySubject::PadSwitch => text("camera.pad_pad_toggle").into(),
             KeySubject::Pad { field, .. } => text(&format!("camera.{}", field.name())).into(),
         }
@@ -238,8 +279,9 @@ impl KeyList {
         let title = self.title(row);
         let name = Self::menu_event(row).map_or_else(|| title.to_string(), |event| format!("{title} · {event}"));
         let group = match &row.subject {
-            KeySubject::Mod { group, .. } => group.title.clone(),
+            KeySubject::Mod { group, .. } | KeySubject::Bind { group, .. } => group.title.clone(),
             KeySubject::Framework { .. } => text("sources.framework"),
+            KeySubject::Motion(_) => t!("desktop.efmr.motion.page"),
             _ => text("sources.camera"),
         };
         t!("settings.efmrKeys.conflict.item", name = name, group = group)
@@ -247,7 +289,7 @@ impl KeyList {
 
     fn search_text(&self, row: &KeyRow) -> String {
         let mut words = vec![self.item_name(row)];
-        if let KeySubject::Mod { file: Some(file), .. } = &row.subject {
+        if let KeySubject::Mod { file: Some(file), .. } | KeySubject::Bind { bind: Bind { source: file, .. }, .. } = &row.subject {
             words.push(file.clone());
         }
         words.extend(row.edit.as_ref().map(|edit| edit.value().to_owned()));
@@ -268,6 +310,8 @@ impl KeyList {
                 KeyFilter::All => true,
                 KeyFilter::Framework => source == KeySource::Framework,
                 KeyFilter::Camera => source == KeySource::Camera,
+                KeyFilter::Motion => source == KeySource::Motion,
+                KeyFilter::Own => source == KeySource::Own,
                 KeyFilter::Mod => source == KeySource::Mod,
                 KeyFilter::Conflict => self.is_in_conflict(row),
             };
@@ -279,6 +323,8 @@ impl KeyList {
                 KeySubject::Framework { .. } => visible.framework.push(index),
                 KeySubject::Camera { .. } => visible.camera.push(index),
                 KeySubject::PadSwitch | KeySubject::Pad { .. } => visible.pad.push(index),
+                KeySubject::Motion(_) => visible.motion.push(index),
+                KeySubject::Bind { .. } => visible.own.push(index),
                 KeySubject::Mod { group, .. } => match visible.mods.iter_mut().find(|known| known.0.id == group.id) {
                     Some((_, rows)) => rows.push(index),
                     None => visible.mods.push((group.clone(), vec![index])),
@@ -384,7 +430,8 @@ impl KeyList {
             KeySubject::Camera { action: CameraAction::Hold, .. } => words.hint = text("hints.hold"),
             KeySubject::PadSwitch => words.hint = text("hints.pad_pad_toggle"),
             KeySubject::Pad { field: PadField::PadChord, .. } => words.hint = text("pad.chord"),
-            KeySubject::Camera { .. } | KeySubject::Pad { .. } => {}
+            KeySubject::Bind { bind, group, .. } => words.hint = format!("{} · {}", group.title, bind_action_name(bind.action)),
+            KeySubject::Camera { .. } | KeySubject::Pad { .. } | KeySubject::Motion(_) => {}
         }
         words.state.extend(row.inactive.map(|inactive| text(&format!("inactive.{}", inactive.name()))));
         words.state.extend(row.fixed.map(|fixed: FixedBy| text(&format!("fixed.{}", fixed.name()))));

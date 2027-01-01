@@ -5,9 +5,9 @@
 use crate::{
     games::endfield::{
         control_pipe::{Control, ControlError, Failure},
-        efmr_control, efmr_live as live, efmr_motion, service,
+        efmr_binds, efmr_control, efmr_live as live, efmr_motion, service,
     },
-    overlay::mod_comparison,
+    overlay::{mod_comparison, mod_controls},
     prelude::*,
     system::files,
 };
@@ -16,6 +16,7 @@ pub use crate::games::{
     endfield::{
         FileFault,
         control_pipe::ControlStatus,
+        efmr_binds::{Bind, BindAction, BindChange, BindGroup, BindKind, BindSettings, BindTarget, recorded as recorded_bind},
         efmr_live::{
             CompareState, Comparison, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, Motion, MotionCommand, Need, Pack, Packs,
             PerfCommand, Performance, Phase, Switched,
@@ -126,6 +127,18 @@ pub fn open_motion_folder() -> Result<()> {
         std::fs::create_dir_all(&folder)?;
         files::open_path(&folder)
     })
+}
+
+/// Gives something of a Mod a key of the player's own, or takes it away.
+pub fn set_bind(change: &BindChange) -> Result<BindSettings> {
+    operation_log::run("settings:efmr-binds", change, || service::efmr().set_bind(change))
+}
+
+/// What the loaded Mods have that can get a key. Fails without the game.
+pub fn bind_targets() -> Result<Vec<BindGroup>> {
+    let control = control();
+    let (listed, files) = efmr_binds::ask(&control)?;
+    Ok(efmr_binds::targets(&mod_controls::efmr_groups(&control, &listed), &listed.list, &files))
 }
 
 /// Has the running game read scripts and settings again. Nothing without the game.

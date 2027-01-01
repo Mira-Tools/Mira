@@ -1010,13 +1010,16 @@
       "framework": "EFMR",
       "camera": "Free camera",
       "mod": "Mods",
-      "conflict": "Conflicts only"
+      "conflict": "Conflicts only",
+      "motion": "Motions",
+      "own": "My own"
     },
     "sources": {
       "framework": "EFMR shortcuts",
       "camera": "Free camera · Keyboard",
       "cameraPad": "Free camera · Gamepad",
-      "mod": "Mod keys"
+      "mod": "Mod keys",
+      "motion": "Motions"
     },
     "fromGame": "Mod keys, native menus, source files and shortcut overrides come from the game. Refresh after reloading Mods to see changes",
     "fromDisk": "The game’s key list is unavailable. Keys, files and shortcut overrides are estimated from disk and may differ from what the game loads",
@@ -1171,7 +1174,9 @@
       "padOff": "The gamepad switch is off",
       "dof": "Unbound while the depth of field is off, leaving the key free",
       "path": "Unbound while camera keyframes are off, leaving the key free",
-      "huntingOff": "Frame capture is disabled in efmr-hunting.ini"
+      "huntingOff": "Frame capture is disabled in efmr-hunting.ini",
+      "motionOff": "Motions are turned off",
+      "targetMissing": "Its Mod is not loaded or no longer has this"
     },
     "fixed": {
       "runtime": "Fixed by the runtime",

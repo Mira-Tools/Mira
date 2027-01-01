@@ -109,6 +109,8 @@ pub fn pages() -> Vec<PageDef> {
                 ],
             )
             .finds("camera", &["settings.efmrKeys.sources.camera", "settings.efmrKeys.sources.cameraPad"])
+            .finds("motion", &["settings.efmrKeys.sources.motion"])
+            .finds("own", &["desktop.efmr.binds.title"])
             .finds("mod", &["settings.efmrKeys.sources.mod", "settings.efmr.options.menu_only"])
             .finds("conflict", &["settings.efmrKeys.conflictsTitle"]),
         PageDef::game("efmr-diagnostics", |_, window, cx| {
