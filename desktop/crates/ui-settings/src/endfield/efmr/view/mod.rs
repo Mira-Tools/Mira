@@ -1,5 +1,6 @@
 //! What the screen shows with EFMR, with or without Mods.
 
+mod cloth;
 mod outline;
 mod profile;
 pub mod squad;
@@ -11,7 +12,7 @@ use qaqr_core::{
 };
 use qaqr_ui::{label::Key, prelude::*};
 
-use self::outline::OutlineGroup;
+use self::{cloth::ClothGroup, outline::OutlineGroup};
 use super::{
     keys_button,
     state::{Efmr, unavailable},
@@ -22,6 +23,7 @@ use crate::registry::{Head, SettingsPart, groups};
 pub struct ViewPage {
     efmr: Entity<Efmr>,
     outline: Entity<OutlineGroup>,
+    cloth: Entity<ClothGroup>,
 }
 
 /// The game's own ink versions, which everybody else does not see.
@@ -30,7 +32,11 @@ const INK: [OptionField; 3] = [OptionField::InkWeapon, OptionField::InkCharacter
 impl ViewPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let efmr = Efmr::of(window, cx);
-        Self { outline: cx.new(|cx| OutlineGroup::new(efmr.clone(), cx)), efmr }
+        Self {
+            outline: cx.new(|cx| OutlineGroup::new(efmr.clone(), cx)),
+            cloth: cx.new(|cx| ClothGroup::new(efmr.clone(), cx)),
+            efmr,
+        }
     }
 }
 
@@ -87,6 +93,7 @@ impl Render for ViewPage {
             .when(options.has(OptionField::Outline), |page| page.child(self.outline.clone()))
             .children(weather::weather(&self.efmr, &options, cx))
             .children(ink)
+            .when(status.cloth.is_some(), |page| page.child(self.cloth.clone()))
             .children(profile::profile(&self.efmr, &status, cx))
             .child(SettingGroup::new(t!("desktop.efmr.screen")).children(hud).children(screen).child(hdr))
     }

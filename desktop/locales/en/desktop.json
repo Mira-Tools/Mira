@@ -191,6 +191,55 @@
         "more": "{{step}} more each time",
         "less": "{{step}} less each time"
       }
+    },
+    "cloth": {
+      "title": "Skirts and cloth",
+      "summary": "How skirts, coats and hair of the squad swing, on this computer only",
+      "add": "Add",
+      "none": "Nothing is changed",
+      "noneHint": "For skirts that fly too high, hair that goes through shoulders, or cloth that bursts in a dance",
+      "enabled": "Use these changes",
+      "when": "When",
+      "always": "Always",
+      "motionOnly": "During motions only",
+      "kinds": {
+        "skirt": "Skirts",
+        "coat": "Coats",
+        "hair": "Hair",
+        "all": "All cloth"
+      },
+      "unchanged": "Nothing changed",
+      "changed": "{{count}} changes",
+      "remove": "Remove",
+      "bones": "For",
+      "bonesHint": "Parts of bone names, separated by commas. Empty for all cloth",
+      "badBones": "These are no names of bones",
+      "tooMany": "There can be 32 at most",
+      "values": {
+        "stiffness": "Stiffness",
+        "damping": "Steadiness",
+        "gravity": "Weight",
+        "wind": "Wind",
+        "inertia": "Swing",
+        "radius": "Distance from the body",
+        "limit": "Largest angle",
+        "distance": "Largest distance",
+        "weight": "Strength",
+        "max_speed": "Limit the speed"
+      },
+      "hints": {
+        "stiffness": "Higher values return to the shape sooner",
+        "damping": "Higher values are calmer, lower ones float",
+        "inertia": "How far it is thrown when the character moves or turns",
+        "radius": "Raise it when cloth goes into the body",
+        "distance": "Not every cloth has this limit",
+        "weight": "At 0 it does not swing at all",
+        "max_speed": "Try 3 to 5 metres a second when cloth bursts in wide movements"
+      },
+      "game": "As the game",
+      "own": "Own",
+      "times": "×",
+      "speed": "m/s"
     }
   }
 }

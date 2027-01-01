@@ -176,7 +176,8 @@ impl Ini {
         };
         let rest = &self.lines[start + 1..];
         let end = rest.iter().position(|line| matches!(parse(line), Line::Section(_))).unwrap_or(rest.len());
-        let last = rest[..end].iter().rposition(|line| !line.trim().is_empty()).map_or(0, |index| index + 1);
+        // A comment at the end may be about the section that follows.
+        let last = rest[..end].iter().rposition(|line| matches!(parse(line), Line::Entry(..))).map_or(0, |index| index + 1);
         let place = start + 1 + last;
         if !self.lines[place - 1].ends_with(ending) {
             self.lines[place - 1].push_str(ending);
@@ -185,6 +186,33 @@ impl Ini {
         if place + 1 == self.lines.len() {
             self.lines.push(String::new());
         }
+    }
+
+    /// Adds an empty section at the end, or before another one and the comments that stand above it.
+    pub fn add_section(&mut self, section: &str, before: Option<&str>) {
+        let ending = self.ending();
+        let is_called = |line: &String, name: &str| matches!(parse(line), Line::Section(own) if own.eq_ignore_ascii_case(name));
+        let place = before.and_then(|before| self.lines.iter().position(|line| is_called(line, before)));
+        let Some(mut place) = place else {
+            while self.lines.last().is_some_and(|line| line.trim().is_empty()) {
+                self.lines.pop();
+            }
+            if let Some(last) = self.lines.last_mut() {
+                if !last.ends_with(ending) {
+                    last.push_str(ending);
+                }
+                self.lines.push(ending.into());
+            }
+            self.lines.extend([format!("[{section}]{ending}"), String::new()]);
+            return;
+        };
+        while place > 0 && self.lines[place - 1].trim_start().starts_with([';', '#']) {
+            place -= 1;
+        }
+        // The mark of the encoding stays the first thing in the file.
+        let mark = if self.lines[place].starts_with('\u{feff}') { "\u{feff}" } else { "" };
+        self.lines[place].drain(..mark.len());
+        self.lines.splice(place..place, [format!("{mark}[{section}]{ending}"), ending.to_owned()]);
     }
 
     pub fn remove(&mut self, section: &str, key: &str) {
@@ -246,6 +274,18 @@ mod tests {
         let mut open = Ini::from_text("[hud]\nhide_damage=on", Wins::Last);
         open.set("hud", "hide_key", "F9");
         assert_eq!(open.text(), "[hud]\nhide_damage=on\nhide_key=F9\n");
+    }
+
+    #[test]
+    fn a_section_is_added_before_another_one() {
+        let mut file = Ini::from_text("\u{feff}; first\n[a]\nx=1\n\n# about b\n[b]\ny=1", Wins::Last);
+        file.add_section("c", Some("B"));
+        file.set("c", "z", "1");
+        file.add_section("d", None);
+        assert_eq!(file.text(), "\u{feff}; first\n[a]\nx=1\n\n[c]\nz=1\n\n# about b\n[b]\ny=1\n\n[d]\n");
+        let mut first = Ini::from_text("\u{feff}[a]\r\nx=1\r\n", Wins::Last);
+        first.add_section("c", Some("a"));
+        assert_eq!(first.text(), "\u{feff}[c]\r\n\r\n[a]\r\nx=1\r\n");
     }
 
     #[test]

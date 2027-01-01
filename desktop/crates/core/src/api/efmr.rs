@@ -17,6 +17,7 @@ pub use crate::games::{
         FileFault,
         control_pipe::ControlStatus,
         efmr_binds::{Bind, BindAction, BindChange, BindGroup, BindKind, BindSettings, BindTarget, recorded as recorded_bind},
+        efmr_cloth::{ClothChange, ClothRule, ClothSettings, ClothValue},
         efmr_live::{
             CompareState, Comparison, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, Motion, MotionCommand, Need, Pack, Packs,
             PerfCommand, Performance, Phase, Switched,
@@ -127,6 +128,11 @@ pub fn open_motion_folder() -> Result<()> {
         std::fs::create_dir_all(&folder)?;
         files::open_path(&folder)
     })
+}
+
+/// Changes how the cloth of the squad behaves. A running game takes it over on its next reload, as it does the next two.
+pub fn set_cloth(change: &ClothChange) -> Result<ClothSettings> {
+    operation_log::run("settings:efmr-cloth", change, || service::efmr().set_cloth(change))
 }
 
 /// Gives something of a Mod a key of the player's own, or takes it away.

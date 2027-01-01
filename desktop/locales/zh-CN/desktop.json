@@ -965,6 +965,55 @@
         "more": "每次增加 {{step}}",
         "less": "每次减少 {{step}}"
       }
+    },
+    "cloth": {
+      "title": "裙摆和布料",
+      "summary": "调整队伍角色的裙子、外套和头发怎样摆动，只在本机生效",
+      "add": "添加调整",
+      "none": "没有调整，使用游戏原本的效果",
+      "noneHint": "裙子过飘、头发穿过肩膀或跳舞时布料乱甩，可以在这里调整",
+      "enabled": "启用调整",
+      "when": "何时生效",
+      "always": "始终",
+      "motionOnly": "仅播放动作时",
+      "kinds": {
+        "skirt": "裙子",
+        "coat": "外套",
+        "hair": "头发",
+        "all": "所有布料"
+      },
+      "unchanged": "还没有改动",
+      "changed": "{{count}} 项改动",
+      "remove": "删除这组调整",
+      "bones": "适用范围",
+      "bonesHint": "骨骼名称的一部分，多个用逗号分开。留空则用于所有布料",
+      "badBones": "骨骼名称不正确",
+      "tooMany": "最多添加 32 组调整",
+      "values": {
+        "stiffness": "硬度",
+        "damping": "稳定",
+        "gravity": "下垂",
+        "wind": "受风影响",
+        "inertia": "甩动",
+        "radius": "与身体的间距",
+        "limit": "摆动角度上限",
+        "distance": "摆动距离上限",
+        "weight": "布料效果强度",
+        "max_speed": "限制最高速度"
+      },
+      "hints": {
+        "stiffness": "越大越快恢复原来的形状",
+        "damping": "越大越稳，越小越飘",
+        "inertia": "移动和转身时被甩开的程度",
+        "radius": "布料穿进身体时调大",
+        "distance": "部分布料没有这项限制",
+        "weight": "设为 0 时不再摆动",
+        "max_speed": "大幅动作使布料乱甩时，可限制在每秒 3 到 5 米"
+      },
+      "game": "随游戏",
+      "own": "自定义",
+      "times": "倍",
+      "speed": "米/秒"
     }
   },
   "hdr": {

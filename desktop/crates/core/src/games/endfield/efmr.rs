@@ -14,6 +14,7 @@ use std::{
 
 use super::{
     efmr_binds::{self, BindChange, BindSettings},
+    efmr_cloth::{self, ClothChange, ClothSettings},
     efmr_control::{self, LoadedScripts},
     efmr_diagnostics::{self, DiagnosticChange, DiagnosticUpdate, Diagnostics},
     efmr_keys::{self, EfmrHotkeys},
@@ -75,6 +76,8 @@ pub struct EfmrStatus {
     pub camera: Option<CameraSettings>,
     /// Nothing for an EFMR that plays no performances.
     pub motion: Option<MotionSettings>,
+    /// How the cloth of the squad behaves.
+    pub cloth: Option<ClothSettings>,
     /// The player's own keys.
     pub binds: Option<BindSettings>,
     /// The package at hand.
@@ -320,6 +323,7 @@ impl EfmrService {
             options: installed.then(|| native_settings::native_options(&self.root, version.as_deref())),
             camera: installed.then(|| native_camera::camera_settings(&self.root, version.as_deref())),
             motion: installed.then(|| efmr_motion::read(&self.root, version.as_deref())).flatten(),
+            cloth: installed.then(|| efmr_cloth::read(&self.root, version.as_deref())).flatten(),
             binds: installed.then(|| efmr_binds::read(&self.root, version.as_deref())).flatten(),
             version,
             updates: self.package.state(package.as_ref().and_then(|package| package.version.as_deref())),
@@ -435,6 +439,11 @@ impl EfmrService {
             || efmr_motion::write(&self.root, changes, version.as_deref()),
             || efmr_motion::read(&self.root, version.as_deref()).unwrap_or_default(),
         )
+    }
+
+    pub fn set_cloth(&self, change: &ClothChange) -> Result<ClothSettings> {
+        let version = self.version();
+        self.write(|| efmr_cloth::write(&self.root, change), || efmr_cloth::read(&self.root, version.as_deref()).unwrap_or_default())
     }
 
     pub fn set_bind(&self, change: &BindChange) -> Result<BindSettings> {

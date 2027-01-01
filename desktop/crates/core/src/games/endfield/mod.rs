@@ -12,6 +12,7 @@ pub mod eff_storage;
 pub mod efmr;
 pub mod efmr_binds;
 pub mod efmr_camera_pad;
+pub mod efmr_cloth;
 pub mod efmr_control;
 pub mod efmr_control_list;
 pub mod efmr_diagnostics;
