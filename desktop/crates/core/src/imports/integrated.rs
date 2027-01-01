@@ -11,7 +11,7 @@ use super::{
 use crate::{
     characters::{catalog::normalize_name, directories, hidden, library::library_of, organization, shelves},
     desktop::notifications,
-    games::{arknights, definitions::ARKNIGHTS, settings},
+    games::{arknights, definitions::{ARKNIGHTS, is_pak_game}, settings},
     mods::{
         appearance::{self, AppearanceTarget},
         conflicts,
@@ -46,9 +46,14 @@ pub fn find_mods_folder(source: &Path, max_depth: usize) -> Option<PathBuf> {
     find(&Folder::new(source), max_depth, &settings::active_game_id()).map(|folder| folder.path.clone())
 }
 
-fn is_named_mods(folder: &Folder) -> bool {
-    folder.name().eq_ignore_ascii_case("mods")
+fn is_named_mods(folder: &Folder, game_id: &str) -> bool {
+    let name = folder.name();
+    let is = |names: &[&str]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
+    // Packs of Unreal packages are made for the folders the game loads from.
+    is(&["mods"]) || is_pak_game(game_id) && is(&PAK_FOLDERS)
 }
+
+const PAK_FOLDERS: [&str; 3] = ["AuroraMods", "~mods", "Paks"];
 
 fn find<'a>(source: &'a Folder, max_depth: usize, game_id: &str) -> Option<&'a Folder> {
     if is_mods_root(source, true, game_id) {
@@ -56,13 +61,15 @@ fn find<'a>(source: &'a Folder, max_depth: usize, game_id: &str) -> Option<&'a F
     }
     let mut queue = VecDeque::from([(source, 0)]);
     while let Some((folder, depth)) = queue.pop_front() {
-        if is_named_mods(folder) && is_mods_root(folder, false, game_id) {
+        // `Paks\~mods` is a library inside a folder that is called like one.
+        let holds_another = || folder.visible_folders().any(|child| is_named_mods(child, game_id));
+        if is_named_mods(folder, game_id) && is_mods_root(folder, false, game_id) && !holds_another() {
             return Some(folder);
         }
         if depth < max_depth {
             let mut children: Vec<_> = folder.visible_folders().collect();
             children.sort_by(|left, right| {
-                is_named_mods(right).cmp(&is_named_mods(left)).then_with(|| collate::compare(&left.name(), &right.name()))
+                is_named_mods(right, game_id).cmp(&is_named_mods(left, game_id)).then_with(|| collate::compare(&left.name(), &right.name()))
             });
             queue.extend(children.into_iter().map(|child| (child, depth + 1)));
         }
@@ -292,4 +299,25 @@ fn file_arknights(result: &mut ImportResult) -> Result<()> {
     result.primary_mod_dirs = filed.installed.clone();
     result.installed_mod_dirs = filed.installed;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::{definitions::{ENDFIELD, SILVER_PALACE}, test_files::write};
+
+    #[test]
+    fn a_pack_for_the_game_folder_is_the_innermost_folder_with_mods() {
+        let folder = tempfile::tempdir().unwrap();
+        for file in ["Pack/Content/Paks/~mods/Alf/Coat/a_P.pak", "Pack/Content/Paks/~mods/Rosy/Hat/b_P.pak", "Coat/Paks/a_P.pak"] {
+            write(folder.path(), file, "");
+        }
+        let found = |name: &str, game: &str| {
+            let found = find(&Folder::new(folder.path().join(name)), SEARCH_DEPTH, game).map(|found| found.path.clone());
+            found.map(|path| path.strip_prefix(folder.path()).unwrap().to_string_lossy().replace('\\', "/"))
+        };
+        assert_eq!(found("Pack", SILVER_PALACE).as_deref(), Some("Pack/Content/Paks/~mods"));
+        assert_eq!(found("Pack", ENDFIELD), None);
+        assert_eq!(found("Coat", SILVER_PALACE), None, "a single Mod");
+    }
 }

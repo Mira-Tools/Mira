@@ -276,6 +276,10 @@ impl Reply {
         valid.then_some(Self(fields))
     }
 
+    pub fn has(&self, field: &str) -> bool {
+        self.0.contains_key(field)
+    }
+
     /// The reply's fields, or the error of a refusal.
     pub fn accepted(self, spec: &Spec) -> ControlResult<Self> {
         if self.0.get("ok") == Some(&Value::Bool(true)) {
@@ -449,6 +453,16 @@ static TURNS: LazyLock<Turns> = LazyLock::new(Turns::default);
 struct Turn<'a>(&'a Path);
 
 impl<'a> Turn<'a> {
+    /// Nothing while somebody has the turn or waits for it.
+    fn take_if_free(root: &'a Path) -> Option<Self> {
+        let mut tickets = TURNS.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        if tickets.contains_key(root) {
+            return None;
+        }
+        tickets.insert(root.to_owned(), (1, 0));
+        Some(Self(root))
+    }
+
     fn take(root: &'a Path) -> Self {
         let mut tickets = TURNS.tickets.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = tickets.entry(root.to_owned()).or_default();
@@ -503,7 +517,11 @@ pub struct ControlStatus {
     pub paused: bool,
     pub menu_only: Option<bool>,
     pub reloading: bool,
+    /// The Mods SPF has loaded.
+    pub mods: Option<u64>,
     pub failures: u64,
+    /// The commands SPF has beside those of its first pipe. An older one does not tell.
+    pub features: Option<Vec<String>>,
 }
 
 /// What a settled reload did. EFMR fills the scripts, EFF and SPF the Mods.
@@ -600,9 +618,33 @@ impl Control {
     /// Runs `work` with one connection, after the sessions that came before.
     pub(in crate::games) fn session<T>(&self, work: impl FnOnce(&mut Connection) -> ControlResult<T>) -> ControlResult<T> {
         let _turn = Turn::take(&self.root);
+        self.connected(self.overrides.timeouts, work)
+    }
+
+    /// Asks something that is asked again soon anyway. Nothing when another request has the pipe, which it must not hold
+    /// up for long either.
+    pub(in crate::games) fn call_if_free<T: DeserializeOwned>(
+        &self,
+        command: &str,
+        arguments: &[&str],
+    ) -> ControlResult<Option<T>> {
+        let Some(_turn) = Turn::take_if_free(&self.root) else { return Ok(None) };
+        let reply = self.overrides.timeouts.reply.min(Duration::from_secs(2));
+        let timeouts = Timeouts { connect: Duration::ZERO, reply, ..self.overrides.timeouts };
+        match self.connected(timeouts, |connection| connection.request(command, arguments)?.read(self.spec)) {
+            Err(error) if error.failure == Failure::Busy => Ok(None),
+            answer => answer.map(Some),
+        }
+    }
+
+    fn connected<T>(
+        &self,
+        timeouts: Timeouts,
+        work: impl FnOnce(&mut Connection) -> ControlResult<T>,
+    ) -> ControlResult<T> {
         let pid = self.process().ok_or_else(|| self.spec.error(Failure::NotRunning))?;
         let name = self.overrides.pipe_name.clone().unwrap_or_else(|| format!("{}{pid}", self.spec.pipe_name));
-        let Some(mut connection) = Connection::open(self.spec, &name, pid, self.overrides.timeouts)? else {
+        let Some(mut connection) = Connection::open(self.spec, &name, pid, timeouts)? else {
             // No pipe of that name: a runtime from before the pipe, or one that could not create it.
             let too_old = self.spec.is_too_old(self.version().as_deref());
             return Err(self.spec.error(if too_old { Failure::TooOld } else { Failure::Unavailable }));
@@ -610,7 +652,7 @@ impl Control {
         work(&mut connection)
     }
 
-    fn call<T: DeserializeOwned>(&self, command: &str, arguments: &[&str]) -> ControlResult<T> {
+    pub(in crate::games) fn call<T: DeserializeOwned>(&self, command: &str, arguments: &[&str]) -> ControlResult<T> {
         self.session(|connection| connection.request(command, arguments)?.read(self.spec))
     }
 
@@ -698,6 +740,15 @@ impl Control {
             (Value, UseKind::Set(value)) => ("value", Some(number(value)?)),
             (Group, UseKind::Set(state)) => ("group", Some(number(state)?)),
             (Animation, UseKind::Set(playing)) if spf => ("animation", Some(number(playing)?)),
+            (Track, UseKind::Play) => ("animation", Some("1".to_owned())),
+            (Track, UseKind::Stop) => ("animation", Some("0".to_owned())),
+            (Track, UseKind::Pause) => ("animate", Some("pause".to_owned())),
+            (Track, UseKind::Resume) => ("animate", Some("resume".to_owned())),
+            (Track, UseKind::Set(value)) if (0.1..=4.).contains(&value) => ("animate", Some(format!("speed {}", number(value)?))),
+            (Track, UseKind::Seek(place)) if place >= 0. => ("animate", Some(format!("seek {}", number(place)?))),
+            (Program, UseKind::Reset) => ("reset", None),
+            (Program, UseKind::Pause) => ("pause", Some("1".to_owned())),
+            (Program, UseKind::Resume) => ("pause", Some("0".to_owned())),
             (Animation, UseKind::Play) if efmr => ("play", None),
             (Animation, UseKind::Pause) if efmr => ("pause", None),
             (Animation, UseKind::Set(value)) if efmr && (0.1..=4.).contains(&value) => ("speed", Some(number(value)?)),
@@ -705,7 +756,7 @@ impl Control {
         };
         let mut words = vec![command.to_owned(), target.generation?.to_string()];
         words.extend(target.indices.iter().map(u32::to_string));
-        words.extend(last);
+        words.extend(last.iter().flat_map(|last| last.split(' ')).map(str::to_owned));
         Some(words)
     }
 }

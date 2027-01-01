@@ -1,5 +1,9 @@
 //! Installed Mods: the list, switching, pictures, names, places.
 
+pub use crate::games::pak::{
+    Doubled, GameMatch, PakDetails,
+    contents::{Asset, AssetKind},
+};
 pub use crate::mods::{
     actions::{MovedMod, ShownPreview},
     appearance::AppearanceTarget,

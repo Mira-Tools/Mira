@@ -1,7 +1,10 @@
 //! The settings of this window, and those of the game one wants to change while playing.
 
 use qaqr_core::{
-    api::overlay::{self as api, OverlaySettings, OverlaySettingsUpdate},
+    api::{
+        overlay::{self as api, OverlaySettings, OverlaySettingsUpdate},
+        spf::{self, SpfField},
+    },
     overlay::window::{MAX_SCALE, MIN_SCALE, SCALE_STEP},
     task,
 };
@@ -16,6 +19,8 @@ use crate::{
 pub struct SettingsPage {
     state: Entity<OverlayState>,
     hotkey: SharedString,
+    /// Whether SPF reloads changed files, and whether Mods are only switched in menus.
+    spf: Option<(bool, bool)>,
 }
 
 impl SettingsPage {
@@ -30,7 +35,16 @@ impl SettingsPage {
             }
         })
         .detach();
-        Self { state, hotkey: SharedString::default() }
+        cx.spawn(async move |this, cx| {
+            if let Ok(settings) = task::attempt(|| Ok(spf::settings())).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.spf = Some(spf_switches(&settings));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        Self { state, hotkey: SharedString::default(), spf: None }
     }
 
     fn set_hotkey(&mut self, chord: &Chord, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,12 +137,13 @@ impl SettingsPage {
             )
     }
 
-    fn game_groups(&self, settings: &OverlaySettings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn game_groups(&self, settings: &OverlaySettings, cx: &mut Context<Self>) -> Div {
+        let is_spf = self.state.read(cx).quick().game_id == qaqr_core::games::definitions::SILVER_PALACE;
         let locate = SettingGroup::new(t!("desktop.overlay.groups.detection"))
             .child(self.switch(
                 "activity",
                 t!("overlay.activity.title"),
-                t!("overlay.activity.description"),
+                t!(if is_spf { "desktop.overlay.spf.activityHint" } else { "overlay.activity.description" }),
                 settings.activity_enabled,
                 |on| OverlaySettingsUpdate { activity_enabled: Some(on), ..Default::default() },
                 ["overlay.settings.saved", "overlay.settings.saved"],
@@ -143,6 +158,10 @@ impl SettingsPage {
                 ["overlay.focus.autoEnabled", "overlay.focus.autoDisabled"],
                 cx,
             ));
+        // SPF reloads by itself, and its Mods are used on their own page.
+        if is_spf {
+            return div().flex().flex_col().gap(px(16.)).child(locate).child(self.spf_group(cx));
+        }
         let game = SettingGroup::new(t!("desktop.overlay.groups.game"))
             .child(self.switch(
                 "auto-reload",
@@ -182,6 +201,51 @@ impl SettingsPage {
             ));
         div().flex().flex_col().gap(px(16.)).child(locate).child(game)
     }
+}
+
+impl SettingsPage {
+    /// What stands in for the reloading and remembering of other loaders.
+    fn spf_group(&self, cx: &mut Context<Self>) -> SettingGroup {
+        let Some((reloads, menu_only)) = self.spf else {
+            return SettingGroup::new(t!("desktop.overlay.groups.game")).child(Skeleton::new().height(px(56.)));
+        };
+        let row = |field: SpfField, title: String, hint: String, on: bool| {
+            SettingRow::new(field.key(), title).description(hint).control(Switch::new(field.key(), on).on_change(cx.listener(
+                move |_: &mut Self, on: &bool, window, cx| {
+                    let on = *on;
+                    cx.spawn_in(window, async move |this, cx| {
+                        let result = task::attempt(move || spf::set(&[(field, Some(on.into()))])).await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            match result {
+                                Ok(saved) => {
+                                    this.spf = Some(spf_switches(&saved.settings));
+                                    say::done(t!("common.status.changesSaved"), window, cx);
+                                }
+                                Err(error) => say::failed(&error, window, cx),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                },
+            )))
+        };
+        let reload = row(
+            SpfField::AutoReload,
+            t!("desktop.spf.panel.auto_hot_reload"),
+            t!("desktop.overlay.spf.autoReloadHint"),
+            reloads,
+        );
+        let menu = row(SpfField::MenuOnly, t!("desktop.spf.keys.menu_only"), t!("desktop.spf.keys.menu_onlyHint"), menu_only);
+        SettingGroup::new(t!("desktop.overlay.groups.game"))
+            .description(t!("desktop.overlay.spf.savedHint"))
+            .child(reload)
+            .child(menu)
+    }
+}
+
+fn spf_switches(settings: &spf::SpfSettings) -> (bool, bool) {
+    (settings.is_on(SpfField::AutoReload), settings.is_on(SpfField::MenuOnly))
 }
 
 /// `Alt+F` as `Alt + F`.

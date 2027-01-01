@@ -21,6 +21,8 @@ struct Shown {
     is_pinned: bool,
     is_marked: bool,
     has_conflict: bool,
+    /// It can be changed in the game.
+    has_switches: bool,
     switch: SwitchState,
 }
 
@@ -46,6 +48,7 @@ impl ModsPage {
             is_pinned: item.pinned,
             is_marked: item.marked,
             has_conflict: item.has_conflict() && (item.enabled || item.pending_enabled),
+            has_switches: item.switches,
             switch: mods.state(item),
         };
         Some((entity, shown))
@@ -134,6 +137,9 @@ fn badges(shown: &Shown) -> Vec<Badge> {
     }
     if shown.is_pinned {
         badges.push(Badge::new(t!("overlay.pin.added")).icon(Lucide::Pin));
+    }
+    if shown.has_switches {
+        badges.push(Badge::mark(Lucide::SlidersHorizontal, t!("desktop.spf.mods.badge")));
     }
     if let Some(loader) = &shown.loader {
         badges.push(Badge::new(loader.clone()));

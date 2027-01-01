@@ -25,6 +25,10 @@ pub enum TargetKind {
     Value,
     /// A toggle group of a Mod of SPF.
     Group,
+    /// An animation of SPF's that can also be held, sped up and wound.
+    Track,
+    /// A whole Mod of SPF.
+    Program,
 }
 
 /// How the runtime finds a control again. Valid until its Mods are reloaded.
@@ -42,12 +46,21 @@ pub struct ControlTarget {
 #[serde(rename_all = "camelCase")]
 pub enum UseKind {
     Press,
+    /// Starts it, or goes on after a pause.
     Play,
     Pause,
+    /// Goes on where SPF was held; [`ControlItem::using`] makes this of `Play`.
+    Resume,
+    /// Ends it and gives back what it moved.
+    Stop,
+    /// To this second.
+    Seek(f64),
     /// Steps a cycle backwards.
     Back,
     /// The second action of a button.
     Secondary,
+    /// Gives a Mod its author's values again.
+    Reset,
     Set(f64),
 }
 
@@ -122,7 +135,18 @@ pub enum ControlKind {
     },
     #[serde(rename_all = "camelCase")]
     Slider { value: f64, min: f64, max: f64, step: Option<f64> },
-    Animation { active: bool, paused: bool, speed: f64, group: String },
+    Animation {
+        active: bool,
+        paused: bool,
+        speed: f64,
+        group: String,
+        /// The place in it and its length in seconds, where the runtime tells them and takes `Seek`.
+        #[serde(default)]
+        place: Option<(f64, f64)>,
+        /// It can be ended with `Stop`.
+        #[serde(default)]
+        stops: bool,
+    },
     /// A value without both bounds.
     #[serde(rename_all = "camelCase")]
     Number { value: f64, min: Option<f64>, max: Option<f64>, step: Option<f64> },
@@ -138,20 +162,34 @@ pub struct ControlItem {
     pub enabled: bool,
     /// The menu of EFMR it is in.
     pub menu: Option<String>,
+    /// The titles of the part of its Mod it is in, from the outside.
+    #[serde(default)]
+    pub section: Vec<String>,
     pub target: ControlTarget,
 }
 
 impl ControlItem {
     pub fn using(&self, how: UseKind) -> ControlUse {
+        let is_held = matches!(self.kind, ControlKind::Animation { active: true, paused: true, .. });
+        let how = if is_held && self.target.kind == TargetKind::Track && how == UseKind::Play { UseKind::Resume } else { how };
         ControlUse { target: self.target.clone(), how }
     }
 }
 
 /// The controls of one Mod.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ControlGroup {
     pub id: String,
     pub title: String,
     pub items: Vec<ControlItem>,
+    /// The Mod itself, where its runtime takes `Reset`, `Pause` and `Resume` for it.
+    pub whole: Option<ControlTarget>,
+    /// The folder of its manifest, where there is `whole`.
+    pub folder: Option<PathBuf>,
+    pub paused: bool,
+    /// Something is not as its author made it. Nothing where the runtime does not tell.
+    pub changed: Option<bool>,
+    /// It is on somebody in the scene. Nothing where the runtime does not tell.
+    pub present: Option<bool>,
 }

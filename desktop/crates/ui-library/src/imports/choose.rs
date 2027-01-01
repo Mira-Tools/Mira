@@ -71,7 +71,7 @@ fn symbol(item: &ImportItem) -> Lucide {
         ImportKind::Disguised => Lucide::FileLock,
         ImportKind::Folder | ImportKind::FolderPlan => Lucide::Folder,
         ImportKind::IntegratedPackage => Lucide::Library,
-        ImportKind::PakFolder => Lucide::Box,
+        ImportKind::LoosePackage => Lucide::Box,
         ImportKind::File => {
             let extension = item.path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
             match extension.as_str() {

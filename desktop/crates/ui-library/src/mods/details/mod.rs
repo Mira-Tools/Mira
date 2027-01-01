@@ -4,11 +4,15 @@ mod developer;
 mod info;
 mod keys;
 mod preview;
+mod spf;
 mod translation;
 
 use std::{cell::Cell, rc::Rc};
 
-use qaqr_core::{api::mods::ModDetails as Read, task};
+use qaqr_core::{
+    api::{mods::ModDetails as Read, spf_mods::SpfMod},
+    task,
+};
 use qaqr_ui::{prelude::*, surface::hairline, viewer::ViewerState};
 use qaqr_ui_extras::{
     persist::{PersistSummary, PersistTarget},
@@ -43,6 +47,10 @@ pub struct ModDetails {
     model: Option<Entity<ModelPreview>>,
     notes: Option<Entity<TextareaState>>,
     saving_notes: bool,
+    /// What SPF has of it, in Silver Palace.
+    spf: Option<SpfMod>,
+    /// The key of it that is being saved.
+    saving_key: Option<String>,
     key_name: Option<KeyName>,
     translation: Option<Translation>,
     translating: bool,
@@ -94,6 +102,8 @@ impl ModDetails {
             model: None,
             notes: None,
             saving_notes: false,
+            spf: None,
+            saving_key: None,
             key_name: None,
             translation: None,
             translating: false,
@@ -133,6 +143,8 @@ impl ModDetails {
         self.error = None;
         self.model = None;
         self.notes = None;
+        self.spf = None;
+        self.saving_key = None;
         self.key_name = None;
         self.translation = None;
         self.viewer.reset();
@@ -149,6 +161,7 @@ impl ModDetails {
         let mods = self.mods.read(cx);
         let (character, game) = (mods.character().to_string(), mods.game_id().to_string());
         let reading = self.reading;
+        self.load_spf(cx);
         cx.spawn(async move |this, cx| {
             let result = task::attempt(move || {
                 qaqr_core::api::mods::get_mod_details(&character, &name, rescan, Some(&game))
@@ -276,6 +289,7 @@ impl Render for ModDetails {
         });
         let footer = self.footer(item.name.clone().into(), cx);
         let mut parts = vec![self.head(&item, cx).into_any_element()];
+        parts.extend(self.spf_notices(&item, cx).into_iter().map(IntoElement::into_any_element));
         parts.extend(self.place(&item, cx).map(IntoElement::into_any_element));
         parts.extend(self.tags(&item, cx).map(IntoElement::into_any_element));
         parts.push(hairline(&tokens).into_any_element());
@@ -284,6 +298,7 @@ impl Render for ModDetails {
             Some(eff) => parts.push(self.eff(eff, cx).into_any_element()),
             None if bem => parts.push(Notice::new(Tone::Info, t!("desktop.better.modelHint")).into_any_element()),
             None if has_scripts => parts.extend(self.keys(cx).map(IntoElement::into_any_element)),
+            None if item.pak => parts.extend(self.spf_parts(&item, cx)),
             None => {}
         }
         if item.eff.is_none() {

@@ -398,9 +398,12 @@ impl ImportFlow {
             .iter()
             .zip(preparation.finish())
             .map(|(item, prepared)| {
-                let item = ReviewItem::new(item, prepared, |name| match fixed.as_ref().or(suggested.as_ref()) {
-                    Some(character) => character.to_string(),
-                    None => imports::match_character(name, &characters),
+                // What the files are for says more than where they were found or what they are called.
+                let known = Some(prepared.character_name.clone()).filter(|name| !name.is_empty());
+                let item = ReviewItem::new(item, prepared, |name| match (&fixed, known, &suggested) {
+                    (Some(character), ..) | (None, None, Some(character)) => character.to_string(),
+                    (None, Some(character), _) => character,
+                    (None, None, None) => imports::match_character(name, &characters),
                 });
                 let mut row = Row { item, section: section.clone(), free_name: None, group: 1 };
                 if !row.is_ready() {

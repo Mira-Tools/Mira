@@ -90,6 +90,18 @@ Mira keeps imported BEM packages under `data/BetterEndfield/Mods` using the usua
 
 With EFMR or EFMI enabled, the existing launcher loads the Better Endfield Next Host from its installation. With the primary loader off, Better Endfield Next starts the game and EFF can wait for it. An existing `xinput1_4.dll` blocks this integration because it can load another Host independently of the switch.
 
+## SPF of Silver Palace
+
+`api/spf.rs` is all of SPF for the pages. Settings are SPF's own files in `data/SPF`: `spf.ini`, and `view.ini`, `motion.ini`, `media.ini` and `inspect.ini` for its features. `games/pak/spf/settings.rs` has one table of the entries. They can be changed with and without the game, a file gets only what was set, and comments and unknown entries stay. After a change a running game is asked to read the files again (`settings` on the control pipe) and what it says about them is shown. SPF refuses a whole feature file for one wrong line, so nothing it would refuse is written. SPF speaks English on the pipe; `games/pak/spf/said.rs` has the words of this program for its sentences about movements and settings. The errors of a manifest stay as they are, they are for its author.
+
+`state.ini` holds what players chose in Mods. SPF writes it from memory, so the manager edits it only while the game is closed and otherwise asks through the pipe. The table of all keys (`keys.rs`) comes from the running game, or from the manifests of the enabled Mods with `state.ini` on top.
+
+`api/spf_mods.rs` is what concerns a single Mod. What a player chose in one (`choices.rs`) goes by the entries of `state.ini`, so it survives renaming and updates. Presets, the looks of a character (`spf-outfits.json`) and the backups before a reset all keep it in that form. A running game gets it through the pipe, control by control, and a Mod that is not in the game yet gets it before the next start from `data/SilverPalace/choices-next.json`.
+
+The packages of a Mod are read when the game starts and stay until it ends. The in-game window therefore never renames folders to pause Mods while the game runs: it pauses what the manifests do through the pipe and says what stays. Who is on screen comes from the pipe as well (`overlay/spf_activity.rs`), asked once a second while the window shows and skipped when something else uses the pipe. Everything that says a change comes with the next start offers a restart (`ui-library/src/restart.rs`), which closes the game as its X does, waits until its Mods are out and starts it again.
+
+The free camera shares its rules (`endfield/native_camera.rs`, `CameraProfile`) and its page (`ui-settings/src/camera`, `CameraHost`) with EFMR. An SPF without `features` in its `status` is from before all this: the pages work and say that an update is needed.
+
 ## EFMR preview resources
 
 The 3D preview and cover generator read the selected scripts, their declared defaults and the manager's matching bridge declarations. They do not run the Mod or read the player's active outfit. The Direct3D renderer shades the preview and resolves its depth edges before either display or readback.

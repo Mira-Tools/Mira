@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     characters::shelves,
-    games::definitions::ENDFIELD,
+    games::definitions::{ENDFIELD, is_pak_game},
     mods::{
         backups::{ArchiveEntry, ExportedArchive, export_archive},
         store,
@@ -379,7 +379,9 @@ impl<H: Host> PersistManager<H> {
     }
 
     pub fn list_games(&self) -> Result<Vec<PersistGame>> {
-        let games = self.host.games().into_iter().filter(|game| !game.flag("hidden", false));
+        // Pak Mods have no variables of 3DMigoto; SPF keeps what they remember (`pak::spf::state`).
+        let is_kept = |game: &GameConfig| !game.flag("hidden", false) && !is_pak_game(&game.id());
+        let games = self.host.games().into_iter().filter(is_kept);
         games
             .map(|game| {
                 let scope = self.scope(&game.id())?;

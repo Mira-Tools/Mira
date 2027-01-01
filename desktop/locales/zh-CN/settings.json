@@ -603,7 +603,11 @@
       "mouse": "高回报率鼠标优化",
       "activity": "识别当前角色",
       "slotOutline": "按队伍位置设置描边",
-      "dollyZoom": "推拉变焦"
+      "dollyZoom": "推拉变焦",
+      "freeCamera": "自由镜头",
+      "pictureSettings": "画面与界面设置",
+      "movements": "动作播放",
+      "modKeys": "更改 Mod 按键"
     },
     "advice": {
       "managerIncomplete": "Mira 文件不全，请重新解压完整安装包",

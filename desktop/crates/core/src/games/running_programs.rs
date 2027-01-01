@@ -1,6 +1,14 @@
 //! Which programs run, asked of the kernel. Unlike a process list of another program this also names the file of
 //! one that runs as administrator while the manager does not.
 
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE},
+    },
+    core::BOOL,
+};
+
 use super::{definitions::*, neverness, promilia, settings, silver_palace, wuwa};
 use crate::{
     prelude::*,
@@ -109,6 +117,24 @@ pub(super) fn running_client(game_id: &str, configured: Option<&Path>) -> Result
         return Ok(Some(RunningGame { game_id: game_id.into(), pid: process.pid, started }));
     }
     Ok(None)
+}
+
+/// Asks the windows of a running game to close, as their X does.
+pub(crate) fn close_windows(game_id: &str) -> Result<()> {
+    unsafe extern "system" fn ask(window: HWND, process: LPARAM) -> BOOL {
+        let mut pid = 0;
+        // SAFETY: the output is live for the call, and a window that is gone fails these checks.
+        unsafe {
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            if pid as isize == process.0 && IsWindowVisible(window).as_bool() {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        true.into()
+    }
+    let Some(game) = running_game(game_id)? else { return Ok(()) };
+    // SAFETY: the callback gets a number and is done when the call returns.
+    unsafe { EnumWindows(Some(ask), LPARAM(game.pid as isize)) }.with_context(|| t!("desktop.bar.closeFailed"))
 }
 
 pub(crate) fn force_close(game: &RunningGame) -> Result<()> {

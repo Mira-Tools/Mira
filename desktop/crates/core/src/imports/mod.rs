@@ -56,8 +56,8 @@ pub enum ImportKind {
     /// A folder that can be read in several ways, see [`ImportItem::plan`].
     FolderPlan,
     IntegratedPackage,
-    /// The folder around loose Unreal packages.
-    PakFolder,
+    /// An Unreal package lying among other files. The path is one of its files and stands for all of them.
+    LoosePackage,
 }
 
 /// How much an integrated pack holds. All zero when it was recognised but not counted.
@@ -169,6 +169,8 @@ pub struct PreparedImport {
     pub integrated_ambiguous: bool,
     pub multi_mods: Vec<String>,
     pub managed: Option<ManagedTarget>,
+    /// The character the contents are for, empty when they do not tell.
+    pub character_name: String,
 }
 
 /// One Mod or pack to install, as the review leaves it.

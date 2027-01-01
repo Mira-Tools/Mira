@@ -58,6 +58,7 @@ fn items(entry: &EffModControls, generation: Option<u32>, hidden: bool) -> Vec<C
         kind,
         enabled,
         menu: None,
+        section: Vec::new(),
         target: ControlTarget { source: ControlSource::Eff, generation, kind: target, indices: vec![entry.index, index] },
     };
     // An inactive Mod, or one with its keys off, refuses keys and actions; its values only need it active.
@@ -104,6 +105,7 @@ pub fn organize(
             id: format!("eff:{}", entry.index),
             title: title(entry),
             items: items(entry, list.generation, hidden),
+            ..Default::default()
         })
         .filter(|group| !group.items.is_empty())
         .collect()

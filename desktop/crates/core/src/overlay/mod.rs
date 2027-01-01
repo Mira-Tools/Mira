@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod activity_channel;
 pub mod activity_tracker;
+pub mod game_picture;
 pub mod global_hotkeys;
 pub mod helper;
 pub mod hotkey_expression;
@@ -10,6 +11,7 @@ pub mod hotkey_translation;
 pub mod keypress;
 pub mod mod_controls;
 pub mod quick_actions;
+mod spf_activity;
 pub mod window;
 mod window_handles;
 

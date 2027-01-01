@@ -26,7 +26,7 @@ pub use crate::{
         helper::{Reload, ReloadReport},
         hotkey_expression::HotkeyPayload,
         mod_controls::{ModControls, UsedControl},
-        quick_actions::outfits::{Outfit, OutfitAction},
+        quick_actions::outfits::{Outfit, OutfitAction, Outfits},
         quick_actions::{PauseMode, QuickOutcome, QuickStatus},
         window::{HotkeyState, ManagerTarget, OPEN_MANAGER_TARGET, SCALE_CHANGED},
     },
@@ -257,8 +257,8 @@ pub fn get_quick_status() -> Result<QuickStatus> {
     operation_log::run("overlay-quick-status", (), quick_actions::status)
 }
 
-/// Saved sets for one EFMR character, independent of team presets.
-pub fn outfits(character: &str, action: &OutfitAction) -> Result<Vec<Outfit>> {
+/// Saved sets for one character, independent of team presets.
+pub fn outfits(character: &str, action: &OutfitAction) -> Result<Outfits> {
     let channel = match action {
         OutfitAction::List => "overlay-outfit-list",
         OutfitAction::Save(_) => "overlay-outfit-save",

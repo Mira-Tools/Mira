@@ -3,6 +3,7 @@
 mod editing;
 mod loading;
 mod sections;
+mod spf;
 mod switching;
 
 use std::{
@@ -140,6 +141,7 @@ pub struct CharacterMods {
     choosing: bool,
     chosen: Selection<SharedString>,
     backups: Option<(SharedString, Backups)>,
+    spf: spf::SpfState,
     /// To be selected and shown once it is in the list.
     wanted: Option<SharedString>,
     /// The Mod [`Self::reveal_next_enabled`] showed last.
@@ -201,6 +203,7 @@ impl CharacterMods {
             choosing: false,
             chosen: Selection::default(),
             backups: None,
+            spf: Default::default(),
             wanted: target.game_mod,
             last_enabled: None,
             loaded: false,
@@ -220,6 +223,7 @@ impl CharacterMods {
             }),
         };
         this.sections = loading::with_base_section(Vec::new());
+        this.read_spf_tools(cx);
         this.reload(cx);
         this
     }

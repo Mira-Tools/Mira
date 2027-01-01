@@ -7,7 +7,7 @@ use qaqr_core::{
         arknights::arknights_check_bindings,
         games::{self, GameInfo, LaunchRequest, RunningGame},
     },
-    games::definitions::ARKNIGHTS,
+    games::definitions::{ARKNIGHTS, SILVER_PALACE},
     prefs, task,
     view::{
         launch::{self, LaunchOption},
@@ -19,6 +19,7 @@ use qaqr_ui::prelude::*;
 /// Messages about a start replace each other.
 const MESSAGE: &str = "launch";
 const BINDINGS_SHOWN: &str = "qaqm.arknights.bindingCheckShown";
+const PACKAGES_SHOWN: &str = "mira.pak.checkShown";
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,8 +53,10 @@ impl Launch {
             self.running = None;
             self.watch_game(cx);
             Toast::dismiss(MESSAGE, cx);
-            if self.game.as_deref() == Some(ARKNIGHTS) {
-                self.check_bindings(cx);
+            match self.game.as_deref() {
+                Some(ARKNIGHTS) => self.check_bindings(cx),
+                Some(SILVER_PALACE) => self.check_packages(cx),
+                _ => {}
             }
         }
         cx.notify();
@@ -112,6 +115,24 @@ impl Launch {
             let _ = this.update(cx, |launch, cx| {
                 if launch.game.as_deref() == Some(ARKNIGHTS) {
                     prefs::set(BINDINGS_SHOWN, check.signature);
+                    Toast::new(notice).info().key(MESSAGE).sticky().show(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Says once which enabled Mods the installed version of the game has no use for.
+    fn check_packages(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Ok(check) = task::attempt(|| games::pak_check(SILVER_PALACE)).await else { return };
+            let Some(notice) = check.notice else { return };
+            if prefs::get(PACKAGES_SHOWN).as_deref() == Some(check.signature.as_str()) {
+                return;
+            }
+            let _ = this.update(cx, |launch, cx| {
+                if launch.game.as_deref() == Some(SILVER_PALACE) {
+                    prefs::set(PACKAGES_SHOWN, check.signature);
                     Toast::new(notice).info().key(MESSAGE).sticky().show(cx);
                 }
             });

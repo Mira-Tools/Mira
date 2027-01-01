@@ -3,10 +3,10 @@
 use std::sync::LazyLock;
 
 pub use super::activity_tracker::{ActiveMod, Activity, ActivityStatus};
-use super::activity_tracker::ActivityTracker;
+use super::{activity_tracker::ActivityTracker, spf_activity};
 use crate::{
     characters::{directories, hidden},
-    games::{environment, settings},
+    games::{definitions::SILVER_PALACE, environment, settings},
     prelude::*,
 };
 
@@ -41,8 +41,16 @@ pub fn invalidate() {
     TRACKER.invalidate();
 }
 
+/// Whether [`read`] asks the game itself, which should be left alone while nobody looks.
+pub fn asks_the_game() -> bool {
+    settings::active_game_id() == SILVER_PALACE
+}
+
 /// The Mods on screen now. Cheap enough to call every second.
 pub fn read() -> Activity {
+    if asks_the_game() {
+        return spf_activity::read();
+    }
     match environment::loader_environment(&settings::active_game_id()) {
         Some(loader) => TRACKER.read(&loader.root),
         None => Activity::default(),

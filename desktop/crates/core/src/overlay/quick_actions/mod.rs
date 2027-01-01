@@ -3,7 +3,9 @@
 //!
 //! EFMR hides all Mods itself; that state lives only in the game, and a reload or a new game shows
 //! them again. The manager asks it through its control pipe, which also reports the real state, and
-//! presses its shortcut only when the pipe cannot be reached. For every other loader the enabled
+//! presses its shortcut only when the pipe cannot be reached. SPF does the same for what the manifests
+//! of Silver Palace's Mods declare, and for single Mods. Their packages are read when the game starts,
+//! so folders are not touched while it runs. For every other loader the enabled
 //! Mods are switched off through the regular Mod switch after the list of them was written down, and
 //! a restore switches on exactly those again. A list that is still there when the manager starts (it
 //! quit or crashed while paused) is restored then; what cannot be restored stays listed and the
@@ -77,8 +79,10 @@ pub struct QuickStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuickOutcome {
-    /// EFMR hides or shows its Mods now.
-    Channel { paused: bool },
+    /// EFMR or SPF hides or shows its Mods now. What `packages` of them replace stays until the next start.
+    Channel { paused: bool, packages: usize },
+    /// The switches of a character's Mods were paused in the running game, or go on.
+    Character { paused: bool, count: usize, packages: usize },
     /// The key was pressed.
     Key { key: String },
     Paused { count: usize, failed: usize },
@@ -147,8 +151,24 @@ trait Environment {
     fn set_mods(&self, game_id: &str, mods: &[PausedMod], enable: bool, owner: Option<&str>) -> Result<Switched>;
     fn reload(&self, game_id: &str) -> Result<()>;
     fn press_key(&self, key: &str) -> Result<()>;
-    /// EFMR, when it is the game's loader.
+    /// EFMR, when it is the game's loader, or SPF in the running game.
     fn control(&self, game_id: &str) -> Option<Self::Runtime>;
+    /// How many Mods of the running game replace its files, which no hiding undoes.
+    fn packages(&self, _game_id: &str) -> usize {
+        0
+    }
+    /// The running game read its Mods at the start and obeys nobody.
+    fn is_fixed(&self, _game_id: &str) -> bool {
+        false
+    }
+    /// Pauses a character's Mods in the running game, or has them go on. Nothing where they are switched instead.
+    fn toggle_in_game(&self, _game_id: &str, _character: &str) -> Option<Result<QuickOutcome>> {
+        None
+    }
+    /// The characters that are paused that way.
+    fn paused_in_game(&self, _game_id: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// EFF beside it. One pause hides and shows both.
     fn companion(&self, game_id: &str) -> Option<Self::Runtime>;
     /// Asks whether Mods paused by an older version belong to this loader.
@@ -234,7 +254,7 @@ impl<E: Environment> QuickActions<E> {
             paused_count: record.all.as_ref().map_or(0, |entry| entry.mods.len()),
             interrupted: record.entries().filter(elsewhere).map(|entry| entry.mods.len()).sum(),
             controls: info.controls || info.loader_id.as_deref() == Some(EFMR) || self.environment.companion(game_id).is_some(),
-            characters: record.characters.into_keys().collect(),
+            characters: record.characters.into_keys().chain(self.environment.paused_in_game(game_id)).collect(),
         })
     }
 
@@ -259,7 +279,7 @@ impl<E: Environment> QuickActions<E> {
         if let Some((companion, _)) = companion {
             companion.set_hidden(hide)?;
         }
-        Ok(QuickOutcome::Channel { paused })
+        Ok(QuickOutcome::Channel { paused, packages: self.environment.packages(game_id) })
     }
 
     fn pause(&self, game_id: &str, slot: Slot) -> Result<QuickOutcome> {
@@ -366,6 +386,16 @@ impl<E: Environment> QuickActions<E> {
             // Restored from another window while the user was asked.
             return Err(loader_changed());
         }
+        let in_game = match slot {
+            Slot::Character(name) => self.environment.toggle_in_game(game_id, name),
+            Slot::All => None,
+        };
+        if let Some(outcome) = in_game {
+            return outcome.map(Toggle::Done);
+        }
+        if self.environment.is_fixed(game_id) {
+            return Err(coded("fixed", t!("desktop.overlay.pause.fixed")));
+        }
         let info = self.environment.inspect(game_id);
         let outcome = match slot {
             Slot::Character(_) if !info.keeps_state => Err(problem("needsPersist")),
@@ -375,6 +405,8 @@ impl<E: Environment> QuickActions<E> {
                     || self.pause_by_channel(game_id, &control),
                     |error| match error.failure {
                         Failure::NotRunning => Err(problem("notRunning")),
+                        // There is no key to press for SPF.
+                        _ if info.route() == Route::Files => Err(error.into()),
                         _ => self.pause_by_key(&info),
                     },
                 ),

@@ -14,6 +14,7 @@ mod presets;
 mod say;
 mod settings;
 mod side;
+mod spf;
 #[cfg(feature = "driver")]
 mod stage;
 mod state;

@@ -240,6 +240,11 @@ pub fn queue_state(context: &ToggleContext) -> QueueState {
     CONTROLLER.queue_state(context)
 }
 
+/// Mods are being switched, or wait to be.
+pub(crate) fn is_switching() -> bool {
+    CONTROLLER.turns.is_busy()
+}
+
 /// Keep a whole outfit together with respect to switches from other windows.
 /// A pending choice must be resolved by the user before replacing its Mod set.
 pub(crate) fn reserve_outfit(game_id: &str, folder: &Path) -> Result<super::turns::Place<'static>> {
@@ -257,7 +262,7 @@ pub(super) fn for_listing(game_id: &str, dir: &Path, folders: &[ModFolder], mods
         if game_id == ARKNIGHTS {
             return Ok(Vec::new());
         }
-        conflicts::from_listing(dir, folders, selected)
+        conflicts::from_listing(dir, folders, selected, game_id)
     });
     (mods, CONTROLLER.state_of(&scope))
 }
@@ -300,9 +305,9 @@ impl Host for Library {
         let folder = directories::resolve_character_path(&context.character_name, &context.game_id);
         let Some(folder) = folder.filter(|folder| folder.exists()) else { return Ok(Vec::new()) };
         if selected.is_empty() {
-            conflicts::detect_conflicts(&folder)
+            conflicts::detect_conflicts(&folder, &context.game_id)
         } else {
-            conflicts::detect_conflicts_with(&folder, selected)
+            conflicts::detect_conflicts_with(&folder, selected, &context.game_id)
         }
     }
 

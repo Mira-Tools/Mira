@@ -20,7 +20,7 @@ pub use crate::games::{
     definitions::LaunchMode,
     launch::{LaunchRequest, LaunchResult},
     loader_hotkeys::{Chord, HotkeyGroup, HotkeyLoader, HotkeyRow, LoaderHotkeys},
-    pak::{Check, PakClient, PakLoader, PakMods, PakSession, PakStatus, spf::{SpfMode, SpfOption, SpfOptions, SpfStatus}},
+    pak::{Adopted, Check, PakCheck, PakClient, PakLoader, PakMods, PakSession, PakStatus, spf::{SpfMode, SpfStatus}},
     promilia::{ApmiPaths, ApmiStatus, ComponentVersion},
     running_programs::RunningGame,
     settings::{GAMES_CHANGED, GameInfo, GamesChanged, ModLoaderInfo, ModsFolder},
@@ -423,6 +423,25 @@ pub fn launch_game(request: LaunchRequest, game_id: Option<&str>) -> Result<Laun
     })
 }
 
+/// Why the running game should not be closed right now.
+pub fn restart_blocked(game_id: &str) -> Option<String> {
+    let is_busy = pak::unfinished(game_id)
+        || crate::mods::selection::is_switching()
+        || super::desktop::jobs_list().iter().any(|job| job.status == super::desktop::JobStatus::Running);
+    is_busy.then(|| t!("desktop.restart.busy"))
+}
+
+/// Closes a game whose Mods are packages as its X does, takes them out and starts it with those that are on now.
+pub fn restart_game(game_id: &str) -> Result<LaunchResult> {
+    operation_log::run("game:restart", json!({ "gameId": game_id }), || {
+        if let Some(reason) = restart_blocked(game_id) {
+            bail!(reason);
+        }
+        pak::close(game_id)?;
+        crate::games::launch::launch(LaunchRequest::Direct, Some(game_id))
+    })
+}
+
 /// Switches one of several loaders of a game on or off.
 pub fn game_set_loader_enabled(game_id: &str, loader_id: &str, enabled: bool) -> Result<()> {
     operation_log::run("game:set-loader-enabled", json!({ "gameId": game_id, "enabled": enabled, "loader": loader_id }), || {
@@ -521,13 +540,19 @@ pub fn spf_set_mode(mode: SpfMode) -> Result<()> {
     operation_log::run("spf:set-mode", mode, || pak::spf::set_mode(mode))
 }
 
-pub fn spf_set_option(option: SpfOption, on: bool) -> Result<()> {
-    operation_log::run("spf:set-option", (option, on), || pak::spf::set_option(option, on))
-}
-
 /// The answer is the version that is there now.
 pub fn spf_update() -> Result<String> {
     operation_log::run("spf:update", (), pak::spf::update)
+}
+
+/// Holds the Mods against the game as it is now, which takes a moment after an update.
+pub fn pak_check(game_id: &str) -> Result<PakCheck> {
+    operation_log::run("pak:check", game_id, || pak::check(game_id))
+}
+
+/// Moves the Mods others put into the game's folder into the library.
+pub fn pak_adopt_foreign(game_id: &str) -> Result<Adopted> {
+    operation_log::observe("pak:adopt-foreign", &game_id, || pak::adopt_foreign(game_id))
 }
 
 /// Takes Mods that were left in the game's folder out of it.

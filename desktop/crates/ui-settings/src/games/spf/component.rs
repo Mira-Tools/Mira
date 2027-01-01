@@ -2,7 +2,7 @@
 
 use qaqr_core::{
     api::{
-        games::{self, SpfMode, SpfOption, SpfStatus},
+        games::{self, SpfMode, SpfStatus},
         install::ComponentSource,
     },
     error::Result,
@@ -10,7 +10,7 @@ use qaqr_core::{
 };
 use qaqr_ui::prelude::*;
 
-use super::{
+use super::super::{
     client::{check_button, last_checked},
     open_path, source_button,
 };
@@ -79,6 +79,7 @@ impl SpfSettings {
         let hint = match (status.mode, status.needed) {
             (SpfMode::Auto, true) => "mode.autoNeeded",
             (SpfMode::Auto, false) if status.controller => "mode.autoController",
+            (SpfMode::Auto, false) if status.features => "mode.autoFeatures",
             (SpfMode::Auto, false) => "mode.autoIdle",
             (SpfMode::Always, _) => "mode.alwaysHint",
             (SpfMode::Off, _) => "mode.offHint",
@@ -92,18 +93,6 @@ impl SpfSettings {
                 page.change("mode", move || games::spf_set_mode(mode), text("mode.saved"), cx);
             }));
         SettingRow::new("spf-mode", text("mode.title")).description(text(hint)).control(choices)
-    }
-
-    fn option(&self, id: &'static str, option: SpfOption, on: Option<bool>, cx: &mut Context<Self>) -> SettingRow {
-        let hint = text(if on.is_some() { "options.hint" } else { "options.firstRun" });
-        SettingRow::new(id, text(&format!("options.{id}"))).description(hint).control(
-            Switch::new(id, on.unwrap_or(true)).disabled(on.is_none() || self.acting.is_busy()).on_change(cx.listener(
-                move |page, on: &bool, _, cx| {
-                    let on = *on;
-                    page.change(id, move || games::spf_set_option(option, on), t!("common.status.saved"), cx);
-                },
-            )),
-        )
     }
 
     fn component(&self, status: &SpfStatus, cx: &mut Context<Self>) -> Component {
@@ -136,16 +125,13 @@ impl Render for SpfSettings {
         let state = self.status.read(cx);
         let page = groups().children(self.acting.notice()).children(state.failure());
         let Some(status) = state.value().cloned() else { return page };
-        let options = status.options;
         let folder = status.folder.clone();
         page.child(self.component(&status, cx)).child(
             SettingGroup::new("")
                 .child(self.mode(&status, cx))
-                .child(self.option("hideUid", SpfOption::HideUid, options.map(|options| options.hide_uid), cx))
-                .child(self.option("keepClose", SpfOption::KeepClose, options.map(|options| options.keep_close), cx))
                 .child(
                     PathRow::new("spf-folder", text("folder"), Some(&status.folder))
-                        .description(format!("{} · {}", text("folderHint"), text("panelHint")))
+                        .description(text("folderHint"))
                         .on_open(move |_, cx| open_path(&folder, cx)),
                 ),
         )

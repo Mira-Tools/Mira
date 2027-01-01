@@ -6394,6 +6394,7 @@ dependencies = [
  "qaqr-ui-extras",
  "qaqr-ui-library",
  "raw-window-handle",
+ "serde_json",
  "windows 0.62.2",
 ]
 

@@ -18,6 +18,10 @@ struct Game {
     events: RefCell<Vec<String>>,
     control: RefCell<Option<FakeRuntime>>,
     companion: RefCell<Option<FakeRuntime>>,
+    /// The running game read its Mods at the start.
+    fixed: Cell<bool>,
+    /// What the running game can pause by itself.
+    in_game: RefCell<Vec<&'static str>>,
     /// Answers of the user and the loader that is current afterwards.
     answers: RefCell<Vec<(bool, &'static str)>>,
 }
@@ -106,6 +110,16 @@ impl Environment for Game {
     }
     fn companion(&self, _: &str) -> Option<FakeRuntime> {
         self.companion.borrow().clone()
+    }
+    fn packages(&self, _: &str) -> usize {
+        self.in_game.borrow().len()
+    }
+    fn is_fixed(&self, _: &str) -> bool {
+        self.fixed.get()
+    }
+    fn toggle_in_game(&self, _: &str, character: &str) -> Option<Result<QuickOutcome>> {
+        let is_known = self.in_game.borrow().contains(&character);
+        is_known.then_some(Ok(QuickOutcome::Character { paused: true, count: 1, packages: 1 }))
     }
     fn confirm_owner(&self, loader: &str, _: &[PausedMod]) -> bool {
         self.events.borrow_mut().push(format!("asked for {loader}"));
@@ -305,10 +319,10 @@ fn efmr_is_asked_through_its_pipe_and_its_key_is_the_way_out() {
         control: RefCell::new(Some(runtime.clone())),
         ..loader("efmr")
     });
-    assert_eq!(game.toggle(ENDFIELD, Slot::All).unwrap(), QuickOutcome::Channel { paused: true });
+    assert_eq!(game.toggle(ENDFIELD, Slot::All).unwrap(), QuickOutcome::Channel { paused: true, packages: 0 });
     let status = game.status(ENDFIELD).unwrap();
     assert_eq!((status.all_mode, status.paused, status.controls), (PauseMode::Channel, true, true));
-    assert_eq!(game.toggle(ENDFIELD, Slot::All).unwrap(), QuickOutcome::Channel { paused: false });
+    assert_eq!(game.toggle(ENDFIELD, Slot::All).unwrap(), QuickOutcome::Channel { paused: false, packages: 0 });
     assert!(game.events().is_empty() && game.file().is_none());
 
     runtime.fails(Failure::TooOld);
@@ -342,13 +356,13 @@ fn one_pause_hides_eff_beside_efmr() {
     // Only EFF still shows its Mods, so the pause hides.
     efmr.0.0.set(true);
     assert!(!game.status(ENDFIELD).unwrap().paused);
-    assert_eq!(game.toggle(ENDFIELD, Slot::All).unwrap(), QuickOutcome::Channel { paused: true });
+    assert_eq!(game.toggle(ENDFIELD, Slot::All).unwrap(), QuickOutcome::Channel { paused: true, packages: 0 });
     assert!(eff.0.0.get() && game.status(ENDFIELD).unwrap().paused);
     game.toggle(ENDFIELD, Slot::All).unwrap();
     assert!(!efmr.0.0.get() && !eff.0.0.get());
     // EFF is not in this game: EFMR alone.
     eff.fails(Failure::NotRunning);
-    assert_eq!(game.toggle(ENDFIELD, Slot::All).unwrap(), QuickOutcome::Channel { paused: true });
+    assert_eq!(game.toggle(ENDFIELD, Slot::All).unwrap(), QuickOutcome::Channel { paused: true, packages: 0 });
     // EFF has no pipe, but obeys the key as EFMR does.
     eff.fails(Failure::TooOld);
     assert_eq!(game.status(ENDFIELD).unwrap().all_mode, PauseMode::Key);
@@ -369,4 +383,21 @@ fn a_file_of_a_newer_version_is_not_touched() {
     assert!(game.toggle(GAME, Slot::All).is_err());
     assert_eq!(game.enabled().len(), 3);
     assert_eq!(game.file().unwrap(), r#"{"version":2,"games":{}}"#);
+}
+
+#[test]
+fn mods_a_running_game_holds_are_paused_by_it_or_not_at_all() {
+    let game = fixture(Game::default());
+    game.environment.fixed.set(true);
+    for slot in [Slot::All, Slot::Character("A")] {
+        assert_eq!(error_code(&game.toggle(GAME, slot).unwrap_err()), Some("fixed"));
+    }
+    *game.environment.in_game.borrow_mut() = vec!["A"];
+    let paused = QuickOutcome::Character { paused: true, count: 1, packages: 1 };
+    assert_eq!(game.toggle(GAME, Slot::Character("A")).unwrap(), paused);
+    *game.environment.control.borrow_mut() = Some(FakeRuntime::default());
+    game.environment.fixed.set(false);
+    assert_eq!(game.toggle(GAME, Slot::All).unwrap(), QuickOutcome::Channel { paused: true, packages: 1 });
+    // No folder was renamed for any of it.
+    assert!(game.environment.events.borrow().is_empty());
 }

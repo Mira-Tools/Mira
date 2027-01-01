@@ -69,7 +69,7 @@ impl ImportItem {
             ImportKind::Disguised => "disguised".into(),
             ImportKind::Folder | ImportKind::FolderPlan => "folder".into(),
             ImportKind::IntegratedPackage => "pkg".into(),
-            ImportKind::PakFolder => "pak".into(),
+            ImportKind::LoosePackage => "pak".into(),
         }
     }
 }

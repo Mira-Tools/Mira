@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{
-    ALL_CHARACTERS, Framework, INTEGRATED_NAME, ImportItem, ImportMode, ImportRequest, ImportResult, InstalledMod, PreparedImport,
+    ALL_CHARACTERS, Framework, INTEGRATED_NAME, ImportItem, ImportKind, ImportMode, ImportRequest, ImportResult, InstalledMod, PreparedImport,
     PreparedStatus, appearance_target, batch_scan,
     folder::Folder,
     integrated::{self, IntegratedOptions},
@@ -27,7 +27,7 @@ use crate::{
     },
     characters::directories,
     desktop::notifications::{self, ModsChanged},
-    games::{arknights, definitions::{ARKNIGHTS, ENDFIELD}, pak, settings},
+    games::{arknights, definitions::{ARKNIGHTS, ENDFIELD}, pak::{self, subject}, settings},
     install::{managed, paths::InstallContentType},
     mods::{appearance, conflicts, source_links, store},
     prelude::*,
@@ -220,8 +220,8 @@ impl Analysis<'_> {
             let target = managed::ManagedTarget { suggested: chosen.suggested, ..target };
             return Ok(PreparedImport { managed: Some(target), ..self.outcome(PreparedStatus::Ready, None) });
         }
-        if data.is_dir() {
-            // A folder is installed from where it is.
+        if data.is_dir() || item.kind == ImportKind::LoosePackage {
+            // A folder is installed from where it is, and so is what lies in one.
             return Ok(self.describe(&Folder::new(source), None));
         }
         if batch_scan::is_large_archive(source) {
@@ -299,6 +299,7 @@ impl Analysis<'_> {
             integrated: candidate.then(|| package.map(|package| package.counts).unwrap_or_default()),
             integrated_ambiguous: !forced && ambiguous,
             multi_mods: if candidate { Vec::new() } else { batch_scan::multi_mods(folder) },
+            character_name: subject::of_mod(&folder.path, &game_id).map(|found| found.character_name).unwrap_or_default(),
             ..self.outcome(PreparedStatus::Ready, None)
         }
     }

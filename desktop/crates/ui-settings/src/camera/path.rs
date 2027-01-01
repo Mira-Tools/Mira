@@ -3,7 +3,7 @@
 use qaqr_core::api::endfield::{CameraFeature, CameraField, CameraSettings, CameraValue};
 use qaqr_ui::prelude::*;
 
-use super::{CameraPage, text};
+use super::{CameraHost, CameraPage, text};
 
 const DOLLY: &str = "dolly_zoom";
 const DISTANCE: f64 = 5.;
@@ -17,7 +17,7 @@ fn defaults() -> [(CameraField, CameraValue); 3] {
     ]
 }
 
-impl CameraPage {
+impl<H: CameraHost> CameraPage<H> {
     /// The way of the camera, shared by both modes: the switch, the length of a part and whether it starts over.
     pub(super) fn path(&self, camera: &CameraSettings, cx: &mut Context<Self>) -> SettingGroup {
         let locked = !camera.exists;
@@ -25,11 +25,13 @@ impl CameraPage {
         let dolly = camera.has(CameraFeature::Dolly);
         let zooming = dolly && camera.word(CameraField::PathMode) == Some(DOLLY);
         let changed = dolly && defaults().iter().any(|(field, value)| camera.get(*field) != Some(value));
-        let mut group = SettingGroup::new(text("groups.path"));
+        let mut group = SettingGroup::new(text::<H>("groups.path"));
         if on && changed {
             group = group.action(
-                Button::new("reset-path", text("resetPreset")).small().ghost().icon(Lucide::Undo2).on_click(
-                    cx.listener(|page, _, _, cx| page.efmr.update(cx, |efmr, cx| efmr.set_camera(defaults(), cx))),
+                Button::new("reset-path", text::<H>("resetPreset")).small().ghost().icon(Lucide::Undo2).on_click(
+                    cx.listener(|page, _, _, cx| {
+                        page.host.update(cx, |host, cx| host.set_camera(defaults().into(), cx));
+                    }),
                 ),
             );
         }
@@ -40,17 +42,17 @@ impl CameraPage {
         if dolly {
             let hint = if zooming { "hints.dollyZoom" } else { "hints.normal" };
             let choices = Segmented::new("path-mode", zooming)
-                .option(false, text("normal"))
-                .option(true, text("dollyZoom"))
+                .option(false, text::<H>("normal"))
+                .option(true, text::<H>("dollyZoom"))
                 .on_change(cx.listener(|page, zoom: &bool, _, cx| {
                     page.set(CameraField::PathMode, if *zoom { DOLLY } else { "normal" }, cx);
                 }));
             group =
-                group.child(SettingRow::new("path-mode", text("path_mode")).description(text(hint)).control(choices));
+                group.child(SettingRow::new("path-mode", text::<H>("path_mode")).description(text::<H>(hint)).control(choices));
         }
         if zooming {
             let rows = [
-                (CameraField::PathSubjectDistance, [0.1, 1000., 0.1], text("metres")),
+                (CameraField::PathSubjectDistance, [0.1, 1000., 0.1], text::<H>("metres")),
                 (CameraField::PathTargetFov, [1., 150., 0.1], "°".to_owned()),
             ];
             for (field, range, unit) in rows {
@@ -65,11 +67,11 @@ impl CameraPage {
         let hint = if zooming { "hints.dollyDuration" } else { "hints.path_segment" };
         group
             .children(camera.number(field).map(|seconds| {
-                SettingRow::new(field.name(), text(field.name())).description(text(hint)).control(self.slider(
+                SettingRow::new(field.name(), text::<H>(field.name())).description(text::<H>(hint)).control(self.slider(
                     field,
                     seconds,
                     [0.2, 60., 0.1],
-                    text("seconds"),
+                    text::<H>("seconds"),
                     locked,
                     cx,
                 ))

@@ -5,7 +5,11 @@ use std::{cmp::Ordering, collections::BTreeSet, fs, sync::LazyLock, time::Durati
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use regex::Regex;
 
-use super::updates::{ClientRegion, ClientState, ClientVersion};
+use super::{
+    definitions::{NEVERNESS, SILVER_PALACE},
+    neverness, silver_palace,
+    updates::{ClientRegion, ClientState, ClientVersion},
+};
 use crate::{net, prelude::*, support::hash::md5};
 
 /// Where the version of a game is asked for. Nothing else may be read from the answer.
@@ -482,6 +486,16 @@ pub fn local_client(files: &ClientFiles, selected: ClientRegion) -> LocalClient 
             None
         };
     } else {
+        // Their publishers offer nothing to compare with, but the files say what is installed.
+        let found = match files.game_id.as_str() {
+            SILVER_PALACE => silver_palace::paths::describe(program).map(|client| (client.region, client.version)),
+            NEVERNESS => neverness::paths::describe(program).map(|client| (client.region, client.version)),
+            _ => None,
+        };
+        if let Some((region, installed)) = found {
+            local.installed = installed;
+            local.region = selected.or(ClientRegion::ALL.into_iter().find(|known| known.key() == region));
+        }
         local.state = ClientState::Unsupported;
         return local;
     }
@@ -669,6 +683,21 @@ mod tests {
         bytes.extend(text.as_bytes());
         bytes.resize(bytes.len().next_multiple_of(4), 0);
         bytes
+    }
+
+    #[test]
+    fn a_game_without_published_versions_still_says_what_is_installed() {
+        let folder = Folder::new();
+        let inside = "Silver Palace/SilverPalace";
+        folder.write(&format!("{inside}/Content/Paks/version.txt"), "version: 1.0.0.0");
+        folder.write(&format!("{inside}/Saved/Env/LaunchEnv.ini"), "LaunchRegion=cn_release");
+        let game = folder.game(SILVER_PALACE, "Silver Palace/SilverPalaceClient.exe");
+        let local = local_client(&game, ClientRegion::Auto);
+        assert_eq!((local.installed.as_str(), local.region), ("1.0.0.0", Some(ClientRegion::Cn)));
+        let checked = check_client(SILVER_PALACE, &local, &|_, _| panic!("nobody is asked"));
+        assert_eq!((checked.state, checked.installed.as_str()), (ClientState::Unsupported, "1.0.0.0"));
+        assert_eq!(local_client(&game, ClientRegion::Bilibili).region, Some(ClientRegion::Bilibili));
+        assert_eq!(local_client(&folder.game("custom", "game.exe"), ClientRegion::Auto).installed, "");
     }
 
     /// A serialized file of format 22 with one object.

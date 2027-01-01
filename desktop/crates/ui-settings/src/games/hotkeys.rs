@@ -111,6 +111,7 @@ impl Render for LoaderHotkeysPage {
             let text = match self.loader {
                 HotkeyLoader::Eff => t!("settings.hotkeys.effMissing"),
                 HotkeyLoader::Xxmi => t!("settings.hotkeys.xxmiMissing"),
+                HotkeyLoader::Spf => String::new(),
             };
             return page.child(Notice::new(Tone::Warning, text));
         }

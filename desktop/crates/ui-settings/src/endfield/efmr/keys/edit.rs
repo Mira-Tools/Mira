@@ -64,7 +64,7 @@ impl KeysPage {
     }
 
     fn bind(&mut self, field: CameraField, key: String, cx: &mut Context<Self>) {
-        self.efmr.update(cx, |efmr, cx| efmr.set_camera([(field, key.as_str())], cx));
+        self.efmr.update(cx, |efmr, cx| efmr.change_camera([(field, key.as_str())], cx));
     }
 
     fn camera_key(

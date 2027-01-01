@@ -3,6 +3,7 @@
 //! The frame keeps the navigation, the title bar and the scrolling. Pages come from the areas'
 //! `pages()`, see [`registry`].
 
+mod camera;
 pub mod endfield;
 mod enhance;
 mod games;
@@ -114,6 +115,10 @@ impl SettingsPage {
         cx.subscribe_in(&session, window, |this, _, event: &SessionEvent, window, cx| match event {
             SessionEvent::GameSwitched | SessionEvent::GamesChanged => this.read_game(window, cx),
             SessionEvent::RouteChanged => this.follow_route(window, cx),
+            SessionEvent::DeveloperModeChanged => {
+                this.read_modules(cx);
+                this.follow_route(window, cx);
+            }
             _ => {}
         })
         .detach();
@@ -164,13 +169,22 @@ impl SettingsPage {
                 self.leave(window, cx);
             }
             self.pages.retain(|(scope, _), _| *scope == Scope::General);
-            self.game_modules = if game.id.is_empty() { Vec::new() } else { modules::of_game(&game.id) }.into();
+            self.game = game;
             self.folds.clear();
-            self.look_up();
+            self.read_modules(cx);
             self.reveal_in_navigation();
+        } else {
+            self.game = game;
         }
-        self.game = game;
         self.follow_route(window, cx);
+        cx.notify();
+    }
+
+    fn read_modules(&mut self, cx: &mut Context<Self>) {
+        let modules = if self.game.id.is_empty() { Vec::new() } else { modules::of_game(&self.game.id) };
+        let for_all = cx.session().read(cx).developer_mode();
+        self.game_modules = if for_all { modules } else { modules::for_players(modules) }.into();
+        self.look_up();
         cx.notify();
     }
 

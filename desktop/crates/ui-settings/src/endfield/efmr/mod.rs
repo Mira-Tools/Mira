@@ -1,6 +1,5 @@
 //! EFMR, the native Vulkan loader. It reads its settings at the start of the game and on a reload.
 
-pub mod camera;
 mod controllers;
 mod diagnostics;
 pub mod keys;
@@ -14,7 +13,7 @@ use qaqr_core::api::endfield::{NativeOptions, OptionField};
 use qaqr_ui::prelude::*;
 
 use self::state::Efmr;
-use crate::registry::PageDef;
+use crate::{camera::CameraPage, registry::PageDef};
 
 pub fn pages() -> Vec<PageDef> {
     vec![
@@ -64,7 +63,7 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.efmr.uid.menuName",
             ],
         ),
-        PageDef::game("efmr-camera", |_, window, cx| cx.new(|cx| camera::CameraPage::new(window, cx)).into()).finds(
+        PageDef::game("efmr-camera", |_, window, cx| cx.new(|cx| CameraPage::<Efmr>::new(window, cx)).into()).finds(
             "",
             &[
                 "settings.efmr.camera.enabled",

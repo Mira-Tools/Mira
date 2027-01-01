@@ -106,6 +106,29 @@ pub fn header<L: IntoElement>(
         .child(window_controls(state, cx))
 }
 
+/// A page with its header that scrolls beneath the bar at the foot.
+pub fn page(
+    id: &'static str,
+    symbol: Lucide,
+    title: String,
+    body: AnyElement,
+    state: &Entity<OverlayState>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let mark = icon(symbol, px(22.), cx.tokens().accent_text);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(header(mark, title.into(), "".into(), state, cx))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(ScrollArea::new(id).child(div().px(px(14.)).pt(px(4.)).pb(DOCK + px(14.)).child(body))),
+        )
+}
+
 /// One entry of the bar at the foot.
 pub struct DockItem {
     pub page: Page,

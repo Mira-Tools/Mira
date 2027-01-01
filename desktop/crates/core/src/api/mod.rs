@@ -19,4 +19,6 @@ pub mod mods;
 pub mod overlay;
 pub mod presets;
 pub mod sites;
+pub mod spf;
+pub mod spf_mods;
 pub mod wuwa;

@@ -20,7 +20,10 @@ use zip::write::SimpleFileOptions;
 
 use crate::{
     dialogs::{self, FileFilter, PickOptions},
-    games::definitions::{BUILTIN_GAMES, current_primary_loader, game_loaders},
+    games::{
+        definitions::{self, BUILTIN_GAMES, current_primary_loader, game_loaders},
+        pak,
+    },
     install::component_packages::{Component, active_package, downloads_folder},
     market,
     mods::loaders,
@@ -421,8 +424,28 @@ fn loader_sources() -> Vec<Source> {
     for file in ["eff_log.previous.txt", "loader-status.json", "eff.ini", "state.json"] {
         add(format!("loaders/EFF/{file}"), eff.join(file), true);
     }
-    for file in ["spf.log", "runtime-status.json", "spf.ini", "state.ini"] {
-        add(format!("loaders/SPF/{file}"), data.join("SPF").join(file), true);
+    let spf = data.join("SPF");
+    let of_spf = [
+        "spf.log", "runtime-status.json", "spf.ini", "state.ini", "view.ini", "motion.ini", "media.ini", "inspect.ini",
+        "ue54_offsets.ini", "diagnostics_dump.txt",
+    ];
+    let profiles = names_in(&spf, false).into_iter().filter(|name| {
+        let name = name.to_lowercase();
+        name.starts_with("game_profile") && name.ends_with(".ini")
+    });
+    for file in of_spf.map(str::to_owned).into_iter().chain(profiles) {
+        add(format!("loaders/SPF/{file}"), spf.join(&file), true);
+    }
+    for (game, label) in [(definitions::NEVERNESS, "NTE"), (definitions::SILVER_PALACE, "SilverPalace")] {
+        let loader = pak::loader(game).map(|loader| loader.path).unwrap_or_default();
+        for file in pak::aurora::logs(&loader, 3) {
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            add(format!("loaders/Aurora/{label}/{name}"), file, true);
+        }
+        // What its engine says from inside of the game.
+        if let Some(folder) = pak::program_folder(game) {
+            add(format!("loaders/Aurora/{label}/Everlight.log"), folder.join("Everlight.log"), true);
+        }
     }
     // Each importer's own log, in the default folder and in the one the game's Mods are in.
     for game in &BUILTIN_GAMES {

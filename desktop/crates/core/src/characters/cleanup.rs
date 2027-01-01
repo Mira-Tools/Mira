@@ -17,7 +17,11 @@ use super::{
 };
 use crate::{
     desktop::notifications::{ALL_CHARACTERS, notify_all_mods_changed},
-    games::settings,
+    games::{
+        definitions::is_pak_game,
+        pak::{files::is_package_file, subject},
+        settings,
+    },
     mods::conflicts::clear_conflict_cache,
     prelude::*,
     system::files::{directory_has_any_file, move_directory_with_fallback},
@@ -77,7 +81,7 @@ impl LooseScan {
     }
 }
 
-/// A Mod in the folder of one character whose name begins with another.
+/// A Mod in the folder of one character that is for another, by its contents or by how its name begins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MisplacedItem {
@@ -201,16 +205,17 @@ fn is_resource_folder(name: &str) -> bool {
 
 /// A file that belongs inside a Mod.
 fn is_loose_file(name: &str) -> bool {
-    const KINDS: [&str; 11] = ["ini", "dds", "buf", "ib", "vb", "png", "jpg", "jpeg", "webp", "bmp", "gif"];
+    const KINDS: [&str; 9] = ["ini", "dds", "buf", "ib", "vb", "pak", "utoc", "ucas", "sig"];
+    const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
     let name = name.trim().to_lowercase();
     // Covers belong to the character, and Explorer keeps files of its own.
-    let is_cover = name.strip_prefix("_cover.").is_some_and(|kind| KINDS[5..].contains(&kind));
+    let is_cover = name.strip_prefix("_cover.").is_some_and(|kind| PICTURES.contains(&kind));
     if name.is_empty() || name.starts_with('.') || is_cover || name == "desktop.ini" || name == "thumbs.db" {
         return false;
     }
     let is_ini_backup = name.ends_with(".bak") && name.contains(".ini_");
     let kind = name.rsplit_once('.').map_or("", |(_, kind)| kind);
-    is_ini_backup || KINDS.contains(&kind) || ["tags.json", "meta.json", "mod.json"].contains(&name.as_str())
+    is_ini_backup || is_package_file(&name) || KINDS.contains(&kind) || PICTURES.contains(&kind) || ["tags.json", "meta.json", "mod.json"].contains(&name.as_str())
 }
 
 /// One of the folders [`quarantine_loose_folders`] makes.
@@ -412,14 +417,19 @@ pub fn scan_misplaced_mods(mods_path: &Path, game_id: &str) -> Result<MisplacedS
             && !belongs_to_root(&entry.name)
             && !is_legacy_container(&entry.name)
     });
-    let characters = characters.filter_map(|entry| Some((known_character_name(&entry.name, game_id)?, entry)));
-    Ok(group_misplaced(mods_path, characters, &aliases))
+    // What could not be told apart by name may be by its contents.
+    let unsorted = |entry: &Entry| (is_pak_game(game_id) && entry.name == OTHER).then(|| OTHER.to_owned());
+    let characters = characters
+        .filter_map(|entry| Some((known_character_name(&entry.name, game_id).or_else(|| unsorted(&entry))?, entry)));
+    let by_contents = |folder: &Path| subject::of_mod(folder, game_id).map(|found| (found.character_name, found.code));
+    Ok(group_misplaced(mods_path, characters, &aliases, by_contents))
 }
 
 fn group_misplaced(
     mods_path: &Path,
     characters: impl Iterator<Item = (String, Entry)>,
     aliases: &Aliases,
+    by_contents: impl Fn(&Path) -> Option<(String, String)>,
 ) -> MisplacedScan {
     let mut groups: Vec<MisplacedGroup> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
@@ -432,11 +442,16 @@ fn group_misplaced(
             if skipped {
                 continue;
             }
-            let Some(alias) = aliases.misplaced(&entry.name, &source) else { continue };
-            if !directory_has_any_file(&entry.path) {
-                continue;
-            }
-            let target = &alias.character_name;
+            // The files know better than the name.
+            let (target, matched) = match by_contents(&entry.path) {
+                Some((target, _)) if catalog::normalize_name(&target) == catalog::normalize_name(&source) => continue,
+                Some((target, code)) if !code.is_empty() => (target, code),
+                _ => match aliases.misplaced(&entry.name, &source) {
+                    Some(alias) if directory_has_any_file(&entry.path) => (alias.character_name.clone(), alias.alias.clone()),
+                    _ => continue,
+                },
+            };
+            let target = &target;
             let place = *places.entry(target.clone()).or_insert_with(|| {
                 groups.push(MisplacedGroup { target_character_name: target.clone(), items: Vec::new() });
                 groups.len() - 1
@@ -448,7 +463,7 @@ fn group_misplaced(
                 path: entry.path,
                 source_character_name: source.clone(),
                 target_character_name: target.clone(),
-                matched_alias: alias.alias.clone(),
+                matched_alias: matched,
             });
         }
     }
@@ -621,7 +636,7 @@ mod tests {
 
     #[test]
     fn loose_files_are_those_of_a_mod_without_its_folder() {
-        for name in ["mod.ini", "a.INI_2026.bak", "body.ib", "preview.png", "tags.json"] {
+        for name in ["mod.ini", "a.INI_2026.bak", "body.ib", "preview.png", "tags.json", "A_P.UCAS", "A_P.pak.disabled"] {
             assert!(is_loose_file(name), "{name}");
         }
         for name in [".qaqm-x.json", "_cover.png", "desktop.ini", "Thumbs.db", "readme.txt", "info.json"] {
@@ -653,10 +668,19 @@ mod tests {
         assert_eq!(found, expected.map(|(id, reason)| (id.to_owned(), reason)));
 
         let entry = Entry { kind: EntryKind::Folder, name: "安可".into(), path: folder.clone() };
-        let misplaced = group_misplaced(root.path(), [("安可".to_owned(), entry)].into_iter(), &aliases());
+        let misplaced = group_misplaced(root.path(), [("安可".to_owned(), entry.clone())].into_iter(), &aliases(), |_| None);
         assert_eq!(misplaced.groups[0].items[0].relative_path, r"安可\Camellya Dress");
         assert_eq!((misplaced.count(), misplaced.groups[0].target_character_name.as_str()), (1, "椿"));
         assert_eq!(misplaced.groups[0].items[0].matched_alias, "Camellya");
+        // What is inside counts more than the name.
+        let inside = |folder: &Path| match folder.file_name()?.to_str()? {
+            "Camellya Dress" => Some(("安可".into(), "Encore".into())),
+            "泳装" => Some(("秧秧".into(), "Yang".into())),
+            _ => None,
+        };
+        let misplaced = group_misplaced(root.path(), [("安可".to_owned(), entry)].into_iter(), &aliases(), inside);
+        let found: Vec<_> = misplaced.groups.iter().map(|group| (group.target_character_name.as_str(), group.items.len())).collect();
+        assert_eq!((found, misplaced.groups[0].items[0].matched_alias.as_str()), (vec![("秧秧", 1)], "Yang"));
         assert_eq!(available_path(root.path(), "安可").unwrap(), root.path().join("安可 (1)"));
     }
 }

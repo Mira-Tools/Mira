@@ -3,7 +3,9 @@
 
 use crate::games::{
     arknights::launch_option::LaunchOption,
+    definitions::SILVER_PALACE,
     endfield::{eff_control, efmr_control},
+    pak::spf,
 };
 
 /// What a feature needs of the installed build.
@@ -64,6 +66,13 @@ pub fn features(loader: &str) -> Vec<Feature> {
             ("squadGlobalWetness", [1, 1, 0, 263]),
         ]),
         "eff" => versions(&[("control", eff_control::SPEC.first_version)]),
+        "spf" => versions(&[
+            ("control", spf::control::SPEC.first_version),
+            ("freeCamera", spf::FEATURES_SINCE),
+            ("pictureSettings", spf::FEATURES_SINCE),
+            ("movements", spf::FEATURES_SINCE),
+            ("modKeys", spf::FEATURES_SINCE),
+        ]),
         "arknights" => protocols(&[
             ("inPlaceBuild", "in-place-bundle-build-v1"),
             ("incrementalValidation", "incremental-bundle-validation-v1"),
@@ -92,8 +101,10 @@ pub fn packages(loader: &str) -> &'static [&'static str] {
     }
 }
 
-pub fn plugins(loader: &str) -> &'static [Plugin] {
+/// Of the loader of one game: two games share Aurora.
+pub fn plugins(game_id: &str, loader: &str) -> &'static [Plugin] {
     match loader {
+        "pak" if game_id == SILVER_PALACE => &[Plugin { id: "spf", label: "SPF", packages: &["spf"] }],
         "efmi" => &[Plugin { id: "endfield-hdr", label: "RenoDX", packages: &["endfield-hdr"] }],
         "wwmi" => &[Plugin { id: "wwmi-dx12", label: "WWMI DX12", packages: &["wwmi-dx12-qaqr"] }],
         _ => &[],
@@ -135,6 +146,13 @@ impl InstalledBuild<'_> {
 mod tests {
     use super::*;
     use crate::games::definitions::BUILTIN_GAMES;
+
+    #[test]
+    fn spf_belongs_to_the_aurora_of_silver_palace_alone() {
+        assert_eq!(plugins(SILVER_PALACE, "pak").iter().map(|plugin| plugin.id).collect::<Vec<_>>(), ["spf"]);
+        assert!(plugins("neverness-to-everness", "pak").is_empty());
+        assert_eq!((support("spf", "1.0.6.2", "control"), support("spf", "1.0.6.2", "freeCamera")), (Some(true), Some(false)));
+    }
 
     fn support(loader: &str, version: &str, id: &str) -> Option<bool> {
         let feature = features(loader).into_iter().find(|feature| feature.id == id).unwrap();

@@ -1,4 +1,4 @@
-//! The selected character's EFMR combinations, independent of team presets.
+//! The selected character's combinations of Mods, independent of team presets.
 
 use qaqr_core::{
     api::overlay::{self as api, Outfit, OutfitAction},
@@ -31,7 +31,7 @@ impl Outfits {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("desktop.overlay.outfit.name")));
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&state, window, |this, _, event, window, cx| {
-            if matches!(event, StateEvent::Shown | StateEvent::ModsSwitched) {
+            if matches!(event, StateEvent::Shown | StateEvent::ModsSwitched | StateEvent::ControlUsed) {
                 this.request(OutfitAction::List, window, cx);
             }
         })
@@ -54,8 +54,8 @@ impl Outfits {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(list) => {
-                        this.outfits = Some(list);
+                    Ok(outfits) => {
+                        this.outfits = Some(outfits.list);
                         if saving {
                             this.name.update(cx, |name, cx| name.set_value("", window, cx));
                         }
@@ -114,6 +114,7 @@ impl Render for Outfits {
         let blocked = self.busy || state.is_running(Action::Outfit) || state.is_running(Action::Original);
         let original = state.quick().characters.iter().any(|name| *name == *self.character);
         let page = cx.weak_entity();
+        let is_spf = state.has_spf();
         let content = match (&self.outfits, &self.error) {
             (_, Some(message)) => InlineError::new(message.clone())
                 .on_retry(move |window, cx| {
@@ -122,7 +123,7 @@ impl Render for Outfits {
                 .into_any_element(),
             (None, _) => Skeleton::new().height(px(58.)).corner(radius::CARD).into_any_element(),
             (Some(list), _) if list.is_empty() => EmptyState::new(Lucide::Layers, t!("desktop.overlay.outfit.empty"))
-                .detail(t!("desktop.overlay.outfit.hint"))
+                .detail(t!(if is_spf { "desktop.overlay.outfit.hintSpf" } else { "desktop.overlay.outfit.hint" }))
                 .into_any_element(),
             (Some(list), _) => {
                 let rows: Vec<_> =
@@ -147,6 +148,8 @@ impl Render for Outfits {
             );
         let hint = if original {
             t!("desktop.overlay.outfit.restore")
+        } else if is_spf {
+            t!("desktop.overlay.outfit.detailSpf", character = self.character)
         } else {
             t!("desktop.overlay.outfit.detail", character = self.character)
         };

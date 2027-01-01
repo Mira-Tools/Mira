@@ -1,8 +1,8 @@
-//! EFMR's free camera, `efmr-camera.ini`: flight and the global field of view, and in later runtimes
-//! depth of field and keyframes. Without the file the runtime leaves all of it off.
+//! The free camera of EFMR, `efmr-camera.ini`, and of SPF, whose [`CameraProfile`] is in `pak::spf::camera`: flight
+//! and the global field of view, depth of field and keyframes.
 //!
-//! Keys the page does not show, such as other speeds, and comments stay as written. The rules follow
-//! `native/efmr/src/game/camera_settings.cpp`.
+//! Without its file EFMR leaves all of it off. Keys the page does not show, such as other speeds, and comments stay
+//! as written. The rules follow `native/efmr/src/game/camera_settings.cpp`.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -21,6 +21,73 @@ const FILE: &str = "efmr-camera.ini";
 const SECTION: &str = "[camera]";
 /// The keys offered for the two actions that turn the camera on.
 const SWITCH_KEYS: &[&str] = &["off", "f6", "f7", "f8", "f9"];
+
+/// What differs between the runtimes that have this camera.
+pub struct CameraProfile {
+    /// Whether the runtime of this version reads an entry.
+    pub(in crate::games) has: fn(CameraField, Option<&str>) -> bool,
+    /// Its value for an entry a file leaves out.
+    pub(in crate::games) default: fn(CameraField) -> CameraValue,
+    /// A value as the runtime reads it, or nothing when it would refuse it.
+    pub(in crate::games) parse: fn(CameraField, &CameraValue) -> Option<CameraValue>,
+    /// A key as it is written, or nothing when the runtime refuses it for the action.
+    pub(in crate::games) key: fn(CameraAction, &str) -> Option<String>,
+    /// Turning the camera on makes the file, which means off while it is missing.
+    pub(in crate::games) needs_file: bool,
+    pub(in crate::games) load: fn(&Path) -> Loaded,
+    /// Writes the changed entries. `every` gives the current value of an entry for a new file.
+    pub(in crate::games) save: SaveCamera,
+    /// The group of its messages.
+    pub(in crate::games) texts: &'static str,
+    /// Another key in the same file, with its name. The runtime refuses one that is there twice.
+    pub(in crate::games) beside: fn(&Path) -> Option<(String, String)>,
+    /// What messages call an action and a key.
+    pub(in crate::games) names: (fn(CameraAction) -> String, fn(&str) -> String),
+}
+
+pub(in crate::games) type SaveCamera =
+    fn(&Path, &[(CameraField, CameraValue)], every: &dyn Fn(CameraField) -> CameraValue) -> Result<()>;
+
+/// The camera's part of a file.
+pub(in crate::games) enum Loaded {
+    Missing,
+    /// Something in it cannot be read back.
+    Unusable,
+    /// Names and values, each name once.
+    Entries(Vec<(String, String)>),
+}
+
+pub static EFMR: CameraProfile = CameraProfile {
+    has: |field, version| {
+        let is_ours = !OF_SPF.contains(&field) && field != CameraField::Action(CameraAction::Freeze);
+        is_ours && field.feature().is_none_or(|feature| at_least(version, feature.since()))
+    },
+    default: CameraField::default_value,
+    parse: CameraField::parse,
+    key: |action, key| match action.choices() {
+        Some(choices) => choices.contains(&key).then(|| key.to_owned()),
+        None => (key == "off" || is_accepted_key(key)).then(|| key.to_owned()),
+    },
+    needs_file: true,
+    load,
+    save,
+    texts: "backend.efmr",
+    beside: |_| None,
+    names: (|action| action.name().to_owned(), key_label),
+};
+
+fn key_label(key: &str) -> String {
+    const LABELS: [(&str, &str); 7] = [
+        ("prior", "Page Up"),
+        ("next", "Page Down"),
+        ("subtract", "Num -"),
+        ("add", "Num +"),
+        ("insert", "Insert"),
+        ("end", "End"),
+        ("delete", "Delete"),
+    ];
+    LABELS.iter().find(|label| label.0 == key).map_or_else(|| key.to_uppercase(), |label| label.1.to_owned())
+}
 
 /// Settings that a runtime reads from some version on. A key it does not know makes the whole file
 /// invalid there.
@@ -90,10 +157,12 @@ pub enum CameraAction {
     PathAdd,
     PathPlay,
     PathClear,
+    /// Holds the game still, of SPF's.
+    Freeze,
 }
 
 impl CameraAction {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Forward,
         Self::Back,
         Self::Left,
@@ -113,6 +182,7 @@ impl CameraAction {
         Self::PathAdd,
         Self::PathPlay,
         Self::PathClear,
+        Self::Freeze,
     ];
 
     /// The name in the file, and of its text below `settings.efmrKeys.camera`.
@@ -137,6 +207,7 @@ impl CameraAction {
             Self::PathAdd => "path_add",
             Self::PathPlay => "path_play",
             Self::PathClear => "path_clear",
+            Self::Freeze => "freeze",
         }
     }
 
@@ -161,6 +232,7 @@ impl CameraAction {
             Self::PathAdd => "insert",
             Self::PathPlay => "end",
             Self::PathClear => "delete",
+            Self::Freeze => "off",
         }
     }
 
@@ -182,8 +254,8 @@ impl CameraAction {
     }
 
     /// Whether scripts and shortcuts on the same key take it. Movement keys respond beside them.
-    pub(super) const fn gives_way(self) -> bool {
-        self.feature().is_some() || self.choices().is_some()
+    pub(in crate::games) const fn gives_way(self) -> bool {
+        self.feature().is_some() || self.choices().is_some() || matches!(self, Self::Freeze)
     }
 }
 
@@ -219,6 +291,17 @@ pub enum CameraField {
     PathMode,
     PathSubjectDistance,
     PathTargetFov,
+    /// Degrees each second, with the right stick.
+    TurnSpeed,
+    RollSpeed,
+    /// How much one step of the wheel changes the field of view.
+    WheelZoom,
+    /// Seconds the camera takes to follow, 0 for at once.
+    Smooth,
+    /// The f-number.
+    DofAperture,
+    /// What is in front of the focus blurs, too.
+    DofForeground,
 }
 
 /// The entries of a file without the groups, in the order of a new one.
@@ -245,6 +328,15 @@ const OF_GROUPS: [CameraField; 12] = [
     CameraField::PathMode,
     CameraField::PathSubjectDistance,
     CameraField::PathTargetFov,
+];
+
+const OF_SPF: [CameraField; 6] = [
+    CameraField::TurnSpeed,
+    CameraField::RollSpeed,
+    CameraField::WheelZoom,
+    CameraField::Smooth,
+    CameraField::DofAperture,
+    CameraField::DofForeground,
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -275,7 +367,7 @@ impl From<&str> for CameraValue {
 
 impl CameraValue {
     /// As the file writes it.
-    fn text(&self) -> String {
+    pub(in crate::games) fn text(&self) -> String {
         match self {
             Self::Number(number) => js::number((number * 1000.).round() / 1000.),
             Self::Word(word) => word.clone(),
@@ -308,6 +400,7 @@ impl CameraField {
         let switches = |action: &CameraAction| action.choices().is_some();
         BASE.into_iter()
             .chain(OF_GROUPS)
+            .chain(OF_SPF)
             .chain(PadField::ALL.map(Self::Pad))
             .chain(CameraAction::ALL.into_iter().filter(move |action| !switches(action)).map(Self::Action))
     }
@@ -339,13 +432,20 @@ impl CameraField {
             Self::PathMode => "path_mode",
             Self::PathSubjectDistance => "path_subject_distance",
             Self::PathTargetFov => "path_target_fov",
+            Self::TurnSpeed => "turn_speed",
+            Self::RollSpeed => "roll_speed",
+            Self::WheelZoom => "wheel_zoom",
+            Self::Smooth => "smooth",
+            Self::DofAperture => "dof_aperture",
+            Self::DofForeground => "dof_foreground",
         }
     }
 
     pub const fn feature(self) -> Option<CameraFeature> {
         match self {
             Self::Action(action) => action.feature(),
-            Self::Dof | Self::DofFocus | Self::DofNear | Self::DofFar | Self::DofBand => Some(CameraFeature::Dof),
+            Self::Dof | Self::DofFocus | Self::DofNear | Self::DofFar | Self::DofBand | Self::DofAperture
+            | Self::DofForeground => Some(CameraFeature::Dof),
             Self::Path | Self::PathSegment | Self::PathLoop | Self::PathEase => Some(CameraFeature::Path),
             Self::Pad(_) => Some(CameraFeature::Pad),
             Self::PathMode | Self::PathSubjectDistance | Self::PathTargetFov => Some(CameraFeature::Dolly),
@@ -353,12 +453,8 @@ impl CameraField {
         }
     }
 
-    fn is_read_by(self, version: Option<&str>) -> bool {
-        self.feature().is_none_or(|feature| at_least(version, feature.since()))
-    }
-
-    /// The runtime's value for an entry a file leaves out.
-    fn default_value(self) -> CameraValue {
+    /// EFMR's value for an entry a file leaves out, and SPF's for most.
+    pub(in crate::games) fn default_value(self) -> CameraValue {
         match self {
             Self::Enabled | Self::PadToggle | Self::PathEase => true.into(),
             Self::Follow | Self::Fov | Self::Dof | Self::Path | Self::PathLoop => false.into(),
@@ -373,6 +469,12 @@ impl CameraField {
             Self::PathMode => "normal".into(),
             Self::PathSubjectDistance => 5.0.into(),
             Self::PathTargetFov => 35.0.into(),
+            Self::TurnSpeed => 120.0.into(),
+            Self::RollSpeed => 45.0.into(),
+            Self::WheelZoom => 1.1.into(),
+            Self::Smooth => 0.15.into(),
+            Self::DofAperture => 2.8.into(),
+            Self::DofForeground => false.into(),
         }
     }
 
@@ -386,12 +488,11 @@ impl CameraField {
     }
 
     /// The value as the runtime reads it, or nothing when it would refuse it.
-    fn parse(self, value: &CameraValue) -> Option<CameraValue> {
+    pub(in crate::games) fn parse(self, value: &CameraValue) -> Option<CameraValue> {
         const SWITCH: [&str; 2] = ["on", "off"];
         match self {
-            Self::Enabled | Self::PadToggle | Self::Follow | Self::Dof | Self::Path | Self::PathLoop | Self::PathEase => {
-                value.one_of(&SWITCH)
-            }
+            Self::Enabled | Self::PadToggle | Self::Follow | Self::Dof | Self::Path | Self::PathLoop | Self::PathEase
+            | Self::DofForeground => value.one_of(&SWITCH),
             Self::Action(_) => match value {
                 CameraValue::Word(word) if !word.is_empty() && !word.contains(char::is_whitespace) => {
                     Some(key_name(word).into())
@@ -413,6 +514,13 @@ impl CameraField {
             Self::PathMode => value.one_of(&["normal", "dolly_zoom"]),
             Self::PathSubjectDistance => value.at_least(0.1, 1000.),
             Self::PathTargetFov => value.at_least(1., 150.),
+            Self::TurnSpeed | Self::RollSpeed | Self::Smooth => match value {
+                CameraValue::Number(0.) => Some(0.0.into()),
+                CameraValue::Word(word) if word == "0" => Some(0.0.into()),
+                value => value.within(0., if self == Self::Smooth { 5. } else { 720. }),
+            },
+            Self::WheelZoom => value.at_least(1., 10.),
+            Self::DofAperture => value.at_least(1., 22.),
             Self::Pad(field) => match value {
                 CameraValue::Word(word) if field.accepts(word) => Some(value.clone()),
                 _ => None,
@@ -462,11 +570,11 @@ fn failure(key: &str) -> Error {
 }
 
 struct Current {
-    values: BTreeMap<CameraField, CameraValue>,
+    values: Values,
     /// The keys the file gives to actions.
-    bound: BTreeMap<CameraAction, String>,
-    /// Nothing while the file is missing.
-    document: Option<Document>,
+    bound: Bound,
+    /// Nothing is read from a file.
+    missing: bool,
 }
 
 type Values = BTreeMap<CameraField, CameraValue>;
@@ -476,87 +584,64 @@ fn pad_of(values: &Values) -> Option<CameraPad> {
     CameraPad::new(|field| values.get(&CameraField::Pad(field)).map(CameraValue::text))
 }
 
-/// Nothing when the shown entries or the layout of the file cannot be read back.
-fn read(root: &Path) -> Option<Current> {
-    let mut values: Values =
-        CameraField::all().filter(|field| field.free_action().is_none()).map(|field| (field, field.default_value())).collect();
+/// The lines of EFMR's file, which it refuses as a whole for one it does not know.
+fn document(root: &Path) -> std::result::Result<Option<Document>, ()> {
     let lines = match settings_file::read(&root.join(FILE)) {
-        Contents::Missing => {
-            values.insert(CameraField::Enabled, false.into());
-            // Turning the camera on writes a key for it, or only a gamepad could.
-            values.insert(CameraField::Action(CameraAction::Toggle), "f7".into());
-            return Some(Current { values, bound: Bound::new(), document: None });
-        }
-        Contents::Unusable => return None,
+        Contents::Missing => return Ok(None),
+        Contents::Unusable => return Err(()),
         Contents::Lines(lines) => lines,
     };
     let mut document = Document::default();
-    let mut bound = Bound::new();
-    for entry in settings_file::entries(&lines, SECTION)? {
+    for entry in settings_file::entries(&lines, SECTION).ok_or(())? {
+        let is_pad = entry.name.to_lowercase().starts_with("pad_");
         let Some(field) = CameraField::from_name(entry.name) else {
-            if entry.name.to_lowercase().starts_with("pad_") {
-                return None;
+            if is_pad {
+                return Err(());
             }
             continue;
         };
-        if let CameraField::Action(action) = field {
-            bound.insert(action, key_name(entry.value).to_owned());
-        }
-        if field.free_action().is_none() {
-            values.insert(field, field.parse(&entry.value.into())?);
-        }
         // The runtime refuses a file that names an entry twice.
-        if document.positions.insert(entry.name.to_owned(), entry.line).is_some() {
-            return None;
+        if EFMR.knows(field) {
+            document.positions.insert(entry.name.to_owned(), entry.line).map_or(Ok(()), |_| Err(()))?;
         }
     }
     document.lines = lines;
-    pad_of(&values)?;
-    Some(Current { values, bound, document: Some(document) })
+    Ok(Some(document))
+}
+
+fn load(root: &Path) -> Loaded {
+    let document = match document(root) {
+        Ok(None) => return Loaded::Missing,
+        Ok(Some(document)) => document,
+        Err(()) => return Loaded::Unusable,
+    };
+    let entries = settings_file::entries(&document.lines, SECTION).unwrap_or_default();
+    let known = entries.into_iter().filter(|entry| document.positions.contains_key(entry.name));
+    Loaded::Entries(known.map(|entry| (entry.name.to_owned(), entry.value.to_owned())).collect())
+}
+
+fn save(root: &Path, changes: &[(CameraField, CameraValue)], every: &dyn Fn(CameraField) -> CameraValue) -> Result<()> {
+    let text = if let Some(mut document) = document(root).map_err(|()| failure("cameraProtected"))? {
+        for (field, value) in changes {
+            document.set(field.name(), &value.text(), Extent::Word);
+        }
+        document.text()
+    } else {
+        let added = changes.iter().map(|change| change.0).filter(|field| !BASE.contains(field));
+        let entries = BASE.into_iter().chain(added).map(|field| (field.name(), every(field).text()));
+        settings_file::new_text(SECTION, entries)
+    };
+    if text.len() > settings_file::MAX_BYTES {
+        return Err(failure("cameraTooLarge"));
+    }
+    write_atomic(&root.join(FILE), Some(text.as_bytes())).map_err(|error| {
+        warn!("{FILE}: {error:#}");
+        failure("cameraWriteFailed")
+    })
 }
 
 fn is_on(values: &Values, field: CameraField) -> bool {
     values.get(&field) == Some(&true.into())
-}
-
-/// The keys of the actions that have one. Those of a group count only while it is on.
-fn bindings(values: &Values, bound: &Bound) -> Bound {
-    let keyed = |action: &CameraAction| {
-        action.feature().and_then(CameraFeature::switch).is_none_or(|switch| is_on(values, switch))
-    };
-    let key = |action: CameraAction| match action.choices() {
-        Some(_) => values.get(&CameraField::Action(action)).map(CameraValue::text).unwrap_or_default(),
-        None => bound.get(&action).cloned().unwrap_or_else(|| action.default_key().to_owned()),
-    };
-    CameraAction::ALL.into_iter().filter(keyed).map(|action| (action, key(action))).collect()
-}
-
-/// Why a group cannot be turned on: the first of its keys that another action has.
-fn feature_conflict(feature: CameraFeature, values: &Values, bound: &Bound) -> Option<String> {
-    const LABELS: [(&str, &str); 7] = [
-        ("prior", "Page Up"),
-        ("next", "Page Down"),
-        ("subtract", "Num -"),
-        ("add", "Num +"),
-        ("insert", "Insert"),
-        ("end", "End"),
-        ("delete", "Delete"),
-    ];
-    let mut values = values.clone();
-    values.insert(feature.switch()?, true.into());
-    let keys = bindings(&values, bound);
-    let own = keys.iter().filter(|(action, key)| action.feature() == Some(feature) && *key != "off");
-    own.into_iter().find_map(|(action, key)| {
-        let (other, _) = keys.iter().find(|(other, taken)| *other != action && *taken == key)?;
-        let label = LABELS.iter().find(|label| label.0 == key).map_or_else(|| key.to_uppercase(), |label| label.1.to_owned());
-        Some(t!(
-            "backend.efmr.cameraFeatureKeyTaken",
-            feature = t!(format!("backend.efmr.cameraFeatures.{}", feature.name())),
-            key = label,
-            action = action,
-            other = other,
-        ))
-    })
 }
 
 /// On a new installation the camera is available from the keyboard and gamepad.
@@ -615,29 +700,16 @@ impl CameraSettings {
     }
 }
 
-pub fn camera_settings(root: &Path, version: Option<&str>) -> CameraSettings {
-    let Some(Current { mut values, bound, document }) = read(root) else {
-        return CameraSettings { read_only: true, ..Default::default() };
-    };
-    let features = CameraFeature::ALL.into_iter().filter(|feature| at_least(version, feature.since())).map(|feature| {
-        let off = feature.switch().is_some_and(|switch| !is_on(&values, switch));
-        (feature, off.then(|| feature_conflict(feature, &values, &bound)).flatten())
-    });
-    let features = features.collect();
-    values.retain(|field, _| field.is_read_by(version));
-    CameraSettings { read_only: false, exists: document.is_some(), values, features }
-}
-
 /// The key of an action, and whether its group is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct CameraKey {
+pub(in crate::games) struct CameraKey {
     pub key: String,
     pub active: bool,
 }
 
 /// The camera as the page of all keys needs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct CameraKeys {
+pub(in crate::games) struct CameraKeys {
     pub read_only: bool,
     pub exists: bool,
     pub enabled: bool,
@@ -648,112 +720,212 @@ pub(super) struct CameraKeys {
     pub pad: Option<CameraPad>,
 }
 
-pub(super) fn camera_keys(root: &Path, version: Option<&str>) -> CameraKeys {
-    let Some(Current { values, bound, document }) = read(root) else {
-        return CameraKeys { read_only: true, ..Default::default() };
-    };
-    let key = |action: CameraAction| {
-        let key = match action.choices() {
-            Some(_) => values.get(&CameraField::Action(action)).map(CameraValue::text).unwrap_or_default(),
-            None => bound.get(&action).cloned().unwrap_or_else(|| action.default_key().to_owned()),
+impl CameraProfile {
+    fn failure(&self, key: &str) -> Error {
+        anyhow::anyhow!(t!(format!("{}.{key}", self.texts)))
+    }
+
+    /// Whether some version of the runtime has an entry.
+    fn knows(&self, field: CameraField) -> bool {
+        (self.has)(field, Some("65535.0.0.0"))
+    }
+
+    fn default_key(&self, action: CameraAction) -> String {
+        (self.default)(CameraField::Action(action)).text()
+    }
+
+    /// Nothing when the shown entries or the layout of the file cannot be read back.
+    fn read(&self, root: &Path) -> Option<Current> {
+        let shown = |field: &CameraField| self.knows(*field) && field.free_action().is_none();
+        let mut values: Values = CameraField::all().filter(shown).map(|field| (field, (self.default)(field))).collect();
+        let entries = match (self.load)(root) {
+            Loaded::Missing => {
+                if self.needs_file {
+                    values.insert(CameraField::Enabled, false.into());
+                    // Turning the camera on writes a key for it, or only a gamepad could.
+                    values.insert(CameraField::Action(CameraAction::Toggle), "f7".into());
+                }
+                return Some(Current { values, bound: Bound::new(), missing: true });
+            }
+            Loaded::Unusable => return None,
+            Loaded::Entries(entries) => entries,
         };
-        let switch = action.feature().and_then(CameraFeature::switch);
-        CameraKey { key, active: switch.is_none_or(|switch| is_on(&values, switch)) }
-    };
-    let known = |action: &CameraAction| CameraField::Action(*action).is_read_by(version);
-    CameraKeys {
-        read_only: false,
-        exists: document.is_some(),
-        enabled: is_on(&values, CameraField::Enabled),
-        pad_toggle: is_on(&values, CameraField::PadToggle),
-        actions: CameraAction::ALL.into_iter().filter(known).map(|action| (action, key(action))).collect(),
-        pad: at_least(version, CameraFeature::Pad.since()).then(|| pad_of(&values)).flatten(),
+        let mut bound = Bound::new();
+        for (name, value) in entries {
+            let Some(field) = CameraField::from_name(&name).filter(|field| self.knows(*field)) else { continue };
+            if let CameraField::Action(action) = field {
+                bound.insert(action, key_name(&value).to_owned());
+            }
+            if field.free_action().is_none() {
+                values.insert(field, (self.parse)(field, &value.as_str().into())?);
+            }
+        }
+        pad_of(&values)?;
+        Some(Current { values, bound, missing: false })
     }
-}
 
-/// A change in the form it is written, or nothing when the runtime of this version would refuse it.
-fn checked(field: CameraField, value: &CameraValue, version: Option<&str>) -> Option<CameraValue> {
-    if !field.is_read_by(version) {
-        return None;
+    fn key_of(&self, action: CameraAction, values: &Values, bound: &Bound) -> String {
+        match action.choices() {
+            Some(_) => values.get(&CameraField::Action(action)).map(CameraValue::text).unwrap_or_default(),
+            None => bound.get(&action).cloned().unwrap_or_else(|| self.default_key(action)),
+        }
     }
-    if field.free_action().is_some() {
-        let CameraValue::Word(key) = value else { return None };
-        let key = key_name(key);
-        return (key == "off" || is_accepted_key(key)).then(|| key.into());
-    }
-    let parsed = field.parse(value)?;
-    // What is left of a number once it is written must still be one the runtime takes.
-    let written = if let CameraValue::Number(_) = parsed { field.parse(&parsed.text().as_str().into())? } else { parsed };
-    let offered = match (field, &written) {
-        (CameraField::Action(_), CameraValue::Word(key)) => SWITCH_KEYS.contains(&key.as_str()),
-        _ => true,
-    };
-    offered.then_some(written)
-}
 
-/// Writes entries in a single replacement of the file.
-pub fn set_camera(root: &Path, changes: &[(CameraField, CameraValue)], version: Option<&str>) -> Result<()> {
-    let changes: Option<Vec<_>> =
-        changes.iter().map(|(field, value)| Some((*field, checked(*field, value, version)?))).collect();
-    let changes = changes.filter(|changes| !changes.is_empty()).ok_or_else(|| failure("invalidValue"))?;
-    let Current { mut values, mut bound, document } = read(root).ok_or_else(|| failure("cameraProtected"))?;
-    let turned_on = changes.iter().any(|(field, value)| *field == CameraField::Enabled && *value == true.into());
-    if document.is_none() && !turned_on {
-        // Only turning the camera on makes the file; a missing one already means off.
-        let off = changes.iter().all(|(field, _)| *field == CameraField::Enabled);
-        return if off { Ok(()) } else { Err(failure("invalidValue")) };
+    /// The keys of the actions that have one. Those of a group count only while it is on.
+    fn bindings(&self, values: &Values, bound: &Bound) -> Bound {
+        let keyed = |action: &CameraAction| {
+            let switch = action.feature().and_then(CameraFeature::switch);
+            self.knows(CameraField::Action(*action)) && switch.is_none_or(|switch| is_on(values, switch))
+        };
+        CameraAction::ALL.into_iter().filter(keyed).map(|action| (action, self.key_of(action, values, bound))).collect()
     }
-    let current = |values: &Values, bound: &Bound, field: CameraField| match field.free_action() {
-        Some(action) => bound.get(&action).cloned().unwrap_or_else(|| action.default_key().into()).as_str().into(),
-        None => values.get(&field).cloned().unwrap_or_else(|| field.default_value()),
-    };
-    let changed: Vec<_> =
-        changes.into_iter().filter(|(field, value)| current(&values, &bound, *field) != *value).collect();
-    if changed.is_empty() {
-        return Ok(());
+
+    /// Why a group cannot be turned on: the first of its keys that another action has.
+    fn feature_conflict(
+        &self,
+        feature: CameraFeature,
+        values: &Values,
+        bound: &Bound,
+        beside: Option<&(String, String)>,
+    ) -> Option<String> {
+        let (name, label) = self.names;
+        let mut values = values.clone();
+        values.insert(feature.switch()?, true.into());
+        let keys = self.bindings(&values, bound);
+        let own = keys.iter().filter(|(action, key)| action.feature() == Some(feature) && *key != "off");
+        own.into_iter().find_map(|(action, key)| {
+            let other = keys.iter().find(|(other, taken)| *other != action && *taken == key);
+            let other = other.map(|(other, _)| name(*other));
+            let other = other.or_else(|| Some(beside?.0.clone()).filter(|_| beside.is_some_and(|beside| beside.1 == *key)))?;
+            Some(t!(
+                format!("{}.cameraFeatureKeyTaken", self.texts),
+                feature = t!(format!("backend.efmr.cameraFeatures.{}", feature.name())),
+                key = label(key),
+                action = name(*action),
+                other = other,
+            ))
+        })
     }
-    for (field, value) in &changed {
-        match field.free_action() {
-            Some(action) => drop(bound.insert(action, value.text())),
-            None => drop(values.insert(*field, value.clone())),
+
+    pub fn settings(&self, root: &Path, version: Option<&str>) -> CameraSettings {
+        let Some(Current { mut values, bound, missing }) = self.read(root) else {
+            return CameraSettings { read_only: true, ..Default::default() };
+        };
+        let reads = |feature: &CameraFeature| {
+            let of_it = |field: &CameraField| field.feature() == Some(*feature) && (self.has)(*field, version);
+            CameraField::all().any(|field| of_it(&field))
+        };
+        let beside = (self.beside)(root);
+        let features = CameraFeature::ALL.into_iter().filter(reads).map(|feature| {
+            let off = feature.switch().is_some_and(|switch| !is_on(&values, switch));
+            (feature, off.then(|| self.feature_conflict(feature, &values, &bound, beside.as_ref())).flatten())
+        });
+        let features = features.collect();
+        // The page of the camera shows this one beside those that turn it on.
+        let freeze = CameraField::Action(CameraAction::Freeze);
+        values.insert(freeze, self.key_of(CameraAction::Freeze, &values, &bound).as_str().into());
+        values.retain(|field, _| (self.has)(*field, version));
+        CameraSettings { read_only: false, exists: !missing || !self.needs_file, values, features }
+    }
+
+    pub(in crate::games) fn keys(&self, root: &Path, version: Option<&str>) -> CameraKeys {
+        let Some(Current { values, bound, missing }) = self.read(root) else {
+            return CameraKeys { read_only: true, ..Default::default() };
+        };
+        let key = |action: CameraAction| {
+            let switch = action.feature().and_then(CameraFeature::switch);
+            let active = switch.is_none_or(|switch| is_on(&values, switch));
+            CameraKey { key: self.key_of(action, &values, &bound), active }
+        };
+        let known = |action: &CameraAction| (self.has)(CameraField::Action(*action), version);
+        let has_pad = (self.has)(CameraField::Pad(PadField::PadChord), version);
+        CameraKeys {
+            read_only: false,
+            exists: !missing || !self.needs_file,
+            enabled: is_on(&values, CameraField::Enabled),
+            pad_toggle: is_on(&values, CameraField::PadToggle),
+            actions: CameraAction::ALL.into_iter().filter(known).map(|action| (action, key(action))).collect(),
+            pad: has_pad.then(|| pad_of(&values)).flatten(),
         }
     }
-    if pad_of(&values).is_none() {
-        return Err(failure("cameraKeyTaken"));
-    }
-    let keys = bindings(&values, &bound);
-    for (field, value) in &changed {
-        // The key of a group that is off is not bound, so it takes nothing.
-        if let CameraField::Action(action) = field
-            && let Some(key) = keys.get(action).filter(|key| *key != "off")
-            && keys.iter().any(|(other, taken)| other != action && taken == key)
-        {
-            return Err(failure("cameraKeyTaken"));
+
+    /// A change in the form it is written, or nothing when the runtime of this version would refuse it.
+    fn checked(&self, field: CameraField, value: &CameraValue, version: Option<&str>) -> Option<CameraValue> {
+        if !(self.has)(field, version) {
+            return None;
         }
-        let feature = [CameraFeature::Dof, CameraFeature::Path].into_iter().find(|feature| feature.switch() == Some(*field));
-        if let Some(feature) = feature.filter(|_| *value == true.into())
-            && let Some(conflict) = feature_conflict(feature, &values, &bound)
-        {
-            bail!(conflict);
+        if let CameraField::Action(action) = field {
+            let CameraValue::Word(key) = value else { return None };
+            return (self.key)(action, key_name(key)).map(|key| key.as_str().into());
         }
+        let parsed = (self.parse)(field, value)?;
+        // What is left of a number once it is written must still be one the runtime takes.
+        if let CameraValue::Number(_) = parsed { (self.parse)(field, &parsed.text().as_str().into()) } else { Some(parsed) }
     }
-    let text = if let Some(mut document) = document {
+
+    /// Writes entries in a single replacement of the file.
+    pub fn set(&self, root: &Path, changes: &[(CameraField, CameraValue)], version: Option<&str>) -> Result<()> {
+        let changes: Option<Vec<_>> =
+            changes.iter().map(|(field, value)| Some((*field, self.checked(*field, value, version)?))).collect();
+        let changes = changes.filter(|changes| !changes.is_empty()).ok_or_else(|| self.failure("invalidValue"))?;
+        let Current { mut values, mut bound, missing } = self.read(root).ok_or_else(|| self.failure("cameraProtected"))?;
+        let turned_on = changes.iter().any(|(field, value)| *field == CameraField::Enabled && *value == true.into());
+        if missing && self.needs_file && !turned_on {
+            // Only turning the camera on makes the file; a missing one already means off.
+            let off = changes.iter().all(|(field, _)| *field == CameraField::Enabled);
+            return if off { Ok(()) } else { Err(self.failure("invalidValue")) };
+        }
+        let current = |values: &Values, bound: &Bound, field: CameraField| match field.free_action() {
+            Some(action) => self.key_of(action, values, bound).as_str().into(),
+            None => values.get(&field).cloned().unwrap_or_else(|| (self.default)(field)),
+        };
+        let changed: Vec<_> =
+            changes.into_iter().filter(|(field, value)| current(&values, &bound, *field) != *value).collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
         for (field, value) in &changed {
-            document.set(field.name(), &value.text(), Extent::Word);
+            match field.free_action() {
+                Some(action) => drop(bound.insert(action, value.text())),
+                None => drop(values.insert(*field, value.clone())),
+            }
         }
-        document.text()
-    } else {
-        let added = changed.iter().map(|change| change.0).filter(|field| !BASE.contains(field));
-        let entries = BASE.into_iter().chain(added).map(|field| (field.name(), current(&values, &bound, field).text()));
-        settings_file::new_text(SECTION, entries)
-    };
-    if text.len() > settings_file::MAX_BYTES {
-        return Err(failure("cameraTooLarge"));
+        if pad_of(&values).is_none() {
+            return Err(self.failure("cameraKeyTaken"));
+        }
+        let keys = self.bindings(&values, &bound);
+        let beside = (self.beside)(root);
+        for (field, value) in &changed {
+            // The key of a group that is off is not bound, so it takes nothing.
+            if let CameraField::Action(action) = field
+                && let Some(key) = keys.get(action).filter(|key| *key != "off")
+                && (keys.iter().any(|(other, taken)| other != action && taken == key)
+                    || beside.as_ref().is_some_and(|beside| beside.1 == *key))
+            {
+                return Err(self.failure("cameraKeyTaken"));
+            }
+            let feature =
+                [CameraFeature::Dof, CameraFeature::Path].into_iter().find(|feature| feature.switch() == Some(*field));
+            if let Some(feature) = feature.filter(|_| *value == true.into())
+                && let Some(conflict) = self.feature_conflict(feature, &values, &bound, beside.as_ref())
+            {
+                bail!(conflict);
+            }
+        }
+        (self.save)(root, &changed, &|field| current(&values, &bound, field))
     }
-    write_atomic(&root.join(FILE), Some(text.as_bytes())).map_err(|error| {
-        warn!("{FILE}: {error:#}");
-        failure("cameraWriteFailed")
-    })
+}
+
+pub fn camera_settings(root: &Path, version: Option<&str>) -> CameraSettings {
+    EFMR.settings(root, version)
+}
+
+pub(super) fn camera_keys(root: &Path, version: Option<&str>) -> CameraKeys {
+    EFMR.keys(root, version)
+}
+
+pub fn set_camera(root: &Path, changes: &[(CameraField, CameraValue)], version: Option<&str>) -> Result<()> {
+    EFMR.set(root, changes, version)
 }
 
 #[cfg(test)]

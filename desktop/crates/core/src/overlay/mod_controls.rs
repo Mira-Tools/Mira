@@ -86,7 +86,7 @@ impl FolderNames {
 }
 
 /// A Mod is named by its item and folder in the library, else by what it calls itself.
-fn folder_title(library: &Path, root: &str, own: &str) -> String {
+pub(crate) fn folder_title(library: &Path, root: &str, own: &str) -> String {
     match shelves::identify(library, Path::new(root)) {
         Some(place) => {
             let rest = place.rest.iter().map(|name| name.strip_prefix(DISABLED_PREFIX).unwrap_or(name).to_owned());
@@ -137,7 +137,11 @@ fn collect(answers: Vec<(Source, ControlResult<Listed>)>) -> Result<ModControls>
                 truncated |= source == ControlSource::Efmr && answer.list.truncated;
                 controls.hidden |= answer.status.hidden;
                 if answer.status.paused {
-                    controls.notes.push(t!("desktop.spf.controls.paused"));
+                    // One without the command only goes on with its key in the game.
+                    match answer.status.features.iter().flatten().any(|word| word == "mods") {
+                        true => controls.hidden = true,
+                        false => controls.notes.push(t!("desktop.spf.controls.paused")),
+                    }
                 }
                 controls.groups.extend(groups(source, &control, &answer));
             }

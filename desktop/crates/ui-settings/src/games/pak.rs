@@ -2,7 +2,7 @@
 //! The Mods stay in the library and are in the game's folder only while the game runs.
 
 use qaqr_core::{
-    api::{games::{self, GameInfo, PakStatus}, install::{self, ComponentSource}},
+    api::{games::{self, Adopted, GameInfo, PakStatus}, install::{self, ComponentSource}},
     error::Result,
     games::definitions::SILVER_PALACE,
     task,
@@ -72,6 +72,34 @@ impl PakPage {
         }
     }
 
+    /// Asks whether the Mods others put into the game's folder should move into the library.
+    fn adopt(&mut self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        const SHOWN: usize = 8;
+        let this = cx.weak_entity();
+        let rest = (names.len() > SHOWN).then(|| "…".to_owned());
+        Question::new(t!("desktop.pakContents.foreign.question", count = names.len()))
+            .detail(t!("desktop.pakContents.foreign.detail"))
+            .lines(names.into_iter().take(SHOWN).chain(rest))
+            .action(t!("desktop.pakContents.foreign.adopt"))
+            .then(window, cx, move |_, cx| {
+                let _ = this.update(cx, |page, cx| {
+                    let game = page.game_id.clone();
+                    let done = |page: &mut Self, result: Adopted, cx: &mut Context<Self>| {
+                        page.status.update(cx, |status, cx| status.refresh(cx));
+                        if !result.moved.is_empty() {
+                            say(t!("desktop.pakContents.foreign.moved", count = result.moved.len()), cx);
+                        }
+                        if !result.failed.is_empty() {
+                            let names: Vec<_> = result.failed.iter().map(|(name, reason)| format!("{name}（{reason}）")).collect();
+                            let names = names.join(&t!("common.listSeparator"));
+                            page.acting.fail(t!("desktop.pakContents.foreign.failed", count = result.failed.len(), names = names));
+                        }
+                    };
+                    act(page, "adopt", task::attempt(move || games::pak_adopt_foreign(&game)), done, cx);
+                });
+            });
+    }
+
     /// Runs an action and reads the page again. Nothing is said when the user backed out of it.
     fn change<T: Send + 'static>(
         &mut self,
@@ -123,7 +151,16 @@ impl Render for PakPage {
             true => t!("settings.loaders.ready", loader = "Pak"),
             false => t!("settings.loaders.needsCheck", loader = "Pak"),
         };
-        let list = facts.into_iter().fold(CheckList::new(), |list, (ok, text)| list.item(ok, text));
+        let mut list = facts.into_iter().fold(CheckList::new(), |list, (ok, text)| list.item(ok, text));
+        if !status.foreign.is_empty() {
+            let names = status.foreign.clone();
+            let adopt = Button::new("adopt", t!("desktop.pakContents.foreign.adopt"))
+                .small()
+                .loading(self.acting.is("adopt"))
+                .disabled(busy || status.session.running)
+                .on_click(cx.listener(move |page, _, window, cx| page.adopt(names.clone(), window, cx)));
+            list = list.item(false, t!("desktop.pakContents.foreign.found", count = status.foreign.len())).action(adopt);
+        }
         let saved = || Some(t!("common.status.saved"));
 
         let mut program = PathRow::new("aurora", "Aurora.exe", Some(status.loader.path.as_path()))

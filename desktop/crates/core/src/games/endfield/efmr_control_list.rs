@@ -196,10 +196,10 @@ pub fn organize(
     let mut add = |scope: &str, named: Option<(String, ControlKind)>, enabled: bool, menu: Option<String>, target, indices| {
         let (Some((label, kind)), Some(group)) = (named, group_of(scope, &depth)) else { return };
         let target = ControlTarget { source: ControlSource::Efmr, generation: list.generation, kind: target, indices };
-        let item = ControlItem { label, kind, enabled: enabled && !hidden, menu, target };
+        let item = ControlItem { label, kind, enabled: enabled && !hidden, menu, section: Vec::new(), target };
         match groups.iter_mut().find(|known| known.id == group.id) {
             Some(known) => known.items.push(item),
-            None => groups.push(ControlGroup { title: title(&group), id: group.id, items: vec![item] }),
+            None => groups.push(ControlGroup { title: title(&group), id: group.id, items: vec![item], ..Default::default() }),
         }
     };
     for track in &list.animations {
@@ -214,6 +214,8 @@ pub fn organize(
             paused: track.paused,
             speed: track.speed,
             group: track.group.clone(),
+            place: None,
+            stops: false,
         };
         add(&source, Some((track.name.clone(), kind)), true, None, TargetKind::Animation, vec![track.index]);
     }

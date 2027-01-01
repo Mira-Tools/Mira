@@ -1,6 +1,6 @@
 //! The settings alone in a window, at the page named by `QAQR_PAGE`, to look at them with made-up games: set
 //! `QAQR_USER_DATA` and `QAQR_DATA_DIR` to folders with a configuration of your own. It opens a window, so scripts
-//! start it on a hidden desktop.
+//! start it on a hidden desktop. `QAQR_DEVELOPER` also shows the pages for developers.
 
 use qaqr_core::games::settings;
 use qaqr_ui::{ambient::Ambient, prelude::*};
@@ -34,6 +34,9 @@ fn main() {
         gpui_kit::init(cx);
         qaqr_ui::init(cx);
         let page = std::env::var("QAQR_PAGE").unwrap_or_else(|_| "loader-overview".into());
+        if std::env::var_os("QAQR_DEVELOPER").is_some() {
+            cx.session().update(cx, |session, cx| session.set_developer_mode(true, cx));
+        }
         session::open(Route::GameSettings(Some(page.into())), cx);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };

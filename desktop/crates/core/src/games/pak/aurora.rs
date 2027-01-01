@@ -64,6 +64,16 @@ pub(super) fn version(file: &Path) -> Option<String> {
     manifest_version(file).or_else(|| file_version(file).filter(|v| v.numbers != [0; 4]).map(|v| v.text()))
 }
 
+/// The logs of the last starts, the newest first.
+pub fn logs(program: &Path, count: usize) -> Vec<PathBuf> {
+    let entries = fs::read_dir(program.with_file_name("Logs")).into_iter().flatten().flatten();
+    let is_log = |name: &str| name.starts_with("aurora") && name.ends_with(".log");
+    let logs = entries.filter(|entry| is_log(&entry.file_name().to_string_lossy().to_ascii_lowercase()));
+    let mut logs: Vec<_> = logs.filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path()))).collect();
+    logs.sort_by(|a, b| b.cmp(a));
+    logs.into_iter().take(count).map(|(_, file)| file).collect()
+}
+
 fn invalid() -> Error {
     Error::msg(t!("desktop.packages.invalidAurora"))
 }

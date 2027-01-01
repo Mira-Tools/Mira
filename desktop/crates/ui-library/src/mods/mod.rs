@@ -4,6 +4,7 @@
 //! [`ModDetails`] draws one of them. [`ModsView`] is the page of the main window with both.
 
 mod ai;
+mod assets;
 mod character;
 mod details;
 mod dialogs;

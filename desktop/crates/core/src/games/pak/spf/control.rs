@@ -38,6 +38,12 @@ pub struct Group {
     pub key: String,
     pub state: usize,
     pub states: Vec<String>,
+    /// The author's own state.
+    pub default: Option<usize>,
+    /// The titles of the part of the panel it is in, from the outside.
+    pub section: Vec<String>,
+    /// What it has in `state.ini`. Nothing from an earlier SPF.
+    pub variable: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -51,16 +57,36 @@ pub struct Setting {
     pub value: f64,
     pub min: f64,
     pub max: f64,
+    pub default: Option<f64>,
+    pub section: Vec<String>,
+    pub variable: String,
 }
 
-/// An action, or an animation that plays or not.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Trigger {
     pub index: u32,
     pub label: String,
     pub key: String,
+    pub section: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Animation {
+    pub index: u32,
+    pub id: String,
+    pub label: String,
+    pub key: String,
     pub playing: bool,
+    pub paused: bool,
+    /// Nothing for an SPF that only starts and stops it.
+    pub speed: Option<f64>,
+    /// Seconds. An endless one has no length.
+    pub length: Option<f64>,
+    pub position: Option<f64>,
+    pub looping: bool,
+    pub section: Vec<String>,
 }
 
 /// One Mod as SPF lists it.
@@ -72,18 +98,28 @@ pub struct ProgramControls {
     pub name: String,
     /// The folder of its manifest.
     pub root: String,
+    pub author: String,
+    pub version: String,
+    pub description: String,
+    /// It is on a character in the scene. Nothing where SPF does not tell.
+    pub present: Option<bool>,
+    /// Its manifest does nothing in this run.
+    pub paused: bool,
+    /// Its keys answer.
+    pub keys: Option<bool>,
     pub groups: Vec<Group>,
     pub values: Vec<Setting>,
     pub actions: Vec<Trigger>,
-    pub animations: Vec<Trigger>,
+    pub animations: Vec<Animation>,
 }
 
 fn items(program: &ProgramControls, generation: Option<u32>, enabled: bool) -> Vec<ControlItem> {
-    let item = |label: &str, kind, target, index| ControlItem {
+    let item = |label: &str, section: &[String], kind, target, index| ControlItem {
         label: label.to_owned(),
         kind,
         enabled,
         menu: None,
+        section: section.to_vec(),
         target: ControlTarget { source: ControlSource::Spf, generation, kind: target, indices: vec![program.index, index] },
     };
     let chords = |key: &str| if key.is_empty() { Vec::new() } else { vec![key.to_owned()] };
@@ -93,7 +129,8 @@ fn items(program: &ProgramControls, generation: Option<u32>, enabled: bool) -> V
         options,
     };
     let groups = program.groups.iter().map(|group| {
-        item(&group.label, choice(&group.key, group.states.clone(), group.state), TargetKind::Group, group.index)
+        let states = choice(&group.key, group.states.clone(), group.state);
+        item(&group.label, &group.section, states, TargetKind::Group, group.index)
     });
     let values = program.values.iter().map(|value| {
         let kind = match value.kind.as_str() {
@@ -105,28 +142,73 @@ fn items(program: &ProgramControls, generation: Option<u32>, enabled: bool) -> V
                 step: (kind == "int").then_some(1.),
             },
         };
-        item(&value.label, kind, TargetKind::Value, value.index)
+        item(&value.label, &value.section, kind, TargetKind::Value, value.index)
     });
     let actions = program.actions.iter().map(|action| {
         let kind = ControlKind::Button { detail: action.key.clone(), primary: true, secondary: false, selected: None };
-        item(&action.label, kind, TargetKind::Action, action.index)
+        item(&action.label, &action.section, kind, TargetKind::Action, action.index)
     });
     let animations = program.animations.iter().map(|animation| {
+        if let Some(speed) = animation.speed {
+            let length = animation.length.filter(|length| *length > 0.);
+            let kind = ControlKind::Animation {
+                active: animation.playing,
+                paused: animation.paused,
+                speed,
+                group: String::new(),
+                place: length.map(|length| (animation.position.unwrap_or_default().clamp(0., length), length)),
+                stops: true,
+            };
+            return item(&animation.label, &animation.section, kind, TargetKind::Track, animation.index);
+        }
         let options = vec![t!("desktop.spf.controls.stopped"), t!("desktop.spf.controls.playing")];
         let kind = choice(&animation.key, options, usize::from(animation.playing));
-        item(&animation.label, kind, TargetKind::Animation, animation.index)
+        item(&animation.label, &animation.section, kind, TargetKind::Animation, animation.index)
     });
-    groups.chain(values).chain(actions).chain(animations).collect()
+    let mut items: Vec<ControlItem> = groups.chain(values).chain(actions).chain(animations).collect();
+    // What the author put together stays together, in the order the parts come up. The rest goes first.
+    let mut parts: Vec<Vec<String>> = vec![Vec::new()];
+    for item in &items {
+        if !parts.contains(&item.section) {
+            parts.push(item.section.clone());
+        }
+    }
+    items.sort_by_key(|item| parts.iter().position(|part| *part == item.section));
+    items
+}
+
+/// Something in it is not the author's own. Nothing for an SPF that does not tell what that is.
+fn is_changed(program: &ProgramControls) -> Option<bool> {
+    let groups = program.groups.iter().map(|group| Some(group.state != group.default?));
+    let values = program.values.iter().map(|value| Some((value.value - value.default?).abs() > 1e-6));
+    let speeds = program.animations.iter().map(|animation| Some((animation.speed? - 1.).abs() > 1e-6));
+    let known: Option<Vec<bool>> = groups.chain(values).chain(speeds).collect();
+    Some(known?.contains(&true))
 }
 
 /// `title` gives a Mod's name.
 pub fn organize(listed: &Listed, title: impl Fn(&ProgramControls) -> String) -> Vec<ControlGroup> {
+    let generation = listed.list.generation;
+    let can = |word: &str| listed.status.features.as_ref().is_some_and(|words| words.iter().any(|known| known == word));
+    let whole = |program: &ProgramControls| ControlTarget {
+        source: ControlSource::Spf,
+        generation,
+        kind: TargetKind::Program,
+        indices: vec![program.index],
+    };
     let programs = listed.list.programs.iter().map(|program| ControlGroup {
         id: format!("spf:{}", program.index),
         title: title(program),
-        items: items(program, listed.list.generation, !listed.status.paused),
+        items: items(program, generation, !listed.status.paused && !program.paused),
+        whole: (can("pause") && can("reset")).then(|| whole(program)),
+        folder: Some(program.root.as_str().into()).filter(|root: &PathBuf| !root.as_os_str().is_empty()),
+        paused: program.paused,
+        changed: is_changed(program),
+        present: program.present,
     });
-    programs.filter(|group| !group.items.is_empty()).collect()
+    let mut groups: Vec<ControlGroup> = programs.filter(|group| !group.items.is_empty()).collect();
+    groups.sort_by_key(|group| group.present == Some(false));
+    groups
 }
 
 #[cfg(test)]
@@ -177,6 +259,63 @@ mod tests {
         assert_eq!((refused.remote(), refused.to_string()), (Some("range"), t!("desktop.spf.control.remote.range")));
         let pressed = ControlUse { how: UseKind::Press, ..items[0].using(UseKind::Press) };
         assert!(control.use_control(&pressed).is_err(), "a group needs its state");
+    }
+
+    #[test]
+    fn a_newer_spf_has_its_animations_held_sped_up_and_wound() {
+        let pipe = FakePipe::serve(|request| match request.command.as_str() {
+            "status" => Answer::Json(json!({ "ok": true, "ready": true, "generation": 4, "features": ["animate"] })),
+            "list" => Answer::Json(json!({ "ok": true, "generation": 4, "programs": [{ "index": 2, "id": "Coat", "present": true,
+                "animations": [{ "index": 3, "label": "摇摆", "playing": true, "paused": true, "speed": 1.5, "length": 4, "position": 9 }] },
+                { "index": 3, "id": "Hat", "paused": true, "actions": [{ "index": 0, "label": "复位" }] }] })),
+            _ => Answer::Json(json!({ "ok": true })),
+        });
+        let control = pipe.control(&SPEC);
+        let groups = organize(&control.list().unwrap(), |program| program.id.clone());
+        let sway = &groups[0].items[0];
+        let ControlKind::Animation { place, stops, speed, .. } = &sway.kind else { panic!("{:?}", sway.kind) };
+        assert_eq!((*place, *stops, *speed), (Some((4., 4.)), true, 1.5));
+        assert!(sway.enabled && !groups[1].items[0].enabled);
+        pipe.requests();
+        let sent = |how| {
+            control.use_control(&sway.using(how)).unwrap();
+            pipe.requests().remove(0)
+        };
+        assert_eq!(sent(UseKind::Play), "animate 4 2 3 resume");
+        assert_eq!(sent(UseKind::Pause), "animate 4 2 3 pause");
+        assert_eq!(sent(UseKind::Set(0.5)), "animate 4 2 3 speed 0.5");
+        assert_eq!(sent(UseKind::Seek(1.25)), "animate 4 2 3 seek 1.25");
+        assert_eq!(sent(UseKind::Stop), "animation 4 2 3 0");
+        assert!(control.use_control(&sway.using(UseKind::Set(9.))).is_err());
+    }
+
+    #[test]
+    fn controls_stand_in_the_parts_of_their_page_and_a_mod_can_be_put_back() {
+        let pipe = FakePipe::serve(|request| match request.command.as_str() {
+            "status" => Answer::Json(json!({ "ok": true, "ready": true, "generation": 4, "features": ["pause", "reset"] })),
+            "list" => Answer::Json(json!({ "ok": true, "generation": 4, "programs": [
+                { "index": 1, "id": "Hat", "present": false, "actions": [{ "index": 0, "label": "x" }] },
+                { "index": 2, "id": "Coat", "present": true,
+                    "groups": [{ "index": 0, "label": "a", "states": ["x", "y"], "state": 1, "default": 0, "section": ["Coat", "Top"] },
+                        { "index": 1, "label": "b", "states": ["x", "y"], "default": 0 }],
+                    "values": [{ "index": 0, "label": "c", "type": "float", "value": 1, "default": 1, "section": ["Coat", "Top"] },
+                        { "index": 1, "label": "d", "type": "float", "default": 0, "section": ["Light"] }] }] })),
+            _ => Answer::Json(json!({ "ok": true })),
+        });
+        let control = pipe.control(&SPEC);
+        let groups = organize(&control.list().unwrap(), |program| program.id.clone());
+        assert_eq!(groups.iter().map(|group| (group.title.as_str(), group.changed)).collect::<Vec<_>>(), [
+            ("Coat", Some(true)),
+            ("Hat", Some(false)),
+        ]);
+        let order: Vec<_> = groups[0].items.iter().map(|item| (item.label.as_str(), item.section.join("/"))).collect();
+        assert_eq!(order, [("b", "".into()), ("a", "Coat/Top".into()), ("c", "Coat/Top".into()), ("d", "Light".into())]);
+        pipe.requests();
+        let sent = |how| {
+            control.use_control(&ControlUse { target: groups[0].whole.clone().unwrap(), how }).unwrap();
+            pipe.requests().remove(0)
+        };
+        assert_eq!([UseKind::Reset, UseKind::Pause, UseKind::Resume].map(sent), ["reset 4 2", "pause 4 2 1", "pause 4 2 0"]);
     }
 
     #[test]

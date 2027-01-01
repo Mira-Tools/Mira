@@ -3,16 +3,23 @@
 //! 3DMigoto: `d3dx.ini` stays as shipped. A changed key goes into `qaqm/qaqm_hotkeys.ini`, which `d3dx.ini` includes
 //! through the manager's includer; 3DMigoto lets an included file override a global section's values, so `d3dx.ini`'s
 //! own value is the default and removing the override restores it. EFF: its keys live in `data/EFF/eff.ini`
-//! `[Hotkeys]` and are edited there.
+//! `[Hotkeys]` and are edited there. SPF: `data/SPF/spf.ini`, where a running game reads them again.
 
 use std::{collections::HashMap, fs, sync::LazyLock};
 
 use regex::Regex;
 
 use super::{
-    definitions::{self, AZUR_PROMILIA, ENDFIELD},
+    definitions::{self, AZUR_PROMILIA, ENDFIELD, SILVER_PALACE},
     endfield::{eff_ini, native_settings},
     environment::{self, LoaderEnvironment},
+    pak::spf::{
+        self,
+        key::SpfKey,
+        keys::{self as spf_keys, SpfKeyTarget},
+        pipe::KeyChange,
+        settings::{SpfField, SpfFile, SpfValue},
+    },
     settings,
 };
 use crate::{
@@ -22,12 +29,13 @@ use crate::{
     runtime::data_paths,
 };
 
-/// Whose keys: those of `d3dx.ini`, or EFF's.
+/// Whose keys: those of `d3dx.ini`, EFF's or SPF's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HotkeyLoader {
     Xxmi,
     Eff,
+    Spf,
 }
 
 /// A key and the modifiers held with it. `key` is a `KeyboardEvent.code`: `KeyR`, `F10`, `Numpad0`.
@@ -570,8 +578,46 @@ fn set_eff(file: &Path, id: &str, chord: Option<&Chord>) -> Result<()> {
     Ok(())
 }
 
+fn spf_status(root: &Path) -> LoaderHotkeys {
+    let settings = spf::settings::read(root);
+    let row = |field: SpfField| {
+        let (key, standard) = (settings.key(field), field.default_value());
+        let label = |key: Option<&SpfKey>| key.map(SpfKey::label).unwrap_or_default();
+        HotkeyRow {
+            id: field.key().into(),
+            name: Some(spf_keys::setting_label(field)),
+            group: HotkeyGroup::Common,
+            value: label(key.as_ref()),
+            customized: SpfValue::Key(key.clone()) != standard,
+            default_value: if let SpfValue::Key(standard) = &standard { label(standard.as_ref()) } else { String::new() },
+            active: true,
+        }
+    };
+    LoaderHotkeys {
+        loader: HotkeyLoader::Spf,
+        available: true,
+        file: root.join(SpfFile::Main.name()),
+        overrides: None,
+        hunting: false,
+        rows: spf_keys::FRAMEWORK.map(row).into(),
+    }
+}
+
+fn set_spf(root: &Path, id: &str, chord: Option<&Chord>) -> Result<()> {
+    let field = spf_keys::FRAMEWORK.into_iter().find(|field| field.key() == id).ok_or_else(|| failure("unknownKey"))?;
+    let change = match chord {
+        Some(chord) => KeyChange::Set(SpfKey::from_chord(chord).ok_or_else(|| failure("unsupportedKey"))?),
+        None => KeyChange::Default,
+    };
+    spf_keys::change(root, &spf::control(), &SpfKeyTarget::Setting(field), &change).map(drop)
+}
+
 pub fn status(game_id: &str, loader: HotkeyLoader) -> Result<LoaderHotkeys> {
     match loader {
+        HotkeyLoader::Spf => {
+            ensure!(game_id == SILVER_PALACE, failure("unknownLoader"));
+            Ok(spf_status(&spf::root()))
+        }
         HotkeyLoader::Eff => {
             ensure!(game_id == ENDFIELD, failure("unknownLoader"));
             Ok(eff_status(&eff_file()))
@@ -593,6 +639,10 @@ pub fn status(game_id: &str, loader: HotkeyLoader) -> Result<LoaderHotkeys> {
 /// Binds a key, or restores the loader's own one.
 pub fn set(game_id: &str, loader: HotkeyLoader, id: &str, chord: Option<&Chord>) -> Result<LoaderHotkeys> {
     match loader {
+        HotkeyLoader::Spf => {
+            ensure!(game_id == SILVER_PALACE, failure("unknownLoader"));
+            set_spf(&spf::root(), id, chord)?;
+        }
         HotkeyLoader::Eff => {
             ensure!(game_id == ENDFIELD, failure("unknownLoader"));
             set_eff(&eff_file(), id, chord)?;

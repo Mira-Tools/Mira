@@ -22,7 +22,7 @@ pub use self::{client::ClientVersion, hotkeys::LoaderHotkeysPage};
 use crate::registry::PageDef;
 
 pub fn pages() -> Vec<PageDef> {
-    vec![
+    let pages = vec![
         PageDef::game("controllers", |game, window, cx| {
             cx.new(|cx| controllers::Controllers::new(game, window, cx)).into()
         })
@@ -82,7 +82,8 @@ pub fn pages() -> Vec<PageDef> {
             cx.new(|cx| arknights::input::InputPage::new(window, cx)).into()
         })
         .finds("", &["arknights.cursor.useSystem", "arknights.mouse.label", "arknights.window.label"]),
-    ]
+    ];
+    pages.into_iter().chain(spf::pages()).collect()
 }
 
 /// Opens a folder in Explorer.

@@ -16,6 +16,8 @@ pub struct Page {
     pub title: String,
     /// Additional rows specific to this game on a shared page.
     pub search: &'static [&'static str],
+    /// Only shown in developer mode.
+    pub for_developers: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,7 +31,7 @@ pub struct Module {
 
 fn page(id: &'static str, icon: Lucide, label: impl Into<String>) -> Page {
     let label = label.into();
-    Page { id, icon, title: label.clone(), label, search: &[] }
+    Page { id, icon, title: label.clone(), label, search: &[], for_developers: false }
 }
 
 fn module(id: &'static str, label: impl Into<String>, pages: Vec<Page>) -> Module {
@@ -148,7 +150,23 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
             )
         });
     }
-    if pak {
+    if game_id == "silver-palace" {
+        let spf = |id, icon, name: &str| page(id, icon, t!(format!("desktop.spf.pages.{name}")));
+        modules.push(module(
+            "pak",
+            t!("desktop.spf.module"),
+            vec![
+                overview("pak", "Pak"),
+                spf("spf-view", Lucide::Monitor, "view"),
+                spf("spf-camera", Lucide::Camera, "camera"),
+                spf("spf-motion", Lucide::Music, "motion"),
+                hotkeys("spf-hotkeys", "SPF"),
+                spf("spf-panel", Lucide::PanelsTopLeft, "panel"),
+                spf("spf-diagnostics", Lucide::Activity, "diagnostics"),
+                Page { for_developers: true, ..spf("spf-inspect", Lucide::ScanSearch, "inspect") },
+            ],
+        ));
+    } else if pak {
         modules.push(module("pak", "Pak", vec![overview("pak", "Pak")]));
     } else if promilia {
         modules.push(module("apmi", "APMI", vec![overview("apmi", "APMI"), hotkeys("loader-hotkeys", "APMI")]));
@@ -178,6 +196,12 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
             ..module("be", "BEM", vec![overview("be", "BEM")])
         });
     }
+    modules
+}
+
+/// The modules without the pages that only developers see.
+pub fn for_players(mut modules: Vec<Module>) -> Vec<Module> {
+    modules.iter_mut().for_each(|module| module.pages.retain(|page| !page.for_developers));
     modules
 }
 
@@ -295,7 +319,22 @@ mod tests {
             ids(&of_game("arknights")),
             ["game-paths", "steam-bridge", "controllers", "arknights-quality", "loader-overview", "arknights-input"]
         );
-        assert_eq!(ids(&of_game("silver-palace")), ["game-paths", "steam-bridge", "controllers", "enhance", "pak"]);
+        let own = [
+            "game-paths",
+            "steam-bridge",
+            "controllers",
+            "enhance",
+            "pak",
+            "spf-view",
+            "spf-camera",
+            "spf-motion",
+            "spf-hotkeys",
+            "spf-panel",
+            "spf-diagnostics",
+        ];
+        assert_eq!(ids(&for_players(of_game("silver-palace"))), own);
+        assert_eq!(ids(&of_game("silver-palace"))[own.len()..], ["spf-inspect"]);
+        assert_eq!(ids(&of_game("neverness-to-everness")).last(), Some(&"pak"));
         assert_eq!(ids(&of_game("azur-promilia")), ["game-paths", "steam-bridge", "controllers", "texture-memory", "apmi", "loader-hotkeys"]);
         for old in ["efmi-vulkan", "efmi-native", "eff-components", "game-updates"] {
             assert!(ids(&of_game("endfield")).contains(&resolve(old)));

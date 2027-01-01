@@ -35,6 +35,12 @@ impl Turns {
         Place { turns: self, number: state.next - 1 }
     }
 
+    /// Somebody has the turn or waits for it.
+    pub fn is_busy(&self) -> bool {
+        let state = self.state();
+        state.next != state.serving
+    }
+
     /// Queues and waits. The turn lasts until the place is dropped.
     pub fn enter(&self) -> Place<'_> {
         let place = self.queue();

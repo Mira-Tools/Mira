@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     archives::{disguised, extract::extension, names::mod_archive_name},
-    games::{endfield::eff, pak::files as pak, settings},
+    games::{definitions::is_pak_game, endfield::eff, pak::files as pak, settings},
     install::managed,
     prelude::*,
 };
@@ -154,18 +154,33 @@ fn file_item(file: &Path, extensionless: bool) -> Option<ImportItem> {
     })
 }
 
-/// An Unreal package lying about: its folder is what can be imported.
+/// An Unreal package lying about. Each of its files leads to the same item.
 fn loose_package(file: &Path) -> Option<ImportItem> {
-    let name = file.file_name()?.to_string_lossy().into_owned();
-    if !pak::is_package_file(&name) || extension(Path::new(pak::plain_name(&name))) == "sig" {
-        return None;
-    }
-    let folder = file.parent()?;
-    let own = |package: &pak::Package| {
-        package.complete && package.files.values().any(|member| folder.join(member) == file)
-    };
-    let package = pak::packages(folder).into_iter().find(own)?;
-    Some(ImportItem { name: package.name, path: folder.into(), kind: ImportKind::PakFolder, ..Default::default() })
+    let package = pak::package_of(file).filter(|_| is_pak_game(&settings::active_game_id()))?;
+    package_item(file.parent()?, &package)
+}
+
+fn package_item(folder: &Path, package: &pak::Package) -> Option<ImportItem> {
+    let file = package.files.get(".pak").filter(|_| package.complete)?;
+    Some(ImportItem {
+        name: pak::title(&package.name).to_owned(),
+        path: folder.join(file),
+        relative_path: file.to_string_lossy().into_owned(),
+        kind: ImportKind::LoosePackage,
+        ..Default::default()
+    })
+}
+
+/// The packages beside each other in a folder as Mods of their own: often versions to choose from.
+fn split_packages(folder: &Path, root_name: &str) -> Option<SplitOption> {
+    let packages = pak::loose_packages(folder);
+    let items: Vec<_> = packages.iter().filter_map(|package| package_item(folder, package)).collect();
+    (items.len() > 1).then(|| SplitOption {
+        label: t!("desktop.pakContents.split.label"),
+        path_label: root_name.to_owned(),
+        description: t!("desktop.pakContents.split.description", count = items.len()),
+        items,
+    })
 }
 
 fn is_unpacked_by_programs(file: &Path) -> bool {
@@ -403,6 +418,9 @@ impl Scan {
             }
             above = std::mem::replace(&mut parents, children);
         }
+        // Only the user knows whether they belong together, so this is never chosen for them.
+        let packages = is_pak_game(&self.game_id).then(|| split_packages(&root.path, &root_name)).flatten();
+        plan.split_options.extend(packages);
         plan.root_name = root_name;
         let splits = &plan.split_options;
         plan.default_split = splits
@@ -532,6 +550,32 @@ mod tests {
         assert_eq!(found, [("a", "rar".to_owned()), ("b", "7z".to_owned()), ("c", "exe".to_owned())]);
         assert_eq!(scan_folder(&root.path().join("Files")).unwrap(), items);
         assert!(items.iter().all(|item| item.kind == ImportKind::File && item.disguised == Some(false)));
+    }
+
+    #[test]
+    fn a_loose_package_is_one_item_whichever_of_its_files_is_dropped() {
+        let _guard = crate::support::testing::exclusive();
+        let old = crate::support::config::current();
+        crate::support::config::update(|config| {
+            config.set("activeGameId", "silver-palace");
+            Ok(())
+        })
+        .unwrap();
+        let root = folder(&["Files/Coat_99_P.pak", "Files/Coat_99_P.utoc", "Files/Coat_99_P.ucas", "Files/a.txt", "Files/Hat_P.ucas"]);
+        let files = ["Coat_99_P.ucas", "Coat_99_P.pak", "a.txt", "Hat_P.ucas"].map(|name| root.path().join("Files").join(name));
+        let items = scan_paths(&files);
+        fs::write(root.path().join("Files/Cape_P.pak"), "x").unwrap();
+        let pack = only(root.path(), "Files");
+        crate::support::config::update(|config| {
+            *config = (*old).clone();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(items.len(), 1, "{items:#?}");
+        assert_eq!((items[0].name.as_str(), items[0].kind), ("Coat", ImportKind::LoosePackage));
+        assert_eq!((&items[0].path, items[0].type_label()), (&files[1], "pak".to_owned()));
+        // The folder is one Mod unless the user splits it.
+        assert_eq!((pack.mode, names(&pack.plan.unwrap().split_options[0])), (ImportMode::Single, vec!["Cape", "Coat"]));
     }
 
     #[test]

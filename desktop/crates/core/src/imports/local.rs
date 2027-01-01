@@ -18,7 +18,7 @@ use crate::{
     },
     characters::{directories, skins},
     desktop::notifications::{self, ModsChanged},
-    games::{arknights, definitions::{ARKNIGHTS, ENDFIELD}, environment, pak, settings},
+    games::{arknights, definitions::{ARKNIGHTS, ENDFIELD, is_pak_game}, environment, pak, settings},
     mods::{
         appearance::{self, AppearanceTarget},
         conflicts, source_links,
@@ -90,6 +90,10 @@ pub(super) fn unpack(
         stage::copy_tree(source, target, copy)?;
         return Ok(None);
     }
+    if let Some(files) = pak::files::members(source).filter(|_| is_pak_game(game_id)) {
+        stage::copy_beside(&files, target, copy)?;
+        return Ok(None);
+    }
     if disguised.unwrap_or_else(|| disguised::is_disguised(source)) {
         return disguised::extract(source, target, &copy.cancel, &|_| {});
     }
@@ -119,7 +123,7 @@ pub(super) fn is_loose_mod(file: &Path, game_id: &str) -> bool {
 pub(super) fn mod_mode(game_id: &str) -> String {
     let mode = if game_id == ARKNIGHTS {
         "m4a"
-    } else if crate::games::definitions::is_pak_game(game_id) {
+    } else if is_pak_game(game_id) {
         "pak"
     } else {
         "d3d"

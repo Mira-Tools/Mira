@@ -15,8 +15,8 @@ use crate::{
     games::{
         arknights,
         definitions::{
-            ARKNIGHTS, AZUR_PROMILIA, BUILTIN_GAMES, ENDFIELD, LaunchMode, WUTHERING_WAVES, builtin_game, current_primary_loader,
-            direct_launch_mode,
+            ARKNIGHTS, AZUR_PROMILIA, BUILTIN_GAMES, ENDFIELD, LaunchMode, SILVER_PALACE, WUTHERING_WAVES, builtin_game,
+            current_primary_loader, direct_launch_mode,
         },
         endfield::{
             eff, eff_control, efmr_control,
@@ -24,6 +24,7 @@ use crate::{
             native_runtime::{Comparison, LocalRuntime, scan, snapshot},
         },
         importer_launch::core_version,
+        pak::{self, spf},
         wuwa::dx12,
     },
     install::{
@@ -452,6 +453,22 @@ fn inspect_dx12(game: Option<&GameConfig>, bundle: Option<&Bundle>) -> LoaderSta
     }
 }
 
+/// SPF goes into the game from its package with every start.
+fn inspect_spf(packages: &[PackageInfo], enabled: Option<bool>) -> LoaderState {
+    let package = packages.iter().find(|package| package.name == "spf");
+    LoaderState {
+        installed: package.and_then(|package| match package.status {
+            PackageStatus::Ok => Some(true),
+            PackageStatus::Missing => Some(false),
+            PackageStatus::Invalid | PackageStatus::Unreadable => None,
+        }),
+        enabled: enabled.map(|enabled| enabled && spf::mode() != spf::SpfMode::Off),
+        version: package.and_then(|package| package.version.clone()),
+        build: package.and_then(|package| package.build.clone()),
+        ..Default::default()
+    }
+}
+
 /// Reads everything. Verifying the packages takes most of the time.
 pub fn inspect() -> Report {
     let config = config::current();
@@ -529,11 +546,16 @@ pub fn inspect() -> Report {
             }
             add(loader.id, state);
         } else if mode == Some(LaunchMode::Pak) {
-            // Aurora is a program of its own. Without a picked copy only the registry knows its
-            // place, which is not asked here.
+            // Aurora is a program of its own: the one the user picked, the manager's, or one that was installed. A
+            // picked one on another computer is not asked about.
             let picked = game.map(|game| game.text("pakLoaderPath")).filter(|path| !path.is_empty());
-            let installed = picked.and_then(|picked| present(Path::new(&picked)));
-            add("pak", LoaderState { installed, enabled, ..Default::default() });
+            let is_near = picked.is_none_or(|picked| local(picked).is_some());
+            let loader = is_near.then(|| pak::loader(definition.id).ok()).flatten();
+            let version = loader.as_ref().and_then(|loader| version_of(loader.version.as_deref()?));
+            add("pak", LoaderState { installed: loader.map(|loader| loader.found), enabled, version, ..Default::default() });
+            if definition.id == SILVER_PALACE {
+                add("spf", inspect_spf(&packages, enabled));
+            }
         }
     }
     packages.push(tools);

@@ -140,6 +140,7 @@ fn set_up(window: AnyWindowHandle, shell: Entity<Shell>, started: Started, cx: &
     });
     cx.set_global(Main { window, shell, native, tracker: Tracker::default(), outside, zoom: 1., asking: false, _lock: started.lock });
     apply_zoom(cx);
+    qaqr_ui_library::spf::watch(cx);
     cx.on_app_quit(|cx| {
         finish(cx);
         async {}

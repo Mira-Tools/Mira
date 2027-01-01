@@ -170,6 +170,10 @@ impl Characters {
     /// first one that is.
     pub fn on_screen(&self, cx: &App) -> Option<SharedString> {
         let state = self.state.read(cx);
+        let player = state.player().and_then(|player| self.rows.iter().map(|row| self.name_of(row, cx)).find(|name| **name == *player));
+        if player.is_some() {
+            return player;
+        }
         let open = self.current.clone().filter(|name| state.is_on_screen(name));
         open.or_else(|| self.rows.iter().map(|row| self.name_of(row, cx)).find(|name| state.is_on_screen(name)))
     }

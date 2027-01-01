@@ -10,7 +10,14 @@ use crate::{
     desktop::notifications::{ALL_CHARACTERS, ChangeReason, ModsChanged, notify_mods_changed},
     games::{
         arknights::service as arknights,
-        definitions::{self, ARKNIGHTS, DISABLED_PREFIX, ENDFIELD, LoaderDefinition},
+        definitions::{self, ARKNIGHTS, DISABLED_PREFIX, ENDFIELD, LoaderDefinition, SILVER_PALACE},
+        pak::{
+            self,
+            spf::{
+                self,
+                choices::{self, Choices, Chosen},
+            },
+        },
         settings,
     },
     mods::{
@@ -36,6 +43,9 @@ pub struct PresetMod {
     pub character_name: String,
     pub mod_name: String,
     pub enabled: bool,
+    /// What was chosen in it, in Silver Palace.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub choices: Choices,
     /// Fields of older versions, kept as they are.
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -80,6 +90,8 @@ pub struct PresetResults {
     /// Mods whose own state could not be restored now, and the loaders they belong to.
     pub states_skipped: usize,
     pub states_skipped_loaders: Vec<String>,
+    /// Mods whose change a running game only takes with its next start.
+    pub next_start: usize,
     /// Label and number of Mods switched off, once a loader beside the primary one had some.
     pub disabled_by_loader: Vec<(String, usize)>,
 }
@@ -186,6 +198,13 @@ fn normalize_mod(value: Value, game_id: &str, names: &mut Names) -> Option<Prese
         character_name: names.canonical(&character_name, game_id),
         mod_name,
         enabled: fields.shift_remove("enabled") != Some(Value::Bool(false)),
+        choices: match fields.get("choices").map(Choices::deserialize) {
+            Some(Ok(choices)) => {
+                fields.shift_remove("choices");
+                choices
+            }
+            Some(Err(_)) | None => Choices::new(),
+        },
         other: fields,
     })
 }
@@ -382,13 +401,35 @@ fn enabled_mods(game_id: &str) -> Result<Vec<PresetMod>> {
         return Ok(names.map(|(character, name)| preset_mod(character.to_owned(), name.to_owned())).collect());
     }
     let Some(library) = settings::mods_path(game_id).filter(|folder| folder.exists()) else { return Ok(Vec::new()) };
+    let chosen = (game_id == SILVER_PALACE).then(|| Chosen::now(&spf::root(), &spf::control()));
     let mut mods = Vec::new();
     for entry in directories::list_character_directories(&library, game_id) {
         for folder in directories::mod_folders(&entry.root, game_id).into_iter().filter(|folder| folder.enabled) {
-            mods.push(preset_mod(entry.display_name.clone(), folder.mod_name));
+            let choices = chosen.as_ref().map(|chosen| chosen.of(&folder.path)).unwrap_or_default();
+            mods.push(PresetMod { choices, ..preset_mod(entry.display_name.clone(), folder.mod_name) });
         }
     }
     Ok(mods)
+}
+
+/// What the running game could not take at once, and the choices of a preset's Mods.
+fn settle_packages(game_id: &str, switched: &[PathBuf], wanted: &[(PathBuf, Choices)], results: &mut PresetResults) {
+    results.next_start = switched.iter().filter(|folder| pak::waits_for_start(game_id, folder)).count();
+    if game_id != SILVER_PALACE || wanted.is_empty() {
+        return;
+    }
+    let give = || {
+        if !switched.is_empty() {
+            // Mods without packages come and go with a reload.
+            pak::reload(game_id)?;
+        }
+        choices::give(&spf::root(), &spf::control(), wanted)
+    };
+    if let Err(error) = give() {
+        warn!("the choices of a preset: {error:#}");
+        results.states_skipped += wanted.len();
+        results.states_skipped_loaders.push("SPF".into());
+    }
 }
 
 /// The enabled Mods of the loaders that run beside the primary one.
@@ -425,19 +466,27 @@ pub fn apply_preset(preset: &Preset, game_id: &str) -> Result<PresetResults> {
     }
     check_owner()?;
     let mut results = PresetResults::default();
+    let (mut switched, mut chosen) = (Vec::new(), Vec::new());
     let enabled: HashSet<(&str, &str)> =
         wanted.iter().map(|item| (item.character_name.as_str(), item.mod_name.as_str())).collect();
     for entry in directories::list_character_directories(&library, game_id) {
         for folder in directories::mod_folders(&entry.root, game_id) {
             let enable = enabled.contains(&(entry.display_name.as_str(), folder.mod_name.as_str()));
+            let own = wanted.iter().find(|item| item.character_name == entry.display_name && item.mod_name == folder.mod_name);
+            if let Some(item) = own.filter(|item| !item.choices.is_empty()) {
+                chosen.push((entry.root.join(&folder.mod_name), item.choices.clone()));
+            }
             if enable == folder.enabled {
                 continue;
             }
             check_owner()?;
             let name = if enable { folder.mod_name.clone() } else { format!("{DISABLED_PREFIX}{}", folder.mod_name) };
-            match files::rename_mod_directory_with_retry(&folder.path, &entry.root.join(name)) {
-                Ok(()) if enable => results.enabled += 1,
-                Ok(()) => results.disabled += 1,
+            let target = entry.root.join(name);
+            match files::rename_mod_directory_with_retry(&folder.path, &target) {
+                Ok(()) => {
+                    *(if enable { &mut results.enabled } else { &mut results.disabled }) += 1;
+                    switched.push(target);
+                }
                 Err(error) => results.errors.push(format!("{}/{}: {error}", entry.display_name, folder.mod_name)),
             }
         }
@@ -448,6 +497,9 @@ pub fn apply_preset(preset: &Preset, game_id: &str) -> Result<PresetResults> {
     }
     check_owner()?;
     clear_conflict_cache(None, game_id);
+    if definitions::is_pak_game(game_id) {
+        settle_packages(game_id, &switched, &chosen, &mut results);
+    }
     // Of the loaders beside the primary one only those the preset recorded. The built-in preset
     // switches off the Mods of all of them. A parked loader is never loaded and stays as it is.
     let disable_all = preset.id == NO_MOD_PRESET_ID;
@@ -462,8 +514,8 @@ pub fn apply_preset(preset: &Preset, game_id: &str) -> Result<PresetResults> {
     results.disabled += beside.disabled;
     results.missing += beside.missing;
     results.errors.extend(beside.errors);
-    results.states_skipped = beside.states_skipped;
-    results.states_skipped_loaders = beside.skipped_loaders;
+    results.states_skipped += beside.states_skipped;
+    results.states_skipped_loaders.extend(beside.skipped_loaders);
     let mut folders: HashMap<&str, Option<PathBuf>> = HashMap::new();
     for item in preset.mods.iter().filter(|item| item.enabled) {
         let folder = folders
@@ -764,6 +816,47 @@ mod tests {
         let results = preset_activate(&request(NO_MOD_PRESET_ID)).unwrap();
         assert_eq!((results.disabled, f.mods("efmr")), (1, vec!["DISABLED_skin".to_owned()]));
         assert_eq!(f.mods("efmi"), ["DISABLED_skin"]);
+    }
+
+    #[test]
+    fn what_was_chosen_in_mods_of_silver_palace_comes_back_with_a_preset_or_a_look() {
+        use crate::overlay::quick_actions::outfits::{self, OutfitAction};
+        let _exclusive = testing::exclusive();
+        let folder = tempfile::tempdir().unwrap();
+        for old in [file(), file().with_file_name("spf-outfits.json"), spf::root().join("state.ini")] {
+            let _ = fs::remove_file(old);
+        }
+        let coat = folder.path().join("阿芙").join("Coat");
+        fs::create_dir_all(&coat).unwrap();
+        fs::write(coat.join("mod.ini"), "[Mod]\nid=Coat\n[ToggleGroupSleeves]\nlabel=袖子\n").unwrap();
+        config::update(|config| {
+            config.set("activeGameId", SILVER_PALACE);
+            config.set("games", json!([{ "id": SILVER_PALACE, "name": "白银之城", "modFolderPath": folder.path() }]));
+            Ok(())
+        })
+        .unwrap();
+        let state = || fs::read_to_string(spf::root().join("state.ini")).unwrap_or_default();
+        let choose = |value: &str| {
+            fs::create_dir_all(spf::root()).unwrap();
+            fs::write(spf::root().join("state.ini"), format!("[State.coat]\n$group_sleeves={value}\n")).unwrap();
+        };
+        choose("1");
+        let preset = preset_create("A", "", None).unwrap();
+        assert_eq!(preset.mods[0].choices["coat"]["$group_sleeves"], 1.);
+        assert_eq!(load_presets(SILVER_PALACE).presets[0], preset);
+        outfits::update("阿芙", &OutfitAction::Save("外出".into())).unwrap();
+
+        choose("0");
+        assert!(!outfits::update("阿芙", &OutfitAction::List).unwrap().list[0].selected);
+        fs::rename(&coat, coat.with_file_name("DISABLED_Coat")).unwrap();
+        let results = preset_activate(&request(&preset.id)).unwrap();
+        assert_eq!((results.enabled, results.next_start, results.states_skipped), (1, 0, 0));
+        assert!(coat.exists() && state().contains("$group_sleeves=1"));
+
+        choose("0");
+        let worn = outfits::update("阿芙", &OutfitAction::Wear("外出".into())).unwrap();
+        assert!(worn.list[0].selected && worn.next_start == 0 && state().contains("$group_sleeves=1"));
+        let _ = fs::remove_file(spf::root().join("state.ini"));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use crate::{
     mods::ModsPage,
     presets::PresetsPage,
     settings::SettingsPage,
+    spf::{CameraPage, DiagnosticsPage as SpfDiagnosticsPage, MotionPage, Spf},
     state::OverlayState,
     window::watch_activation,
 };
@@ -29,9 +30,20 @@ pub enum Page {
     Presets,
     /// Buttons, sliders and keys that loaded Mods declare.
     Controls,
+    /// The free camera and the picture, through SPF.
+    Camera,
+    /// Movements, through SPF.
+    Motion,
     Dlss5,
     Diagnostics,
     Settings,
+}
+
+impl Page {
+    /// SPF is asked while it is open.
+    pub fn is_of_spf(self) -> bool {
+        matches!(self, Self::Camera | Self::Motion | Self::Diagnostics)
+    }
 }
 
 enum Library {
@@ -44,6 +56,10 @@ enum Library {
 struct Pages {
     presets: Option<Entity<PresetsPage>>,
     controls: Option<Entity<ControlsPage>>,
+    spf: Option<Entity<Spf>>,
+    camera: Option<Entity<CameraPage>>,
+    motion: Option<Entity<MotionPage>>,
+    spf_diagnostics: Option<Entity<SpfDiagnosticsPage>>,
     dlss5: Option<Entity<Dlss5Page>>,
     diagnostics: Option<Entity<DiagnosticsPanel>>,
     settings: Option<Entity<SettingsPage>>,
@@ -64,24 +80,24 @@ impl OverlayView {
             let state = state.read(cx);
             let gone = match this.page {
                 Page::Controls => !state.quick().controls,
+                Page::Camera | Page::Motion => !state.has_spf(),
                 Page::Dlss5 => !state.has_dlss(),
                 _ => false,
             };
             if gone && state.settings().is_some() {
-                this.page = Page::Library;
+                this.go(Page::Library, cx);
             }
             cx.notify();
         })
         .detach();
         cx.subscribe_in(&cx.session(), window, |this, _, event: &SessionEvent, window, cx| {
-            if this.page == Page::Diagnostics && !has_efmr(cx) {
-                this.page = Page::Library;
-                cx.notify();
+            if this.page == Page::Diagnostics && !has_efmr(cx) && !this.state.read(cx).has_spf() {
+                this.go(Page::Library, cx);
             }
             if *event == SessionEvent::GameSwitched {
                 this.library = None;
                 this.pages = Pages::default();
-                this.page = Page::Library;
+                this.go(Page::Library, cx);
                 if this.state.read(cx).is_visible() {
                     this.fill(window, cx);
                     rules::hide_side();
@@ -93,6 +109,14 @@ impl OverlayView {
         .detach();
         watch_activation(Pane::Main, window, cx);
         Self { state, focus: cx.focus_handle(), page: Page::default(), library: None, pages: Pages::default() }
+    }
+
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        // The state may be the one that tells about it.
+        let state = self.state.clone();
+        cx.defer(move |cx| state.update(cx, |state, _| state.set_page(page)));
+        cx.notify();
     }
 
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -139,7 +163,7 @@ impl OverlayView {
             page.update(cx, |page, cx| page.suspend(true, cx));
         }
         if matches!(self.page, Page::Controls | Page::Dlss5) {
-            self.page = Page::Library;
+            self.go(Page::Library, cx);
         }
     }
 
@@ -151,12 +175,23 @@ impl OverlayView {
         if let (Page::Controls, Some(controls)) = (page, &self.pages.controls) {
             controls.update(cx, |controls, cx| controls.read(cx));
         }
-        self.page = page;
+        if let Some(spf) = self.pages.spf.clone().filter(|_| page.is_of_spf()) {
+            spf.update(cx, |spf, cx| spf.read(cx));
+        }
+        self.go(page, cx);
         window.focus(&self.focus, cx);
-        cx.notify();
+    }
+
+    /// The connection the pages of SPF share.
+    fn spf(&mut self, cx: &mut Context<Self>) -> Entity<Spf> {
+        let state = self.state.clone();
+        self.pages.spf.get_or_insert_with(|| cx.new(|cx| Spf::new(state, cx))).clone()
     }
 
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if !has_efmr(cx) {
+            return;
+        }
         let panel = self.pages.diagnostics.get_or_insert_with(|| DiagnosticsPanel::shared(cx));
         panel.update(cx, |panel, cx| panel.refresh(cx));
     }
@@ -164,8 +199,7 @@ impl OverlayView {
     /// Escape goes back one step, and from the library to the game.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Library {
-            self.page = Page::Library;
-            cx.notify();
+            self.go(Page::Library, cx);
             return;
         }
         if let Some(Library::Arknights(page)) = &self.library
@@ -186,10 +220,14 @@ impl OverlayView {
         if state.quick().controls {
             items.push(item(Page::Controls, Lucide::SlidersHorizontal, t!("desktop.overlay.pages.controls")));
         }
+        if state.has_spf() {
+            items.push(item(Page::Camera, Lucide::Camera, t!("desktop.overlay.pages.camera")));
+            items.push(item(Page::Motion, Lucide::Music, t!("desktop.overlay.pages.motion")));
+        }
         if state.has_dlss() {
             items.push(item(Page::Dlss5, Lucide::Sparkles, "DLSS 5".into()));
         }
-        if has_efmr(cx) {
+        if has_efmr(cx) || state.has_spf() {
             items.push(item(Page::Diagnostics, Lucide::Activity, t!("desktop.efmr.diagnostics.short")));
         }
         items.push(item(Page::Settings, Lucide::Settings2, t!("desktop.overlay.pages.settings")));
@@ -212,6 +250,21 @@ impl OverlayView {
             }
             Page::Controls => {
                 let page = self.pages.controls.get_or_insert_with(|| cx.new(|cx| ControlsPage::new(state, cx)));
+                page.clone().into_any_element()
+            }
+            Page::Camera => {
+                let spf = self.spf(cx);
+                let page = self.pages.camera.get_or_insert_with(|| cx.new(|cx| CameraPage::new(state, spf, cx)));
+                page.clone().into_any_element()
+            }
+            Page::Motion => {
+                let spf = self.spf(cx);
+                let page = self.pages.motion.get_or_insert_with(|| cx.new(|cx| MotionPage::new(state, spf, cx)));
+                page.clone().into_any_element()
+            }
+            Page::Diagnostics if !has_efmr(cx) => {
+                let spf = self.spf(cx);
+                let page = self.pages.spf_diagnostics.get_or_insert_with(|| cx.new(|cx| SpfDiagnosticsPage::new(state, spf, cx)));
                 page.clone().into_any_element()
             }
             Page::Dlss5 => {

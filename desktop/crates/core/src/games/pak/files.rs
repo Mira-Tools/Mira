@@ -1,10 +1,6 @@
-//! Unreal Engine packages inside a Mod folder: which files belong together, and what each package replaces.
+//! Unreal Engine packages inside a Mod folder: which files belong together.
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-};
+use std::{collections::BTreeMap, fs};
 
 use crate::prelude::*;
 
@@ -21,6 +17,8 @@ pub struct Package {
     /// Relative paths by extension, `.pak` and so on.
     pub files: BTreeMap<&'static str, PathBuf>,
     pub complete: bool,
+    /// The author or another manager switched it off by its name.
+    pub off: bool,
 }
 
 /// The name without the `.disabled` other managers append to switch a package off.
@@ -57,16 +55,41 @@ fn walk(root: &Path, relative: &Path, depth: usize, visit: &mut impl FnMut(PathB
 
 /// The packages of a Mod, in the order of their folders and names.
 pub fn packages(folder: &Path) -> Vec<Package> {
+    find(folder, 0)
+}
+
+/// The packages that go into the game. Of several versions only those that are not switched off, but a Mod that was
+/// switched off as a whole goes by its folder here.
+pub fn in_game(folder: &Path) -> Vec<Package> {
+    let mut packages = packages(folder);
+    packages.retain(|package| package.complete);
+    if packages.iter().any(|package| !package.off) {
+        packages.retain(|package| !package.off);
+    }
+    packages
+}
+
+/// The packages right in a folder, without those below it.
+pub fn loose_packages(folder: &Path) -> Vec<Package> {
+    find(folder, MAX_DEPTH)
+}
+
+fn find(folder: &Path, depth: usize) -> Vec<Package> {
     let mut found: BTreeMap<String, Package> = BTreeMap::new();
-    walk(folder, Path::new(""), 0, &mut |path, name| {
+    walk(folder, Path::new(""), depth, &mut |path, name| {
         let Some((stem, extension)) = split(&name) else { return };
         let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let key = folder.join(stem).to_string_lossy().to_lowercase();
-        found
+        let package = found
             .entry(key)
-            .or_insert_with(|| Package { name: stem.to_owned(), folder, files: BTreeMap::new(), complete: false })
-            .files
-            .insert(extension, path);
+            .or_insert_with(|| Package { name: stem.to_owned(), folder, files: BTreeMap::new(), complete: false, off: true });
+        // Of a file that is there switched on and off, the one switched on counts.
+        if plain_name(&name) == name {
+            package.off = false;
+            package.files.insert(extension, path);
+        } else {
+            package.files.entry(extension).or_insert(path);
+        }
     });
     found
         .into_values()
@@ -84,54 +107,80 @@ pub fn has_packages(folder: &Path) -> bool {
     packages(folder).iter().any(|package| package.complete)
 }
 
-const TOC_MAGIC: &[u8; 16] = b"-==--==--==--==-";
-const EXPORT_BUNDLE: u8 = 1;
-
-/// The asset ids a `.utoc` lists: entries of 12 bytes after its header, the last byte being the kind.
-fn toc_assets(file: &Path) -> Option<Vec<String>> {
-    let mut file = File::open(file).ok()?;
-    let mut header = [0_u8; 32];
-    file.read_exact(&mut header).ok()?;
-    let number = |at: usize| u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
-    let (start, count) = (number(20), number(24));
-    if &header[..16] != TOC_MAGIC || !(32..=4096).contains(&start) || !(1..=1_000_000).contains(&count) {
+/// The package that a file lying among others is part of.
+pub fn package_of(file: &Path) -> Option<Package> {
+    let name = file.file_name()?;
+    if !is_package_file(&name.to_string_lossy()) || !file.is_file() {
         return None;
     }
-    let mut table = vec![0; count as usize * 12];
-    file.seek(SeekFrom::Start(start.into())).ok()?;
-    file.read_exact(&mut table).ok()?;
-    let assets = table.chunks_exact(12).filter(|entry| entry[11] == EXPORT_BUNDLE);
-    Some(assets.map(|entry| crate::support::hash::hex(&entry[..8])).collect())
+    let is_part = |package: &Package| package.files.values().any(|part| part.as_os_str().eq_ignore_ascii_case(name));
+    loose_packages(file.parent()?).into_iter().find(is_part)
 }
 
-/// The ids of the assets a Mod replaces. Two Mods with one in common replace the same asset, and only one shows.
-pub fn assets(folder: &Path) -> Vec<String> {
-    let mut seen = HashSet::new();
-    packages(folder)
-        .iter()
-        .filter(|package| package.complete)
-        .filter_map(|package| toc_assets(&folder.join(package.files.get(".utoc")?)))
-        .flatten()
-        .filter(|id| seen.insert(id.clone()))
-        .collect()
+/// The files to take along with a loose package: its own, and the manifest and pictures its author put beside it. In a
+/// folder with more packages only what has the package's name is surely meant for it.
+pub fn members(file: &Path) -> Option<Vec<PathBuf>> {
+    const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+    let package = package_of(file)?;
+    let folder = file.parent()?;
+    let is_alone = loose_packages(folder).len() == 1;
+    let names = [package.name.to_lowercase(), title(&package.name).to_lowercase()];
+    let mut found: Vec<_> = package.files.values().map(|part| folder.join(part)).collect();
+    walk(folder, Path::new(""), MAX_DEPTH, &mut |path, name| {
+        let name = name.to_lowercase();
+        let (stem, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
+        let is_named = |stem: &str| names.iter().any(|name| name == stem);
+        let belongs = match extension {
+            "ini" if name == "mod.ini" => is_alone && is_manifest(&folder.join(&path)),
+            "ini" => stem.strip_suffix(".spf").is_some_and(|stem| is_alone || is_named(stem)),
+            "json" => is_alone && name == "mod.json",
+            _ if PICTURES.contains(&extension) => {
+                is_named(stem) || is_alone && (stem.starts_with("preview") || stem.starts_with("cover"))
+            }
+            _ => false,
+        };
+        if belongs {
+            found.push(folder.join(path));
+        }
+    });
+    Some(found)
+}
+
+/// Other tools call their scripts `mod.ini` as well.
+fn is_manifest(file: &Path) -> bool {
+    let is_small = fs::metadata(file).is_ok_and(|data| data.len() < 4 << 20);
+    let text = is_small.then(|| fs::read(file).ok()).flatten().unwrap_or_default();
+    String::from_utf8_lossy(&text).lines().any(|line| {
+        line.trim_start_matches('\u{feff}').trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("[mod]"))
+    })
+}
+
+/// The name of a package without what the engine reads from it: `pakchunk99-Alf_Dress_99_P` is `Alf_Dress`.
+pub fn title(name: &str) -> &str {
+    let without_end = |name: &'_ str, end: &str| -> Option<usize> {
+        let at = name.len().checked_sub(end.len()).filter(|at| name.is_char_boundary(*at))?;
+        name[at..].eq_ignore_ascii_case(end).then_some(at)
+    };
+    let mut title = name;
+    if let Some(at) = without_end(title, "_P") {
+        title = &title[..at];
+        title = title.rsplit_once('_').filter(|(_, number)| number.parse::<u32>().is_ok()).map_or(title, |(rest, _)| rest);
+    }
+    for end in ["-WindowsClient", "-WindowsNoEditor", "-Windows"] {
+        title = without_end(title, end).map_or(title, |at| &title[..at]);
+    }
+    if title.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("pakchunk")) {
+        let rest = title[8..].trim_start_matches(|letter: char| letter.is_ascii_digit());
+        title = rest.strip_prefix(['-', '_']).unwrap_or(title);
+    }
+    // Authors put it in front to be loaded last.
+    title = title.strip_prefix("zzz_").unwrap_or(title).trim();
+    if title.is_empty() { name } else { title }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A table with the given asset ids, after a container header entry of the kind every table has.
-    fn toc(ids: &[u64]) -> Vec<u8> {
-        let mut bytes = vec![0; 144];
-        bytes[..16].copy_from_slice(TOC_MAGIC);
-        bytes[20..24].copy_from_slice(&144_u32.to_le_bytes());
-        bytes[24..28].copy_from_slice(&(ids.len() as u32 + 1).to_le_bytes());
-        for (id, kind) in [(99, 6)].into_iter().chain(ids.iter().map(|id| (*id, EXPORT_BUNDLE))) {
-            bytes.extend(id.to_le_bytes());
-            bytes.extend([0, 0, 0, kind]);
-        }
-        bytes
-    }
 
     #[test]
     fn packages_are_grouped_with_their_companions_and_a_lone_pak_is_complete() {
@@ -141,20 +190,69 @@ mod tests {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, contents).unwrap();
         };
+        let folder_of = |name: &str| folder.path().join(name);
         write("mod/Paks/A_P.pak", b"");
-        write("mod/Paks/A_P.utoc", &toc(&[1, 2]));
+        write("mod/Paks/A_P.utoc", b"");
         write("mod/Paks/A_P.UCAS", b"");
         write("mod/B_P.pak.disabled", b"");
+        write("mod/D_P.pak", b"");
+        write("mod/D_P.pak.disabled", b"");
         write("mod/C_P.pak", b"");
-        write("mod/C_P.utoc", &toc(&[3]));
+        write("mod/C_P.utoc", b"");
         write("mod/readme.txt", b"");
         let mut found: Vec<_> =
             packages(&folder.path().join("mod")).into_iter().map(|item| (item.name, item.complete)).collect();
         found.sort();
-        assert_eq!(found, [("A_P".into(), true), ("B_P".into(), true), ("C_P".into(), false)]);
-        assert_eq!(assets(&folder.path().join("mod")), ["0100000000000000", "0200000000000000"]);
+        assert_eq!(found, [("A_P".into(), true), ("B_P".into(), true), ("C_P".into(), false), ("D_P".into(), true)]);
+        let twice = packages(&folder.path().join("mod")).into_iter().find(|package| package.name == "D_P").unwrap();
+        assert_eq!(twice.files[".pak"], Path::new("D_P.pak"));
+        let names = |folder: &str| in_game(&folder_of(folder)).into_iter().map(|item| item.name).collect::<Vec<_>>();
+        assert_eq!(names("mod"), ["D_P", "A_P"], "B is another version and C lacks a file");
+        write("off/E_P.pak.disabled", b"");
+        assert_eq!(names("off"), ["E_P"]);
         write("text/only.txt", b"");
         assert!(!has_packages(&folder.path().join("text")));
         assert_eq!(plain_name("薄荷.pak.Disabled"), "薄荷.pak");
+    }
+
+    #[test]
+    fn a_loose_package_takes_along_only_what_is_meant_for_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let write = |name: &str, text: &str| crate::games::test_files::write(root, name, text);
+        let names = |file: &str| -> Vec<String> {
+            let found = members(&root.join(file)).unwrap_or_default();
+            let mut names: Vec<_> = found.iter().map(|file| file.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        for name in ["one/Coat_99_P.pak", "one/Coat_99_P.utoc", "one/Coat_99_P.ucas", "one/holiday.jpg", "one/setup.exe"] {
+            write(name, "");
+        }
+        for name in ["one/preview.png", "one/coat.webp", "one/sub/preview.png"] {
+            write(name, "");
+        }
+        write("one/mod.ini", "; for SPF\n[Mod] ; x\nid=coat");
+        let all = ["Coat_99_P.pak", "Coat_99_P.ucas", "Coat_99_P.utoc", "coat.webp", "mod.ini", "preview.png"];
+        assert_eq!(names("one/Coat_99_P.ucas"), all);
+        // Whose manifest is it with two packages?
+        write("one/Hat_P.pak", "");
+        assert_eq!(names("one/Coat_99_P.pak"), ["Coat_99_P.pak", "Coat_99_P.ucas", "Coat_99_P.utoc", "coat.webp"]);
+        assert_eq!(names("one/Hat_P.pak"), ["Hat_P.pak"]);
+        assert!(names("one/setup.exe").is_empty() && names("one/missing_P.pak").is_empty());
+    }
+
+    #[test]
+    fn a_title_leaves_out_what_only_the_engine_reads() {
+        for (name, expected) in [
+            ("Alf_99_P", "Alf"),
+            ("zzz_FaessyDefaultBody_1_P", "FaessyDefaultBody"),
+            ("pakchunk51-BenthamRibbon-WindowsClient_51_P", "BenthamRibbon"),
+            ("Coat v2", "Coat v2"),
+            ("99_P", "99"),
+            ("_P", "_P"),
+        ] {
+            assert_eq!(title(name), expected);
+        }
     }
 }

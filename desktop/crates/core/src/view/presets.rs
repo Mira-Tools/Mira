@@ -152,6 +152,9 @@ pub fn result_sentence(preset: &Preset, results: &PresetResults) -> String {
             loaders.map(|(loader, count)| t!("mods.presets.loaderCount", loader = loader, count = count)).collect();
         text += &t!("mods.presets.disabledByLoader", list = list.join(&separator));
     }
+    if results.next_start > 0 {
+        text += &t!("desktop.presets.nextStart", count = results.next_start);
+    }
     if results.states_skipped > 0 {
         text += &t!("mods.presets.statesSkipped", loader = results.states_skipped_loaders.join(&separator));
     }

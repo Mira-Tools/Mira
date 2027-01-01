@@ -197,7 +197,11 @@ fn use_preset(preset: Preset, primary: Option<PresetPrimary>, cx: &mut App) {
                         complete,
                     });
                 });
-                let toast = Toast::new(sentence).key("preset");
+                let toast = match results.next_start {
+                    0 => Toast::new(sentence),
+                    _ => crate::restart::offer(sentence),
+                };
+                let toast = toast.key("preset");
                 let toast = if complete { toast.success() } else { toast.warning() };
                 let failed: Vec<_> = results.errors.iter().take(3).cloned().collect();
                 let toast = if failed.is_empty() { toast } else { toast.detail(failed.join("\n")).sticky() };

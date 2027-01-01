@@ -1,7 +1,9 @@
 //! What is known about a Mod: its title and state, outfit, versions, tags, notes, where it is from.
 
+use std::collections::BTreeSet;
+
 use qaqr_core::{
-    api::mods::{EffMod, Mod},
+    api::mods::{Asset, EffMod, Mod, PakDetails},
     view::sections,
 };
 use qaqr_ui::{
@@ -10,7 +12,7 @@ use qaqr_ui::{
 };
 
 use super::{ModDetails, section_head};
-use crate::mods::{dialogs, menu, say};
+use crate::mods::{assets, dialogs, menu, say};
 
 /// How many characters notes may have.
 const NOTES: usize = 500;
@@ -42,6 +44,9 @@ impl ModDetails {
             badges.push(Badge::new(t!("desktop.mods.pending")).tone(Tone::Warning).icon(Lucide::TriangleAlert));
         } else if state.on {
             badges.push(Badge::new(t!("desktop.mods.on")).tone(Tone::Accent).icon(Lucide::Check));
+        }
+        if item.switches {
+            badges.push(Badge::new(t!("desktop.spf.mods.badge")).icon(Lucide::SlidersHorizontal));
         }
         if item.pinned {
             badges.push(Badge::new(t!("mods.status.pinned")).icon(Lucide::Pin));
@@ -111,6 +116,58 @@ impl ModDetails {
                 )
             })
             .children(self.conflicts(item, cx))
+            .children(self.problems(cx))
+    }
+
+    fn pak(&self) -> Option<&PakDetails> {
+        self.read.as_ref()?.pak.as_ref()
+    }
+
+    /// A button that opens a list of assets, which are put together only then.
+    fn show(
+        id: &'static str,
+        title: String,
+        assets: fn(&Self, &Mod) -> Vec<Asset>,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        Button::new(id, t!("desktop.pakContents.show")).small().ghost().on_click(cx.listener(move |this, _, window, cx| {
+            let Some(item) = this.mods.read(cx).selected().cloned() else { return };
+            assets::open(title.clone(), item.display_name.clone(), assets(this, &item), window, cx);
+        }))
+    }
+
+    /// What keeps the packages of a Mod from showing in the game as they should.
+    fn problems(&self, cx: &mut Context<Self>) -> Vec<Notice> {
+        let Some(pak) = self.pak() else { return Vec::new() };
+        let names = |names: &[String]| names.join(&t!("common.listSeparator"));
+        let warning = |text: String| Notice::new(Tone::Warning, text);
+        let mut found = Vec::new();
+        if !pak.incomplete.is_empty() {
+            found.push(warning(t!("desktop.pakContents.incomplete", names = names(&pak.incomplete))));
+        }
+        if let Some(game) = pak.game.filter(|game| game.is_doubtful()) {
+            let text = match game.before {
+                Some(before) if game.found > 0 => t!("desktop.pakContents.fewer", before = before, found = game.found),
+                _ => t!("desktop.pakContents.gone"),
+            };
+            found.push(warning(text).title(t!("desktop.pakContents.outdatedTitle")));
+        }
+        if !pak.doubled.is_empty() {
+            let packages: BTreeSet<_> = pak.doubled.iter().flat_map(|doubled| &doubled.packages).cloned().collect();
+            let text = t!("desktop.pakContents.doubled", names = names(&packages.into_iter().collect::<Vec<_>>()));
+            let shared = |this: &Self, _: &Mod| {
+                this.pak().iter().flat_map(|pak| &pak.doubled).flat_map(|doubled| doubled.assets.clone()).collect()
+            };
+            let show = Self::show("doubled", t!("desktop.pakContents.sharedTitle"), shared, cx);
+            found.push(warning(text).title(t!("desktop.pakContents.doubledTitle")).action(show));
+        }
+        if !pak.notes.is_empty() {
+            found.push(warning(pak.notes.join("\n")).title(t!("desktop.pakContents.spf.title")));
+        }
+        if !pak.unreadable.is_empty() {
+            found.push(Notice::new(Tone::Info, t!("desktop.pakContents.unreadable", names = names(&pak.unreadable))));
+        }
+        found
     }
 
     /// The Mods this one overlaps while it is on or waits.
@@ -121,14 +178,17 @@ impl ModDetails {
             return None;
         }
         let others = mods.overlapped(item);
-        let assets: usize = item.conflicts.iter().filter_map(|conflict| conflict.assets).sum();
-        let text = if assets > 0 {
-            t!("mods.conflicts.sharedAssets", mods = others, count = assets)
+        let title = t!(if state.pending { "mods.conflicts.awaitingConfirmation" } else { "desktop.mods.conflict" });
+        let mut shared = item.conflicts.iter().flat_map(|conflict| &conflict.shared).peekable();
+        let notice = if shared.peek().is_none() {
+            Notice::new(Tone::Warning, t!("mods.conflicts.hashConflictHint", map = others))
         } else {
-            t!("mods.conflicts.hashConflictHint", map = others)
+            let kinds = assets::summary(shared);
+            let shared = |_: &Self, item: &Mod| item.conflicts.iter().flat_map(|conflict| conflict.shared.clone()).collect();
+            Notice::new(Tone::Warning, t!("desktop.pakContents.sharedWith", mods = others, kinds = kinds))
+                .action(Self::show("shared", t!("desktop.pakContents.sharedTitle"), shared, cx))
         };
-        let notice = Notice::new(Tone::Warning, text);
-        Some(notice.title(t!(if state.pending { "mods.conflicts.awaitingConfirmation" } else { "desktop.mods.conflict" })))
+        Some(notice.title(title))
     }
 
     /// The outfit a Mod is sorted under, and its versions.
@@ -139,7 +199,11 @@ impl ModDetails {
         let outfit = outfit.or_else(|| mods.sections().first()).filter(|_| !item.companion && mods.sections().len() > 1);
         let outfit = outfit.map(sections::name);
         let collection = mods.collection_of(&item.name);
-        if outfit.is_none() && collection.is_none() {
+        let contents = self.pak().filter(|pak| !pak.assets.is_empty()).map(|pak| {
+            let matched = pak.game.map(|game| t!("desktop.pakContents.matched", total = game.total, found = game.found));
+            (assets::summary(&pak.assets), matched)
+        });
+        if outfit.is_none() && collection.is_none() && contents.is_none() {
             return None;
         }
         let busy = mods.is_section_busy();
@@ -184,6 +248,19 @@ impl ModDetails {
                             .items_start()
                             .child(label(t!("mods.collections.versionHeading")).pt(px(4.)))
                             .child(versions),
+                    )
+                })
+                .when_some(contents, |place, (kinds, matched)| {
+                    let all = |this: &Self, _: &Mod| this.pak().map(|pak| pak.assets.clone()).unwrap_or_default();
+                    let matched = matched.map(|text| div().text_size(text::SMALL).text_color(tokens.fg3).child(text));
+                    let words = div().flex_1().min_w_0().pt(px(4.)).line_height(px(20.)).text_color(tokens.fg2);
+                    place.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .child(label(t!("desktop.pakContents.title")).pt(px(4.)))
+                            .child(words.child(kinds).children(matched))
+                            .child(Self::show("contents", t!("desktop.pakContents.listTitle"), all, cx)),
                     )
                 }),
         )

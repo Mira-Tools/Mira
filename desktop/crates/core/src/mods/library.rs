@@ -36,8 +36,8 @@ use crate::{
             self,
             appearance::{AppearanceScope, ContentType},
         },
-        definitions::{self, ARKNIGHTS, DISABLED_PREFIX},
-        pak::{self, spf::manifest},
+        definitions::{self, ARKNIGHTS, DISABLED_PREFIX, SILVER_PALACE},
+        pak::{self, PakDetails, spf::manifest},
         settings::{self, AddedTimes},
     },
     overlay::helper,
@@ -92,6 +92,8 @@ pub struct Mod {
     pub eff: Option<EffMod>,
     /// An Unreal package, which has no scripts.
     pub pak: bool,
+    /// It has a manifest for SPF, which gives it switches in the game.
+    pub switches: bool,
     pub appearance_section_id: String,
     /// Arknights: what the version holds, by part.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,6 +140,9 @@ pub struct ModDetails {
     pub gallery: Gallery,
     pub preview: Option<ImageSource>,
     pub hotkey_groups: Vec<HotkeyGroup>,
+    /// What the Unreal packages of the Mod hold, where Mods are packages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pak: Option<PakDetails>,
 }
 
 /// Where a Mod is and how its pictures are read.
@@ -263,6 +268,7 @@ impl Page<'_> {
             loader: self.fields.loader.as_ref().map(|(id, _)| id.clone()),
             loader_label: self.fields.loader.as_ref().map(|(_, label)| label.clone()),
             pak: self.fields.pak,
+            switches: self.fields.pak && self.game_id == SILVER_PALACE && manifest::is_used_by(&folder.path),
             appearance_section_id,
             import_issue: scope.as_ref().and_then(|_| store::text(&owner, IMPORT_ISSUE).ok().flatten()),
             package_name: split["source"].as_str().filter(|name| !name.is_empty()).map(str::to_owned),
@@ -423,9 +429,11 @@ pub fn mod_details(character_name: &str, mod_name: &str, refresh: bool, game_id:
     let preview = gallery.selected_image().cloned();
     // Another loader binds its own keys; the page shows them from the Mod. Packages have none, but SPF does.
     if found.companion.is_some() || definitions::is_pak_game(&game_id) {
-        let is_spf = found.companion.is_none() && game_id == definitions::SILVER_PALACE;
+        let is_spf = found.companion.is_none() && game_id == SILVER_PALACE;
         let hotkey_groups = if is_spf { manifest::hotkey_groups(&found.path, mod_name) } else { Vec::new() };
-        return Ok(ModDetails { gallery, preview, hotkey_groups });
+        let is_pak = found.companion.is_none() && definitions::is_pak_game(&game_id);
+        let pak = is_pak.then(|| pak::details(&game_id, &found.path));
+        return Ok(ModDetails { gallery, preview, hotkey_groups, pak });
     }
     let preview = preview.or_else(|| old_preview(&character_key, mod_name));
     // The scripts are read again whenever the details open.
@@ -433,7 +441,7 @@ pub fn mod_details(character_name: &str, mod_name: &str, refresh: bool, game_id:
     if refresh {
         hotkeys::notify_hotkeys_changed(&game_id, character_name, mod_name);
     }
-    Ok(ModDetails { gallery, preview, hotkey_groups })
+    Ok(ModDetails { gallery, preview, hotkey_groups, pak: None })
 }
 
 /// A picture the first managers kept in the profile, by the Mod's name.

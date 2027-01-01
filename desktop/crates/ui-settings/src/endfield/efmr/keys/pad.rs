@@ -3,79 +3,29 @@
 use std::sync::Arc;
 
 use qaqr_core::{
-    api::endfield::{CameraField, CameraPad, KeyRow, KeySubject, PadField, efmr_camera_pad::BUTTONS},
-    view::efmr_keys::{KeyList, VisibleKeys, pad_button_name},
+    api::endfield::{CameraField, CameraPad, KeyRow, KeySubject, PadField},
+    view::efmr_keys::{KeyList, VisibleKeys},
 };
 use qaqr_ui::prelude::*;
 
 use super::{
     KeysPage,
-    controller::Input,
-    gamepad::{Gamepad, action_name, action_of, input_name},
+    gamepad::{Gamepad, action_name, chord_picker, pad_menu},
     text,
 };
 
 impl KeysPage {
+    /// Changes buttons from outside of the page's own listeners.
+    fn rebinds(view: WeakEntity<Self>) -> impl Fn(Vec<(PadField, String)>, &mut App) + Clone + 'static {
+        move |changes, cx| {
+            let _ = view.update(cx, |page, cx| page.rebind(changes, cx));
+        }
+    }
+
     fn rebind(&mut self, changes: Vec<(PadField, String)>, cx: &mut Context<Self>) {
         let changes = changes.into_iter().map(|(field, value)| (CameraField::Pad(field), value.as_str().into()));
         let changes: Vec<(CameraField, qaqr_core::api::endfield::CameraValue)> = changes.collect();
-        self.efmr.update(cx, |efmr, cx| efmr.set_camera(changes, cx));
-    }
-
-    /// What an input can do. An action that another input has changes places with this one's.
-    fn pad_menu(pad: &CameraPad, input: Input, cx: &mut Context<Self>) -> Menu {
-        let (name, stick) = match input {
-            Input::Button(name) => (name, false),
-            Input::Stick(name) => (name, true),
-        };
-        let current = action_of(pad, input);
-        let fields =
-            PadField::ALL.into_iter().filter(|field| *field != PadField::PadChord && field.is_stick() == stick);
-        let mut menu = Menu::new().title(input_name(input));
-        for field in fields {
-            let value = pad.get(field);
-            let place = match value {
-                "off" => text("off"),
-                _ if stick => input_name(Input::Stick(if value == "left" { "left" } else { "right" })),
-                _ => pad_button_name(value),
-            };
-            let changes = pad.change(field, name);
-            let chosen = current == Some(field);
-            menu = menu.item(
-                MenuItem::choice(action_name(field), chosen)
-                    .trailing(if chosen { String::new() } else { place })
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        if !chosen {
-                            page.rebind(changes.clone(), cx);
-                        }
-                    })),
-            );
-        }
-        if let Some(field) = current {
-            menu = menu.separator().item(
-                MenuItem::new(text("unbind"))
-                    .icon(Lucide::CircleOff)
-                    .on_click(cx.listener(move |page, _, _, cx| page.rebind(vec![(field, "off".into())], cx))),
-            );
-        }
-        menu
-    }
-
-    /// One of the two buttons of the chord.
-    fn chord_part(pad: &CameraPad, index: usize, locked: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chord = pad.get(PadField::PadChord).to_owned();
-        let parts: Vec<String> = chord.split('+').map(str::to_owned).collect();
-        let (own, other) =
-            (parts.get(index).cloned().unwrap_or_default(), parts.get(1 - index).cloned().unwrap_or_default());
-        BUTTONS
-            .into_iter()
-            .fold(Select::new(("chord", index), own).small().width(px(96.)).locked(locked), |select, button| {
-                select.option(button.to_owned(), pad_button_name(button)).disabled(button == other)
-            })
-            .on_change(cx.listener(move |page, button: &String, _, cx| {
-                let pair = if index == 0 { [button.clone(), other.clone()] } else { [other.clone(), button.clone()] };
-                page.rebind(vec![(PadField::PadChord, pair.join("+"))], cx);
-            }))
+        self.efmr.update(cx, |efmr, cx| efmr.change_camera(changes, cx));
     }
 
     pub(super) fn gamepad(
@@ -106,11 +56,8 @@ impl KeysPage {
         if saved.is_some() && !locked {
             let (view, pad) = (cx.weak_entity(), shown.clone());
             picture = picture.on_pick(move |input, position, window, cx| {
-                let (view, pad) = (view.clone(), pad.clone());
-                let build = move |_: &mut Window, cx: &mut App| {
-                    view.update(cx, |_, cx| Self::pad_menu(&pad, input, cx)).unwrap_or_default()
-                };
-                open_menu_at(position, build, window, cx);
+                let (rebind, pad) = (Self::rebinds(view.clone()), pad.clone());
+                open_menu_at(position, move |_, _| pad_menu(&pad, input, rebind.clone()), window, cx);
             });
         }
         let mut group = SettingGroup::new(text("sources.cameraPad"));
@@ -137,15 +84,7 @@ impl KeysPage {
                 }
             }
         }
-        let chord = saved.as_ref().map(|pad| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(Self::chord_part(pad, 0, locked, cx))
-                .child("+")
-                .child(Self::chord_part(pad, 1, locked, cx))
-        });
+        let chord = saved.as_ref().map(|pad| chord_picker(pad, locked, Self::rebinds(cx.weak_entity())));
         let switch = switch.map(|row| {
             let mut element = SettingRow::new("pad-switch", list.title(row).into_owned())
                 .description(t!("desktop.gamepad.switchHint"));
@@ -154,7 +93,7 @@ impl KeysPage {
             }
             element.control(Switch::new("pad-switch", on).disabled(locked).on_change(cx.listener(
                 |page, on: &bool, _, cx| {
-                    page.efmr.update(cx, |efmr, cx| efmr.set_camera([(CameraField::PadToggle, *on)], cx));
+                    page.efmr.update(cx, |efmr, cx| efmr.change_camera([(CameraField::PadToggle, *on)], cx));
                 },
             )))
         });

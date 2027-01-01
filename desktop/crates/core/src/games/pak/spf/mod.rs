@@ -4,19 +4,38 @@
 //! a file in the game's folder tells it where they are, and goes with the Mods when the run ends
 //! (`native/spf/docs/control-pipe.md`).
 
+pub mod camera;
+pub mod choices;
 pub mod control;
+mod ini;
+pub mod key;
+pub mod keys;
 pub mod manifest;
+pub mod motion;
+pub mod page;
+pub mod pipe;
+pub(crate) mod running;
+pub mod said;
+pub mod settings;
+pub mod state;
+pub mod tools;
 
 use std::fs;
 
+use self::settings::{Applied, SpfField, SpfFile, SpfSettings, SpfValue};
 use super::aurora;
 use crate::{
     games::{
         controllers::{self, ForSpf},
         definitions::SILVER_PALACE,
-        importer_launch::set_ini_value,
-        settings,
+        endfield::{
+            control_pipe::{Control, ControlError},
+            native_camera::{CameraField, CameraSettings, CameraValue},
+            runtime_version::{Version, older_than},
+        },
+        settings as games,
     },
+    i18n,
     install::{
         component_packages::{Component, active_package, component_package},
         component_updates::PackageUpdates,
@@ -31,10 +50,13 @@ pub(super) const STATUS_FILE: &str = "runtime-status.json";
 pub(super) const MODULE: &str = "SPF.asi";
 /// Answers the game with the controller that `controllers` reads (`native/spf/docs/gamepad.md`).
 const GAMEPAD: &str = "xinput1_4.dll";
-const SETTINGS: &str = "spf.ini";
 /// What Aurora calls the game.
 const AURORA: &str = "sp";
 const MODE: &str = "spfMode";
+/// SPF's panel speaks the language of this program.
+const FOLLOWS_LANGUAGE: &str = "spfFollowsLanguage";
+/// The first SPF that has the camera, the movements and the other settings of its features.
+pub(crate) const FEATURES_SINCE: Version = [1, 0, 6, 3];
 
 /// Its settings, saved states and log.
 pub(crate) fn root() -> PathBuf {
@@ -45,7 +67,7 @@ pub(crate) fn root() -> PathBuf {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SpfMode {
-    /// When an enabled Mod is made for it, or a controller is read for the game.
+    /// When an enabled Mod is made for it, a controller is read for the game, or one of its own features was set up.
     #[default]
     Auto,
     Always,
@@ -62,31 +84,6 @@ impl SpfMode {
     }
 }
 
-/// A switch of SPF's own that is on unless its settings say otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SpfOption {
-    HideUid,
-    /// Characters do not fade when the camera comes close.
-    KeepClose,
-}
-
-impl SpfOption {
-    const fn key(self) -> &'static str {
-        match self {
-            Self::HideUid => "hide_uid",
-            Self::KeepClose => "disable_camera_fade",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpfOptions {
-    pub hide_uid: bool,
-    pub keep_close: bool,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SpfStatus {
@@ -95,6 +92,8 @@ pub struct SpfStatus {
     pub needed: bool,
     /// A controller goes through it.
     pub controller: bool,
+    /// The player set something of its camera, picture or movements.
+    pub features: bool,
     pub version: Option<String>,
     /// The short source commit.
     pub build: Option<String>,
@@ -103,57 +102,127 @@ pub struct SpfStatus {
     pub updates: PackageUpdates,
     /// It is in the running game.
     pub running: bool,
-    /// Nothing before its first run, which writes them.
-    pub options: Option<SpfOptions>,
+    /// The build for the next start is from before the settings of the camera, the picture, movements and the rest.
+    /// They can be set and take effect with an update.
+    pub old: bool,
     pub folder: PathBuf,
 }
 
 pub fn mode() -> SpfMode {
-    let saved = settings::game(SILVER_PALACE).map(|game| game.text(MODE)).unwrap_or_default();
+    let saved = games::game(SILVER_PALACE).map(|game| game.text(MODE)).unwrap_or_default();
     serde_json::from_value(saved.into()).unwrap_or_default()
 }
 
 pub fn set_mode(mode: SpfMode) -> Result<()> {
-    settings::update_game(SILVER_PALACE, |game| game.set(MODE, mode.name())).map(drop)
+    games::update_game(SILVER_PALACE, |game| game.set(MODE, mode.name())).map(drop)
 }
 
-fn option(text: &str, option: SpfOption) -> bool {
-    let mut own = false;
-    let value = text.lines().map(str::trim).filter_map(|line| {
-        if line.starts_with('[') {
-            own = line.to_ascii_lowercase().starts_with("[runtime]");
-        }
-        let (key, value) = line.split_once('=').filter(|_| own)?;
-        key.trim().eq_ignore_ascii_case(option.key()).then(|| value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase())
-    });
-    !matches!(value.last().as_deref(), Some("false" | "0" | "no" | "off"))
+/// What was saved, and what the running game has of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved<T> {
+    pub settings: T,
+    pub applied: Applied,
 }
 
-/// A running game takes it over by itself.
-pub fn set_option(which: SpfOption, on: bool) -> Result<()> {
-    let file = root().join(SETTINGS);
-    let text = fs::read(&file).with_context(|| t!("desktop.spf.options.firstRun"))?;
-    let changed = set_ini_value(&text, "Runtime", which.key(), if on { "true" } else { "false" });
-    json_store::write_text(&file, &String::from_utf8_lossy(&changed))
+fn saved<T>(settings: T) -> Saved<T> {
+    Saved { settings, applied: settings::hand_over(&control()) }
+}
+
+/// SPF of the running game. It says itself when it is not there.
+pub fn control() -> Control {
+    Control::new(&control::SPEC, root())
+}
+
+/// Changes settings, with or without the game. `None` goes back to SPF's own.
+pub fn set(changes: &[(SpfField, Option<SpfValue>)]) -> Result<Saved<SpfSettings>> {
+    if changes.iter().any(|(field, _)| *field == SpfField::Language) {
+        games::update_game(SILVER_PALACE, |game| game.set(FOLLOWS_LANGUAGE, false))?;
+    }
+    settings::write(&root(), changes)?;
+    Ok(saved(settings::read(&root())))
+}
+
+pub fn set_camera(changes: &[(CameraField, CameraValue)]) -> Result<Saved<CameraSettings>> {
+    camera::write(&root(), changes)?;
+    Ok(saved(camera::read(&root())))
+}
+
+/// Whether the panel speaks the language of this program. It does until a language was chosen, here or in the panel.
+pub fn follows_language() -> bool {
+    let chosen = settings::read(&root()).word(SpfField::Language);
+    let own = games::game(SILVER_PALACE).and_then(|game| game.0.get(FOLLOWS_LANGUAGE).and_then(Value::as_bool));
+    own.unwrap_or(chosen.is_empty() || chosen.eq_ignore_ascii_case("auto"))
+}
+
+/// Whether the camera, the picture or movements were set to something else than they are at first.
+fn features_in_use(root: &Path) -> bool {
+    let settings = settings::read(root);
+    let set = |field: &&SpfField| {
+        let is_feature = matches!(field.file(), SpfFile::View | SpfFile::Motion);
+        is_feature && settings.saved(**field).is_some_and(|value| *value != field.default_value())
+    };
+    SpfField::ALL.iter().find(set).is_some() || camera::is_set_up(root)
+}
+
+fn own_language() -> &'static str {
+    if i18n::language().starts_with("zh") { "zh" } else { "en" }
+}
+
+pub fn follow_language() -> Result<Saved<SpfSettings>> {
+    games::update_game(SILVER_PALACE, |game| game.set(FOLLOWS_LANGUAGE, true))?;
+    settings::write(&root(), &[(SpfField::Language, Some(own_language().into()))])?;
+    Ok(saved(settings::read(&root())))
+}
+
+/// Whether the panel is light, which SPF keeps in memory while the game runs.
+pub fn set_light_panel(light: bool) -> Result<()> {
+    ensure!(!control().is_running(), t!("desktop.spf.panel.themeRunning"));
+    state::set_light_panel(&root(), light)
+}
+
+/// Gives these Mods, or all of them, the author's own values again. Changed keys stay. The answer is how many had others.
+pub fn forget(ids: Option<&[String]>) -> Result<usize> {
+    let control = control();
+    if !control.is_running() {
+        return state::forget(&root(), ids);
+    }
+    let unknown = |error: ControlError| match error.remote() {
+        Some("unknown_command") => Error::msg(t!("desktop.spf.updateForReset")),
+        _ => error.into(),
+    };
+    let Some(ids) = ids else {
+        let status = control.status()?;
+        pipe::reset(&control, status.generation.unwrap_or_default(), None).map_err(unknown)?;
+        return Ok(status.mods.unwrap_or_default() as usize);
+    };
+    for id in ids {
+        let (generation, program) = keys::program(&control, id)?;
+        pipe::reset(&control, generation, Some(program)).map_err(unknown)?;
+    }
+    Ok(ids.len())
+}
+
+/// What the player chose in the Mods of a folder.
+pub fn saved_of(folder: &Path) -> Vec<state::SavedMod> {
+    let state = state::read(&root());
+    manifest::declared(folder).iter().filter_map(|declared| state.get(&declared.id).cloned()).collect()
 }
 
 pub(super) fn status(mods: &[PathBuf]) -> SpfStatus {
     let package = active_package(Component::Spf);
     let version = package.as_ref().ok().and_then(|(bundle, _)| bundle.manifest.version.clone());
-    let options = fs::read(root().join(SETTINGS)).ok().map(|bytes| {
-        let text = String::from_utf8_lossy(&bytes);
-        SpfOptions { hide_uid: option(&text, SpfOption::HideUid), keep_close: option(&text, SpfOption::KeepClose) }
-    });
     SpfStatus {
         mode: mode(),
         needed: mods.iter().any(|folder| manifest::is_used_by(folder)),
         controller: controllers::for_spf().is_some(),
+        features: features_in_use(&root()),
         updates: component_package(Component::Spf).state(version.as_deref()),
         build: package.as_ref().ok().map(|(bundle, _)| bundle.manifest.build()),
         error: package.err().map(|error| error.to_string()),
         running: control::SPEC.game_process(&root()).is_some(),
+        old: older_than(version.as_deref(), FEATURES_SINCE),
         version,
-        options,
         folder: root(),
     }
 }
@@ -178,7 +247,7 @@ pub fn update() -> Result<String> {
     let held = active_package(Component::Spf).ok().and_then(|(bundle, _)| bundle.manifest.version);
     let installed = component_package(Component::Spf).update(held.as_deref())?;
     COMPONENTS_CHANGED.emit(ComponentsChanged { game_id: SILVER_PALACE.into(), source: Some(ComponentSource::Spf) });
-    settings::notify_games_changed();
+    games::notify_games_changed();
     Ok(installed.version)
 }
 
@@ -249,17 +318,29 @@ pub(super) fn attach(aurora_mods: &Path, mods: &[PathBuf]) -> Option<String> {
     detach(aurora_mods);
     let controller = controllers::for_spf();
     let wanted = match mode() {
-        SpfMode::Auto => controller.is_some() || mods.iter().any(|folder| manifest::is_used_by(folder)),
+        SpfMode::Auto => {
+            controller.is_some() || features_in_use(&root()) || mods.iter().any(|folder| manifest::is_used_by(folder))
+        }
         SpfMode::Always => true,
         SpfMode::Off => false,
     };
     if !wanted {
         return None;
     }
+    if let Err(error) = choices::settle(&root()) {
+        warn!("[SPF] Choices for this start are left for the next: {error:#}");
+    }
     let load = || {
         let (bundle, _) = active_package(Component::Spf)?;
         let module = bundle.files.get(MODULE).context(MODULE)?;
         fs::create_dir_all(root())?;
+        // Without its file SPF takes this for its first run and brings its own Mods along.
+        if root().join(SpfFile::Main.name()).exists()
+            && follows_language()
+            && let Err(error) = settings::write(&root(), &[(SpfField::Language, Some(own_language().into()))])
+        {
+            warn!("[SPF] The panel keeps its language: {error:#}");
+        }
         let gamepad = controller.zip(bundle.files.get(GAMEPAD));
         // The driver stands in for it, so the Mods still get their switches.
         let options = gamepad.map_or(Ok(vec![]), |(wanted, module)| controller_options(module, wanted));
@@ -348,6 +429,13 @@ mod tests {
 
         assert_eq!(attach(&game, &[plain.clone(), coat.clone()]), None);
         assert_eq!(listed(), [json!(package.join("SPF.asi"))]);
+        detach(&game);
+        fs::write(root().join("view.ini"), "[picture]\nbloom=game\n[camera]\n").unwrap();
+        assert_eq!((attach(&game, &[]), listed().len()), (None, 0));
+        fs::write(root().join("view.ini"), "[camera]\nmove_speed=8\n").unwrap();
+        assert_eq!((attach(&game, &[]), listed().len()), (None, 1));
+        fs::remove_file(root().join("view.ini")).unwrap();
+        attach(&game, &[plain.clone(), coat.clone()]);
         let text = fs::read_to_string(link(&game)).unwrap();
         assert_eq!(text.lines().skip(1).collect::<Vec<_>>(), [&root().to_string_lossy(), &coat.to_string_lossy()]);
         assert!(relink(&game, &[plain]).unwrap());
@@ -385,14 +473,5 @@ mod tests {
         assert_eq!(on, [gamepad.clone(), "icons=playstation".into()]);
         assert_eq!((plain_pictures, steam, off), (vec![gamepad.clone()], vec![gamepad], vec![]));
         assert_eq!(fs::read(root().join(GAMEPAD)).unwrap(), b"gamepad");
-    }
-
-    #[test]
-    fn options_are_on_unless_the_settings_say_otherwise() {
-        let text = "[UI]\nhide_uid=false\n[Runtime]\n; hide_uid=false\nhide_uid = true ; note\ndisable_camera_fade=False\n";
-        assert_eq!((option(text, SpfOption::HideUid), option(text, SpfOption::KeepClose)), (true, false));
-        assert!(option("", SpfOption::KeepClose));
-        let changed = set_ini_value(text.as_bytes(), "Runtime", SpfOption::HideUid.key(), "false");
-        assert!(!option(&String::from_utf8(changed).unwrap(), SpfOption::HideUid));
     }
 }

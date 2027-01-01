@@ -385,6 +385,9 @@ fn badges(item: &Mod, collection: Option<&Collection>, state: SwitchState, tell_
     if let Some(collection) = collection {
         badges.push(Badge::new(collection.variants.len().to_string()).icon(Lucide::Layers));
     }
+    if item.switches {
+        badges.push(Badge::mark(Lucide::SlidersHorizontal, t!("desktop.spf.mods.badge")));
+    }
     if item.pinned {
         badges.push(Badge::mark(Lucide::Pin, t!("mods.status.pinned")));
     }

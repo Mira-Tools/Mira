@@ -5,7 +5,10 @@
 
 use std::{fs, io, time::Duration};
 
-use super::files::{packages, plain_name};
+use super::{
+    check::raised,
+    files::{self, Package, plain_name},
+};
 use crate::{json_store, prelude::*};
 
 const RECORD: &str = "deployment.json";
@@ -13,11 +16,13 @@ const RECORD: &str = "deployment.json";
 pub const TARGET_TAKEN: &str = "PAK_TARGET_TAKEN";
 
 /// A Mod to put into the game.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeployedMod {
     pub character: String,
     pub name: String,
     pub path: PathBuf,
+    /// How many places its packages go up in the order of loading. Only their names in the game's folder change.
+    pub lift: u32,
 }
 
 /// What is in the game, written before anything is put there.
@@ -36,6 +41,13 @@ pub struct Deployed {
     pub files: usize,
     /// The names of Mods that were left out in whole or in part, for packages that are not complete.
     pub skipped: Vec<String>,
+}
+
+/// The files of a package keep a name in common.
+fn name_in_game(package: &Package, file: &Path, lift: u32) -> String {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let extension = plain_name(&name).rsplit_once('.').map_or("", |(_, extension)| extension);
+    if lift == 0 { plain_name(&name).to_owned() } else { format!("{}.{extension}", raised(&package.name, lift)) }
 }
 
 fn is_real_folder(path: &Path) -> bool {
@@ -88,6 +100,11 @@ impl Deployment {
         self.state.join(RECORD)
     }
 
+    /// The name of the manager's folder among those of others.
+    pub fn folder_name(&self) -> &'static str {
+        self.folder.last().copied().unwrap_or_default()
+    }
+
     pub fn read(&self) -> Option<Record> {
         json_store::read(&self.record()).ok()
     }
@@ -134,16 +151,17 @@ impl Deployment {
         json_store::write_pretty(&self.record(), &record)?;
         let mut skipped = Vec::new();
         for item in mods {
-            let found = packages(&item.path);
-            if found.is_empty() || found.iter().any(|package| !package.complete) {
+            let found = files::in_game(&item.path);
+            if found.is_empty() || files::packages(&item.path).iter().any(|package| !package.complete) {
                 skipped.push(item.name.clone());
             }
             let base = target.join(format!("{} - {}", item.character, item.name));
-            for relative in found.iter().filter(|package| package.complete).flat_map(|package| package.files.values()) {
-                let name = relative.file_name().unwrap_or_default().to_string_lossy();
-                place(&item.path.join(relative), &base.join(relative.with_file_name(plain_name(&name))))
-                    .with_context(|| relative.display().to_string())?;
-                record.files += 1;
+            for package in &found {
+                for relative in package.files.values() {
+                    let target = base.join(relative.with_file_name(name_in_game(package, relative, item.lift)));
+                    place(&item.path.join(relative), &target).with_context(|| relative.display().to_string())?;
+                    record.files += 1;
+                }
             }
         }
         json_store::write_pretty(&self.record(), &record)?;
@@ -165,7 +183,8 @@ mod tests {
         write(root, "game/Paks/base.pak", "");
         write(root, "game/Paks/MOD/mine.pak", "");
         write(root, "lib/Mint/Dress/x_P.pak", "one");
-        write(root, "lib/Mint/Dress/sub/y_P.pak.disabled", "two");
+        write(root, "lib/Mint/Dress/sub/y_P.pak", "two");
+        write(root, "lib/Mint/Dress/sub/z_P.pak.disabled", "another version");
         write(root, "lib/Mint/Dress/preview.png", "");
         write(root, "lib/Mint/Broken/z_P.pak", "");
         write(root, "lib/Mint/Broken/z_P.ucas", "");
@@ -174,6 +193,7 @@ mod tests {
             character: "Mint".into(),
             name: name.into(),
             path: root.join("lib/Mint").join(name),
+            lift: 0,
         });
         let result = deployment.deploy(&root.join(r"game\Paks"), &mods).unwrap();
         assert_eq!(result, Deployed { files: 2, skipped: vec!["Broken".into()] });
@@ -185,6 +205,20 @@ mod tests {
         assert_eq!(Deployment::new(root.join("state"), FOLDER).clear().unwrap(), 2);
         assert_eq!(list(&root.join("game")), ["Paks", "Paks/MOD", "Paks/MOD/mine.pak", "Paks/base.pak"]);
         assert_eq!(fs::read_to_string(root.join("lib/Mint/Dress/x_P.pak")).unwrap(), "one");
+    }
+
+    #[test]
+    fn a_mod_goes_above_the_updates_of_the_game_with_its_packages_in_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        for name in ["Base_P.pak", "Base_P.utoc", "Base_P.ucas", "More_2_P.pak", "plain.pak"] {
+            write(root, &format!("lib/Coat/{name}"), "");
+        }
+        let item = DeployedMod { character: "Mint".into(), name: "Coat".into(), path: root.join("lib/Coat"), lift: 34 };
+        Deployment::new(root.join("state"), FOLDER).deploy(&root.join(r"game\Paks"), &[item]).unwrap();
+        let expected = ["Base_34_P.pak", "Base_34_P.ucas", "Base_34_P.utoc", "More_36_P.pak", "plain.pak"];
+        assert_eq!(list(&root.join("game/Paks/MOD/QAQR/Mint - Coat")), expected);
+        assert!(root.join("lib/Coat/Base_P.pak").exists());
     }
 
     #[test]

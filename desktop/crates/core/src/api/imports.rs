@@ -83,6 +83,8 @@ pub fn batch_select_files(options: SelectFilesOptions) -> Result<Option<Vec<Impo
         extensions.extend(["ab", "bundle", "unity3d"]);
     } else if settings::active_game_id() == definitions::ENDFIELD {
         extensions.push("bem");
+    } else if definitions::is_pak_game(&settings::active_game_id()) {
+        extensions.extend(["pak", "utoc", "ucas"]);
     }
     let files = dialogs::pick_files(&dialogs::PickOptions {
         title: or(options.title, "backend.imports.batch.chooseModFiles"),

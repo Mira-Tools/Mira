@@ -12,6 +12,7 @@ use crate::{
     games::{
         arknights::appearance::{AppearanceScope, inspect_appearances},
         definitions::ARKNIGHTS,
+        pak::subject::{self, DEFAULT_OUTFIT, Subject},
     },
     prelude::*,
 };
@@ -73,7 +74,8 @@ pub struct SectionQuery<'a> {
     pub resource_section: Option<&'a str>,
 }
 
-/// The section of a Mod: the one asked for, the one saved, or the one its name and tags mean.
+/// The section of a Mod: the one asked for, the one saved, the one its packages replace, or the one its name and tags
+/// mean.
 pub fn resolve_section_id(query: &SectionQuery) -> String {
     let SectionQuery { game_id, character_name, .. } = *query;
     if let Some(section_id) = query.requested.and_then(|target| requested_section_id(character_name, target, game_id)) {
@@ -106,6 +108,12 @@ pub fn resolve_section_id(query: &SectionQuery) -> String {
             None => resource_section(character_name, query.mod_dir, game_id)
                 .map_or_else(|| BASE_APPEARANCE_SECTION_ID.to_owned(), |scope| scope.scope.section_id),
         };
+    }
+    // With a single outfit there is nothing to tell apart.
+    if definitions.iter().any(|section| section.kind == SectionKind::OfficialSkin)
+        && let Some(section_id) = subject::of_mod(query.mod_dir, game_id).and_then(|found| replaced_section(&found, definitions))
+    {
+        return section_id.to_owned();
     }
     let names = std::iter::once(query.mod_name.to_owned()).chain(metadata.tags());
     infer_section_id(names, definitions).unwrap_or(BASE_APPEARANCE_SECTION_ID).to_owned()
@@ -168,6 +176,24 @@ fn compact(text: &str) -> String {
     const IGNORED: &str = "_-－–—·•.'\"`()[]{}【】（）<>《》:：|\\/";
     let folded = ComposingNormalizerBorrowed::new_nfkc().normalize(text).trim().to_lowercase();
     folded.chars().filter(|letter| !letter.is_whitespace() && !IGNORED.contains(*letter)).collect()
+}
+
+/// The outfit whose files a package replaces. The game names its folders in its own way: some after a word of the
+/// outfit's name, others not at all.
+fn replaced_section<'a>(subject: &Subject, definitions: &'a [AppearanceSection]) -> Option<&'a str> {
+    const FOLDERS: [(&str, &str, &str); 1] = [("Ashley", "World", "silver-palace-101501001")];
+    let outfit = subject.outfit.as_deref()?;
+    if outfit.eq_ignore_ascii_case(DEFAULT_OUTFIT) {
+        return Some(BASE_APPEARANCE_SECTION_ID);
+    }
+    let known = FOLDERS.iter().find(|(code, folder, _)| *code == subject.code && *folder == outfit).map(|(.., skin)| *skin);
+    let word = compact(outfit);
+    let is_meant = |section: &&AppearanceSection| match known {
+        Some(skin) => section.skin_id.as_deref() == Some(skin),
+        None => word.len() >= 4 && [&section.name_en].into_iter().chain(&section.aliases).any(|name| compact(name).contains(&word)),
+    };
+    let mut found = definitions.iter().filter(|section| section.kind == SectionKind::OfficialSkin).filter(is_meant);
+    found.next().filter(|_| found.next().is_none()).map(|section| section.section_id.as_str())
 }
 
 /// The one official outfit these names mention. Several, or none, say nothing.
@@ -308,6 +334,23 @@ mod tests {
         assert_eq!(infer(&["Pack", "夜宴"]).as_deref(), Some("skin:night"));
         assert_eq!(infer(&["雪白 夜宴"]), None);
         assert_eq!(infer(&["晴 Sun"]), None, "names this short are part of too many others");
+    }
+
+    #[test]
+    fn the_folder_of_an_outfit_leads_to_its_section_when_it_is_clear() {
+        let sections = [
+            section("silver-palace-101501001", "魔法一夜", "Night of Enchantment"),
+            section("silver-palace-101501002", "新任助手", "The New Assistant"),
+        ];
+        let replaced = |code: &str, outfit: Option<&str>| {
+            let subject = Subject { code: code.into(), outfit: outfit.map(str::to_owned), ..Default::default() };
+            replaced_section(&subject, &sections).map(str::to_owned)
+        };
+        assert_eq!(replaced("Ashley", Some("World")).as_deref(), Some("skin:silver-palace-101501001"));
+        assert_eq!(replaced("Ashley", Some("Assistant")).as_deref(), Some("skin:silver-palace-101501002"));
+        assert_eq!(replaced("Ashley", Some("Default")).as_deref(), Some(BASE_APPEARANCE_SECTION_ID));
+        assert_eq!(replaced("Alf", Some("World")), None);
+        assert_eq!(replaced("Ashley", None), None);
     }
 
     #[test]

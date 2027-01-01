@@ -13,10 +13,12 @@ use qaqr_core::{
     },
     error::Result,
     task,
+    view::efmr_keys::value_name,
 };
 use qaqr_ui::prelude::*;
 
 use crate::{
+    camera::CameraHost,
     outbox::{Delivery, Outbox, Sends, send},
     registry::{Head, groups},
     status::Status,
@@ -87,7 +89,7 @@ impl Efmr {
         send(self, changes, cx);
     }
 
-    pub fn set_camera<V: Into<CameraValue>>(
+    pub fn change_camera<V: Into<CameraValue>>(
         &mut self,
         changes: impl IntoIterator<Item = (CameraField, V)>,
         cx: &mut Context<Self>,
@@ -252,6 +254,37 @@ impl Sends<CameraField, CameraValue> for Efmr {
     fn delivered(&mut self, answer: Result<CameraSettings>, cx: &mut Context<Self>) {
         let answer = answer.map(|camera| self.change(cx, |status| status.camera = Some(camera)));
         self.saved(answer, cx);
+    }
+}
+
+impl CameraHost for Efmr {
+    const TEXTS: &'static [&'static str] = &["settings.efmr.camera"];
+    const KEYS: &'static str = "efmr-hotkeys:camera";
+    const SCALES_FOV: bool = false;
+
+    fn shared<P: 'static>(window: &mut Window, cx: &mut Context<P>) -> Entity<Self> {
+        Self::of(window, cx)
+    }
+    fn watch(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.show(shown, cx);
+    }
+    fn bar(this: &Entity<Self>, head: Head, cx: &App) -> Head {
+        Self::head(this, head.description(t!("settings.efmr.pages.cameraSummary")), cx)
+    }
+    fn instead(this: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+        unavailable(this, |status| status.camera.is_some(), cx)
+    }
+    fn camera(&self, cx: &App) -> Option<CameraSettings> {
+        self.read(cx)?.camera.clone()
+    }
+    fn set_camera(&mut self, changes: Vec<(CameraField, CameraValue)>, cx: &mut Context<Self>) {
+        send(self, changes, cx);
+    }
+    fn protected(&self, _: &App) -> String {
+        t!("backend.efmr.cameraProtected")
+    }
+    fn key_name(key: &str) -> String {
+        value_name(key)
     }
 }
 

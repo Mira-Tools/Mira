@@ -232,7 +232,6 @@ pub struct CopyOptions<'a> {
 /// they lead to is not part of the package.
 pub fn copy_tree(source: &Path, target: &Path, options: &mut CopyOptions) -> Result<()> {
     let mut files = Vec::new();
-    let mut total = 0;
     for entry in walkdir::WalkDir::new(source) {
         options.cancel.check()?;
         let entry = entry?;
@@ -242,11 +241,26 @@ pub fn copy_tree(source: &Path, target: &Path, options: &mut CopyOptions) -> Res
         if entry.file_type().is_dir() {
             fs::create_dir_all(&path)?;
         } else {
-            let size = entry.metadata()?.len();
-            total += size;
-            files.push((size, entry.into_path(), path));
+            files.push((entry.metadata()?.len(), entry.into_path(), path));
         }
     }
+    copy_files(files, options)
+}
+
+/// Copies files that lie among others into one folder.
+pub fn copy_beside(sources: &[PathBuf], target: &Path, options: &mut CopyOptions) -> Result<()> {
+    fs::create_dir_all(target)?;
+    let files = sources.iter().map(|source| {
+        let data = fs::symlink_metadata(source).with_context(|| source.display().to_string())?;
+        ensure!(!data.is_symlink(), "Linked Mod resource: {}", name_of(source));
+        Ok((data.len(), source.clone(), target.join(name_of(source))))
+    });
+    copy_files(files.collect::<Result<_>>()?, options)
+}
+
+/// Copies files, each with its size, into folders that exist.
+fn copy_files(files: Vec<(u64, PathBuf, PathBuf)>, options: &mut CopyOptions) -> Result<()> {
+    let total = files.iter().map(|(size, ..)| size).sum();
     let (next, copied) = (AtomicUsize::new(0), AtomicU64::new(0));
     let stop = task::CancelToken::new();
     let work = || -> Result<()> {

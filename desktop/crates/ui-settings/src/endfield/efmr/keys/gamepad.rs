@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use qaqr_core::{
-    games::endfield::efmr_camera_pad::{CameraPad, PadField},
+    games::endfield::efmr_camera_pad::{BUTTONS, CameraPad, PadField},
     view::efmr_keys::pad_button_name,
 };
 use qaqr_ui::{label::Key, prelude::*};
@@ -51,6 +51,69 @@ pub fn input_name(input: Input) -> String {
         Input::Button(button) => pad_button_name(button),
         Input::Stick(stick) => t!(format!("settings.efmrKeys.pad.{stick}")),
     }
+}
+
+/// What an input can do. An action that another input has changes places with this one's.
+pub fn pad_menu(pad: &CameraPad, input: Input, rebind: impl Fn(Vec<(PadField, String)>, &mut App) + Clone + 'static) -> Menu {
+    let text = |key: &str| t!(format!("settings.efmrKeys.{key}"));
+    let (name, stick) = match input {
+        Input::Button(name) => (name, false),
+        Input::Stick(name) => (name, true),
+    };
+    let current = action_of(pad, input);
+    let fields = PadField::ALL.into_iter().filter(|field| *field != PadField::PadChord && field.is_stick() == stick);
+    let mut menu = Menu::new().title(input_name(input));
+    for field in fields {
+        let value = pad.get(field);
+        let place = match value {
+            "off" => text("off"),
+            _ if stick => input_name(Input::Stick(if value == "left" { "left" } else { "right" })),
+            _ => pad_button_name(value),
+        };
+        let (changes, rebind) = (pad.change(field, name), rebind.clone());
+        let chosen = current == Some(field);
+        menu = menu.item(
+            MenuItem::choice(action_name(field), chosen)
+                .trailing(if chosen { String::new() } else { place })
+                .on_click(move |_, _, cx| {
+                    if !chosen {
+                        rebind(changes.clone(), cx);
+                    }
+                }),
+        );
+    }
+    if let Some(field) = current {
+        menu = menu.separator().item(
+            MenuItem::new(text("unbind"))
+                .icon(Lucide::CircleOff)
+                .on_click(move |_, _, cx| rebind(vec![(field, "off".into())], cx)),
+        );
+    }
+    menu
+}
+
+/// The two buttons that switch the camera together.
+pub fn chord_picker(
+    pad: &CameraPad,
+    locked: bool,
+    rebind: impl Fn(Vec<(PadField, String)>, &mut App) + Clone + 'static,
+) -> Div {
+    let parts: Vec<String> = pad.get(PadField::PadChord).split('+').map(str::to_owned).collect();
+    let part = |index: usize| {
+        let (own, other) =
+            (parts.get(index).cloned().unwrap_or_default(), parts.get(1 - index).cloned().unwrap_or_default());
+        let rebind = rebind.clone();
+        BUTTONS
+            .into_iter()
+            .fold(Select::new(("chord", index), own).small().width(px(96.)).locked(locked), |select, button| {
+                select.option(button.to_owned(), pad_button_name(button)).disabled(button == other)
+            })
+            .on_change(move |button: &String, _, cx| {
+                let pair = if index == 0 { [button.clone(), other.clone()] } else { [other.clone(), button.clone()] };
+                rebind(vec![(PadField::PadChord, pair.join("+"))], cx);
+            })
+    };
+    div().flex().items_center().gap(px(6.)).child(part(0)).child("+").child(part(1))
 }
 
 type Pick = Rc<dyn Fn(Input, Point<Pixels>, &mut Window, &mut App)>;

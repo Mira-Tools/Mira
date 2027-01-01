@@ -59,6 +59,9 @@ pub enum ActivityStatus {
 pub struct Activity {
     pub status: ActivityStatus,
     pub mods: Vec<ActiveMod>,
+    /// Who is there, in Mods or not. Only some games tell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub characters: Vec<String>,
     /// When the game last reported, in milliseconds since 1970.
     pub sampled_at: Option<i64>,
 }
@@ -395,7 +398,7 @@ impl State {
                 mods.push(item.clone());
             }
         }
-        Activity { status: ActivityStatus::Live, mods, sampled_at: Some(clock.at) }
+        Activity { status: ActivityStatus::Live, mods, sampled_at: Some(clock.at), ..Default::default() }
     }
 }
 
@@ -566,7 +569,7 @@ mod tests {
         assert_eq!(at(sample(3., 123, [0., 1.]), 2000).mods, [named("B")]);
         assert_eq!(at(sample(3., 123, [0., 1.]), 9000).status, ActivityStatus::Waiting);
         assert_eq!(at(sample(4., 999, [1., 1.]), 9500).status, ActivityStatus::Waiting);
-        let live = Activity { status: ActivityStatus::Live, mods: vec![], sampled_at: Some(11000) };
+        let live = Activity { status: ActivityStatus::Live, sampled_at: Some(11000), ..Default::default() };
         assert_eq!(at(sample(4., 123, [0., 0.]), 11000), live);
         assert_eq!(at(None, 11100).status, ActivityStatus::Waiting);
     }

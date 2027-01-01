@@ -485,3 +485,29 @@ fn eff_controls_follow_the_state_of_their_mod() {
     assert_eq!(last(4).kind, ControlKind::Number { value: 3., min: None, max: None, step: Some(1.) });
     assert_eq!((last(2).target.kind, &last(2).target.indices), (TargetKind::Action, &vec![0, 0]));
 }
+
+#[test]
+fn a_question_that_is_asked_again_anyway_gives_way() {
+    let pipe = FakePipe::serve(|request| {
+        if request.command == "list" {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Answer::Json(json!({ "ok": true }))
+    });
+    let control = pipe.control(&efmr_control::SPEC);
+    let asked = || control.call_if_free::<Value>("active", &[]).unwrap().is_some();
+    assert!(asked());
+    std::thread::scope(|scope| {
+        let (started, is_started) = channel();
+        let control = &control;
+        scope.spawn(move || {
+            control.session(|connection| {
+                started.send(()).unwrap();
+                connection.request("list", &[]).map(drop)
+            })
+        });
+        is_started.recv().unwrap();
+        assert!(!asked());
+    });
+    crate::support::testing::wait_until(asked);
+}

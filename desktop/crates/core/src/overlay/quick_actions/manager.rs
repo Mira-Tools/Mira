@@ -1,18 +1,24 @@
 //! How the actions look at and switch the Mods of this manager.
 
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
+
 use anyhow::{Result, bail, ensure};
 
-use super::{ControlResult, EFMR, Environment, Info, PausedMod, Runtime, Switched, has_several_primaries, loader_changed};
+use super::{
+    ControlResult, EFMR, Environment, Info, PausedMod, QuickOutcome, Runtime, Switched, has_several_primaries, loader_changed,
+    problem,
+};
 use crate::{
     characters::{
         directories::{self, CharacterEntry},
-        hidden,
+        hidden, shelves,
     },
     desktop::notifications,
     games::{
         definitions,
         endfield::{control_pipe::Control, eff_control, efmr_control, efmr_shortcuts::Shortcut, native_settings},
-        pak, settings,
+        pak::{self, spf::{control as spf_control, running}},
+        settings,
     },
     mods::{
         library::{self, ModToggle},
@@ -31,7 +37,9 @@ pub(super) struct Manager;
 
 impl Runtime for Control {
     fn hidden(&self) -> ControlResult<bool> {
-        Ok(self.status()?.hidden)
+        // SPF calls it paused.
+        let status = self.status()?;
+        Ok(status.hidden || status.paused)
     }
     fn set_hidden(&self, hidden: bool) -> ControlResult<bool> {
         Ok(Control::set_hidden(self, hidden)?.hidden)
@@ -59,6 +67,15 @@ impl Manager {
         )
         .collect()
     }
+}
+
+/// SPF, while it is in the game.
+fn spf_in_game(game_id: &str) -> Option<Control> {
+    spf_control::control_for(game_id).filter(Control::is_running)
+}
+
+fn packages_of(folders: &[PathBuf]) -> usize {
+    folders.iter().filter(|folder| pak::files::has_packages(folder)).count()
 }
 
 /// How one Mod was addressed.
@@ -181,7 +198,47 @@ impl Environment for Manager {
     }
 
     fn control(&self, game_id: &str) -> Option<Control> {
-        efmr_control::control_for(game_id)
+        efmr_control::control_for(game_id).or_else(|| spf_in_game(game_id))
+    }
+
+    fn packages(&self, game_id: &str) -> usize {
+        packages_of(&pak::mods_in_game(game_id).unwrap_or_default())
+    }
+
+    fn is_fixed(&self, game_id: &str) -> bool {
+        spf_in_game(game_id).is_none() && pak::mods_in_game(game_id).is_some()
+    }
+
+    fn toggle_in_game(&self, game_id: &str, character: &str) -> Option<Result<QuickOutcome>> {
+        let control = spf_in_game(game_id)?;
+        let toggle = || {
+            let library = settings::configured_mods_path(game_id)?;
+            let is_own = |folder: &Path| shelves::identify(&library, folder).is_some_and(|place| place.name == character);
+            let mut folders = pak::mods_in_game(game_id).unwrap_or_default();
+            folders.retain(|folder| is_own(folder));
+            let (generation, mut programs) = running::programs(&control)?;
+            programs.retain(|program| is_own(&program.root));
+            ensure!(!programs.is_empty() || !folders.is_empty(), problem("nothing"));
+            ensure!(!programs.is_empty(), t!("desktop.overlay.pause.packagesOnly", character = character));
+            let paused = !programs.iter().all(|program| program.paused);
+            running::set_paused(&control, generation, &programs, paused)?;
+            Ok(QuickOutcome::Character { paused, count: programs.len(), packages: packages_of(&folders) })
+        };
+        Some(toggle())
+    }
+
+    fn paused_in_game(&self, game_id: &str) -> Vec<String> {
+        let Some(control) = spf_in_game(game_id) else { return Vec::new() };
+        let (Ok(library), Ok((_, programs))) = (settings::configured_mods_path(game_id), running::programs(&control)) else {
+            return Vec::new();
+        };
+        let mut characters: BTreeMap<String, bool> = BTreeMap::new();
+        for program in programs {
+            if let Some(place) = shelves::identify(&library, &program.root) {
+                *characters.entry(place.name).or_insert(true) &= program.paused;
+            }
+        }
+        characters.into_iter().filter(|(_, paused)| *paused).map(|(name, _)| name).collect()
     }
 
     fn companion(&self, game_id: &str) -> Option<Control> {

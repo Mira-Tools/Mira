@@ -1,6 +1,8 @@
 //! What the context menu of a Mod offers.
 
-use qaqr_core::view::sections;
+use std::path::PathBuf;
+
+use qaqr_core::{api::spf_mods::Tools, view::sections};
 use qaqr_ui::prelude::*;
 
 use super::{
@@ -26,6 +28,14 @@ pub fn mod_menu(mods: &Entity<CharacterMods>, name: &str, menu: Menu, _: &mut Wi
     let overlay = data.is_overlay();
     let (companion, pinned, marked) = (item.companion, item.pinned, item.marked);
     let has_scripts = !companion && !item.pak;
+    let spf = (data.is_silver_palace() && item.pak).then(|| SpfEntries {
+        switches: item.switches,
+        paused: data.is_paused(name),
+        tools: data.spf_tools(),
+        character: data.character().clone(),
+        folder: item.path.clone(),
+        title: item.display_name.clone().into(),
+    });
     let has_outfits = !companion && data.sections().len() > 1;
     let has_versions = data.collection_of(name).is_some();
     let title = SharedString::from(item.display_name.clone());
@@ -102,6 +112,9 @@ pub fn mod_menu(mods: &Entity<CharacterMods>, name: &str, menu: Menu, _: &mut Wi
                 named(|mods, name, cx| mods.reset_states(name, cx)),
             ));
     }
+    if let Some(spf) = spf {
+        menu = spf_entries(menu, mods, &name, spf, overlay);
+    }
     menu = menu.separator();
     if developer || overlay {
         let label = if marked { "mods.marked.unmark" } else { "mods.marked.markThisMod" };
@@ -123,6 +136,78 @@ pub fn mod_menu(mods: &Entity<CharacterMods>, name: &str, menu: Menu, _: &mut Wi
         entry("common.actions.delete", Lucide::Trash).danger().shortcut("Del"),
         |mods, name, window, cx| dialogs::delete(mods, vec![name.clone()], window, cx),
     ))
+}
+
+/// What the menu has to know of a Mod of Silver Palace.
+struct SpfEntries {
+    /// It has a manifest.
+    switches: bool,
+    paused: bool,
+    tools: Tools,
+    character: SharedString,
+    folder: PathBuf,
+    title: SharedString,
+}
+
+fn spf_entries(menu: Menu, mods: &Entity<CharacterMods>, name: &SharedString, spf: SpfEntries, overlay: bool) -> Menu {
+    let entry = |label: &str, icon: Lucide| MenuItem::new(t!(label)).icon(icon);
+    let mut menu = menu.separator();
+    if overlay {
+        let name = name.clone();
+        menu = menu.item(act(entry("desktop.spf.mods.cover", Lucide::Camera), mods, move |mods, cx| mods.take_cover(&name, cx)));
+    }
+    if !spf.switches {
+        if !spf.tools.draft {
+            return menu;
+        }
+        return menu.item(entry("desktop.spf.manifest.draft", Lucide::ToggleRight).on_click(move |_, window, cx| {
+            crate::spf::draft(spf.title.clone(), spf.character.clone(), spf.folder.clone(), window, cx);
+        }));
+    }
+    if qaqr_core::api::spf::is_running() {
+        let (name, paused) = (name.clone(), spf.paused);
+        let item = match paused {
+            true => entry("desktop.spf.mods.resume", Lucide::Eye),
+            false => entry("desktop.spf.mods.pause", Lucide::EyeOff),
+        };
+        menu = menu.item(act(item, mods, move |mods, cx| mods.pause_in_game(&name, !paused, cx)));
+    }
+    let (reset, backups) = (name.clone(), (mods.clone(), name.clone()));
+    let (scripts, scripts_name) = (mods.clone(), name.clone());
+    menu = menu
+        .item(act(entry("desktop.spf.mods.resetChoices", Lucide::RotateCcw), mods, move |mods, cx| {
+            mods.reset_choices(&reset, cx);
+        }))
+        .item(entry("desktop.spf.mods.backups", Lucide::Clock).submenu(move |_, cx| choice_menu(&backups.0, &backups.1, cx)));
+    if spf.tools.check {
+        menu = menu.item(entry("desktop.spf.manifest.check", Lucide::ListChecks).on_click(move |_, window, cx| {
+            crate::spf::check(spf.title.clone(), spf.folder.clone(), window, cx);
+        }));
+    }
+    menu.item(
+        entry("desktop.spf.manifest.rollback", Lucide::ArchiveRestore)
+            .submenu(move |_, cx| backup_menu(&scripts, &scripts_name, cx)),
+    )
+}
+
+/// The kept choices of a Mod. They are read when the menu opens.
+fn choice_menu(mods: &Entity<CharacterMods>, name: &SharedString, cx: &mut App) -> Menu {
+    let keep = {
+        let name = name.clone();
+        let item = MenuItem::new(t!("desktop.spf.mods.backUp")).icon(Lucide::Plus);
+        act(item, mods, move |mods, cx| mods.back_up_choices(&name, cx))
+    };
+    let menu = Menu::new().item(keep).separator();
+    let remark = |text: String| MenuItem::new(text).disabled(true);
+    match mods.update(cx, |mods, cx| mods.choice_backups(name, cx)) {
+        None => menu.item(remark(t!("mods.rollback.loading"))),
+        Some(backups) if backups.is_empty() => menu.item(remark(t!("desktop.spf.mods.noBackups"))),
+        Some(backups) => menu.items(backups.iter().map(|backup| {
+            let (name, time) = (name.clone(), backup.time);
+            let item = MenuItem::new(backup.label()).trailing(t!("desktop.spf.mods.backupCount", count = backup.count()));
+            act(item, mods, move |mods, cx| mods.restore_choices(&name, time, cx))
+        })),
+    }
 }
 
 /// Carries out the keys that [`mod_menu`] names. False for any other key.

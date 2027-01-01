@@ -1,8 +1,12 @@
-//! What SPF reads of a Mod, `mod.ini` or `<name>.spf.ini`, as far as the pages show it: that it is there, and the
-//! keys it binds.
+//! What SPF reads of a Mod, `mod.ini` or `<name>.spf.ini`, as far as the pages show it: that it is there, what it says
+//! about itself, and the keys it binds. A key the player changed in the game is in `state`.
 
 use std::fs;
 
+use super::{
+    key::SpfKey,
+    state::{self, SavedState},
+};
 use crate::{
     games::definitions::DISABLED_PREFIX,
     i18n,
@@ -26,9 +30,17 @@ impl Section {
     fn is(&self, kind: &str) -> bool {
         self.name.get(..kind.len()).is_some_and(|start| start.eq_ignore_ascii_case(kind))
     }
+    /// The text in the player's language, or the one without a language.
+    fn localized(&self, key: &str) -> Option<&str> {
+        let own = if i18n::language().starts_with("zh") { "zh" } else { "en" };
+        self.get(&format!("{key}.{own}")).or_else(|| self.get(key))
+    }
     fn label(&self) -> Option<&str> {
-        let own = if i18n::language().starts_with("zh") { "label.zh" } else { "label.en" };
-        self.get(own).or_else(|| self.get("label"))
+        self.localized("label")
+    }
+    /// The name behind what every section of this kind begins with.
+    fn rest(&self, kind: &str) -> &str {
+        Some(&self.name[kind.len()..]).filter(|rest| !rest.is_empty()).unwrap_or(&self.name)
     }
 }
 
@@ -95,18 +107,52 @@ pub fn is_used_by(folder: &Path) -> bool {
     walk(folder, 0, &mut |_, _| true)
 }
 
-/// Unreal's names of the keys that scripts call otherwise. SPF also takes `VK_` and a hexadecimal number.
+/// What the `[Mod]` section of a manifest says about the Mod, about others and about SPF.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Declared {
+    pub id: String,
+    /// What it calls itself, in the player's language where the author gave one.
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub description: String,
+    /// Ids of Mods that have to be on as well, and of Mods that must not be.
+    pub requires: Vec<String>,
+    pub conflicts: Vec<String>,
+    /// The oldest SPF that will do, empty for any.
+    pub min_spf_version: String,
+}
+
+/// One for each manifest of a Mod.
+pub fn declared(folder: &Path) -> Vec<Declared> {
+    let mut found = Vec::new();
+    walk(folder, 0, &mut |_, sections| {
+        if let Some(section) = mod_section(&sections) {
+            let text = |key| section.get(key).unwrap_or_default().to_owned();
+            let own = |key| section.localized(key).unwrap_or_default().to_owned();
+            let list = |key| {
+                let ids = section.get(key).unwrap_or_default().split(',').map(str::trim);
+                ids.filter(|id| !id.is_empty()).map(str::to_owned).collect()
+            };
+            found.push(Declared {
+                id: text("id"),
+                name: own("name"),
+                author: text("author"),
+                version: text("version"),
+                description: own("description"),
+                requires: list("requires"),
+                conflicts: list("conflicts"),
+                min_spf_version: text("min_spf_version"),
+            });
+        }
+        false
+    });
+    found
+}
+
+/// Names of keys in the words of other scripts, by SPF's.
 const KEYS: &[(&str, &str)] = &[
-    ("zero", "0"),
-    ("one", "1"),
-    ("two", "2"),
-    ("three", "3"),
-    ("four", "4"),
-    ("five", "5"),
-    ("six", "6"),
-    ("seven", "7"),
-    ("eight", "8"),
-    ("nine", "9"),
     ("leftbracket", "VK_OEM_4"),
     ("rightbracket", "VK_OEM_6"),
     ("semicolon", "VK_OEM_1"),
@@ -114,10 +160,8 @@ const KEYS: &[(&str, &str)] = &[
     ("period", "VK_OEM_PERIOD"),
     ("slash", "VK_OEM_2"),
     ("tilde", "VK_OEM_3"),
-    ("spacebar", "VK_SPACE"),
-    ("thumbmousebutton", "VK_XBUTTON1"),
+    ("space", "VK_SPACE"),
     ("mouse4", "VK_XBUTTON1"),
-    ("thumbmousebutton2", "VK_XBUTTON2"),
     ("mouse5", "VK_XBUTTON2"),
     ("vk_6a", "VK_MULTIPLY"),
     ("vk_6b", "VK_ADD"),
@@ -126,28 +170,18 @@ const KEYS: &[(&str, &str)] = &[
     ("vk_6f", "VK_DIVIDE"),
 ];
 
-/// `Alt+NumPadOne` as a key expression of other scripts, `alt VK_NUMPAD1`.
-fn expression(key: &str, modifier: &str) -> Option<String> {
-    let (held, key) = key.rsplit_once('+').filter(|(_, key)| !key.is_empty()).unwrap_or(("", key));
-    let key = key.trim().to_ascii_lowercase();
-    if key.is_empty() || key == "none" {
-        return None;
-    }
-    let digit = |name: &str| KEYS[..10].iter().position(|(word, digit)| *word == name || *digit == name);
-    let pad = key.strip_prefix("numpad").or_else(|| key.strip_prefix("num")).map(str::trim).and_then(digit);
-    let hex = key.strip_prefix("vk_").filter(|code| code.len() <= 2 && u8::from_str_radix(code, 16).is_ok());
-    let known = KEYS.iter().find(|(name, _)| *name == key).map(|(_, name)| *name);
-    let name = match (pad, known, hex) {
+/// `Alt+Num1` as a key expression of other scripts, `alt VK_NUMPAD1`.
+fn expression(key: &SpfKey) -> String {
+    let text = key.to_string().to_ascii_lowercase();
+    let mut words: Vec<&str> = text.split('+').collect();
+    let name = words.pop().unwrap_or_default();
+    let name = match (name.strip_prefix("num"), name.strip_prefix("vk_"), KEYS.iter().find(|known| known.0 == name)) {
         (Some(digit), ..) => format!("VK_NUMPAD{digit}"),
-        (None, Some(name), _) => name.to_owned(),
-        (None, None, Some(code)) => format!("0x{code}"),
-        _ => key.clone(),
+        (.., Some((_, known))) => (*known).to_owned(),
+        (_, Some(code), _) => format!("0x{code}"),
+        _ => name.to_owned(),
     };
-    let held = format!("{held} {modifier}").to_ascii_lowercase();
-    let is_held = |names: &[&str]| names.iter().any(|name| held.contains(name));
-    let modifiers = [("ctrl", is_held(&["ctrl", "control"])), ("alt", is_held(&["alt"])), ("shift", is_held(&["shift"]))];
-    let words = modifiers.into_iter().filter(|(_, held)| *held).map(|(name, _)| name);
-    Some(words.chain([name.as_str()]).collect::<Vec<_>>().join(" "))
+    words.into_iter().chain([name.as_str()]).collect::<Vec<_>>().join(" ")
 }
 
 /// What a key does, in the author's words.
@@ -168,27 +202,222 @@ fn purpose<'a>(section: &'a Section, all: &'a [Section]) -> &'a str {
     };
     let action = section.get("action").and_then(|name| named(name, "Action"));
     let variable = || section.entries.iter().find(|(name, _)| name.starts_with('$')).and_then(|(name, _)| of_variable(name));
-    let kind = ["ToggleGroup", "Animation", "Attach", "UIWidget", "Event", "Key"].into_iter().find(|kind| section.is(kind));
+    let kind = ["ToggleGroup", "Animation", "Attach", "UIWidget", "Event", "Key", "Rule"].into_iter().find(|kind| section.is(kind));
     let rest = section.name[kind.map_or(0, str::len)..].trim_start_matches('_');
     action.or_else(variable).unwrap_or(if rest.is_empty() { &section.name } else { rest })
 }
 
-fn keys_of(sections: &[Section]) -> Vec<Hotkey> {
-    let binds = |section: &&Section| {
-        ["ToggleGroup", "Animation", "Attach", "UIWidget", "Event", "Key"].into_iter().any(|kind| section.is(kind))
+/// A key a manifest binds, or could bind: a toggle group also answers to one the player gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Binding {
+    /// The section, for people.
+    section: String,
+    /// What SPF calls it in `state.ini`.
+    pub id: String,
+    pub label: String,
+    /// The author's own.
+    pub key: Option<SpfKey>,
+    /// It steps backwards.
+    pub reverse: bool,
+}
+
+/// `on=key.press(F7)` of a rule.
+fn event_key(section: &Section) -> Option<SpfKey> {
+    let (event, name) = section.get("on")?.strip_suffix(')')?.split_once('(')?;
+    let is_key = ["key.press", "key.release", "key.hold"].iter().any(|known| known.eq_ignore_ascii_case(event.trim()));
+    SpfKey::parse(name).filter(|_| is_key)
+}
+
+/// The rules are those of `spf_program_compiler.cpp`.
+fn bindings(sections: &[Section]) -> Vec<Binding> {
+    let key_of = |section: &Section, name: &str, modifier: &str| {
+        SpfKey::with_modifier(section.get(name).unwrap_or_default(), section.get(modifier).unwrap_or_default())
     };
-    let bound = sections.iter().filter(binds).filter_map(|section| {
-        let expression = expression(section.get("key")?, section.get("modifier").unwrap_or_default())?;
-        hotkeys::bound_key(&section.name, purpose(section, sections), &expression)
+    let binding = |section: &Section| {
+        let key = if section.is("Rule") { event_key(section) } else { key_of(section, "key", "modifier") };
+        let id = if section.is("ToggleGroup") {
+            let own = section.get("id").map(str::to_owned);
+            format!("group:{}", own.unwrap_or_else(|| slug(section.rest("ToggleGroup"))))
+        } else {
+            key.as_ref()?;
+            match section {
+                section if section.is("Animation") => format!("anim:{}", section.rest("Animation")),
+                section if section.is("UIWidget") => format!("uiwidget:{}", section.rest("UIWidget")),
+                section if section.is("Attach") => format!("attach:{}", section.rest("Attach")),
+                section if section.is("Rule") => format!("rule:{}", section.name),
+                section if ["Event", "Key"].into_iter().any(|kind| section.is(kind)) => section.name.clone(),
+                _ => return None,
+            }
+        };
+        let label = purpose(section, sections).to_owned();
+        Some(Binding { section: section.name.clone(), id, label, key, reverse: false })
+    };
+    // A group and a key that steps through values can have another one that steps back.
+    let back = |section: &Section| {
+        let steps = section.is("ToggleGroup") || section.is("Key") || section.is("Event");
+        let key = key_of(section, "back", "back_modifier").filter(|_| steps)?;
+        let forth = binding(section).map(|binding| binding.id).unwrap_or_else(|| section.name.clone());
+        let label = purpose(section, sections).to_owned();
+        Some(Binding { section: section.name.clone(), id: format!("{forth}:back"), label, key: Some(key), reverse: true })
+    };
+    sections.iter().flat_map(|section| [binding(section), back(section)]).flatten().collect()
+}
+
+/// As SPF makes an id of a section's name.
+fn slug(name: &str) -> String {
+    let mut slug = String::new();
+    for letter in name.chars() {
+        if letter.is_ascii_alphanumeric() {
+            slug.push(letter.to_ascii_lowercase());
+        } else if matches!(letter, '_' | '-' | ' ') && !slug.is_empty() && !slug.ends_with('_') {
+            slug.push('_');
+        }
+    }
+    let slug = slug.trim_end_matches('_');
+    if slug.is_empty() { "var".into() } else { slug.into() }
+}
+
+fn mod_section(sections: &[Section]) -> Option<&Section> {
+    sections.iter().find(|section| section.name.eq_ignore_ascii_case("mod"))
+}
+
+/// The bindings of one manifest.
+pub(super) struct Bound {
+    /// The folder of the manifest.
+    pub folder: PathBuf,
+    pub mod_id: String,
+    pub name: String,
+    pub bindings: Vec<Binding>,
+}
+
+pub(super) fn bound(folder: &Path) -> Vec<Bound> {
+    let mut found = Vec::new();
+    walk(folder, 0, &mut |place, sections| {
+        if let Some((section, mod_id)) = mod_section(&sections).and_then(|section| Some((section, section.get("id")?))) {
+            let name = section.localized("name").unwrap_or(mod_id).to_owned();
+            let (folder, mod_id) = (place.to_path_buf(), mod_id.to_owned());
+            found.push(Bound { folder, mod_id, name, bindings: bindings(&sections) });
+        }
+        false
     });
-    hotkeys::dedupe_hotkeys(bound.collect())
+    found
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ControlSort {
+    Group,
+    Value,
+    Animation,
+}
+
+/// Something the player can change in the game.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DeclaredControl {
+    /// What it has in `state.ini`: `$group_sleeves`, `$glow`, or `speed.sway` of an animation.
+    pub entry: String,
+    pub sort: ControlSort,
+    /// The author's names for it in every language, the one for the player first.
+    pub labels: Vec<String>,
+    /// The names of a group's states.
+    pub states: Vec<String>,
+    pub default: f64,
+}
+
+/// The controls of one manifest. Groups, values and animations each stand in the order SPF lists them.
+pub(super) struct Controls {
+    pub mod_id: String,
+    pub controls: Vec<DeclaredControl>,
+}
+
+pub(super) fn controls(folder: &Path) -> Vec<Controls> {
+    let mut found = Vec::new();
+    walk(folder, 0, &mut |_, sections| {
+        if let Some(mod_id) = mod_section(&sections).and_then(|section| section.get("id")) {
+            found.push(Controls { mod_id: mod_id.to_ascii_lowercase(), controls: declared_controls(&sections) });
+        }
+        false
+    });
+    found
+}
+
+/// The rules are those of `spf_program_compiler.cpp` and `OpenParameters` of `spf_control_host.cpp`.
+fn declared_controls(sections: &[Section]) -> Vec<DeclaredControl> {
+    const MOST_STATES: usize = 64;
+    let number = |section: &Section| section.get("default").and_then(|value| value.parse().ok()).unwrap_or_default();
+    let control = |section: &Section, entry: String, sort: ControlSort, unnamed: &str| {
+        let others = section.entries.iter().filter(|(name, _)| name == "label" || name.starts_with("label."));
+        let own = section.label().unwrap_or(unnamed).to_owned();
+        let others = others.map(|(_, label)| label.clone()).filter(|label| !label.is_empty() && *label != own);
+        let labels = std::iter::once(own.clone()).chain(others).collect();
+        DeclaredControl { entry: entry.to_ascii_lowercase(), sort, labels, states: Vec::new(), default: number(section) }
+    };
+    let of_kind = |kind: &'static str| sections.iter().filter(move |section| section.is(kind));
+    let groups = of_kind("ToggleGroup").map(|section| {
+        let id = section.get("id").map_or_else(|| slug(section.rest("ToggleGroup")), str::to_owned);
+        let variable = section.get("variable").map_or_else(|| format!("$group_{}", slug(&id)), str::to_owned);
+        let count = section.entries.iter().filter_map(|(name, _)| {
+            let index: usize = name.strip_prefix("state.")?.split_once('.')?.0.parse().ok()?;
+            (index < MOST_STATES).then_some(index + 1)
+        });
+        let count = count.max().unwrap_or(2);
+        let name = |index: usize| {
+            let own = section.localized(&format!("state.{index}.label"));
+            own.map_or_else(|| (index + 1).to_string(), str::to_owned)
+        };
+        DeclaredControl { states: (0..count).map(name).collect(), ..control(section, variable, ControlSort::Group, &id) }
+    });
+    let morphs = of_kind("Morph").filter(|section| section.get("value").is_none() || section.get("variable").is_some());
+    let morphs = morphs.map(|section| {
+        let channel = section.get("channel").unwrap_or_else(|| section.rest("Morph"));
+        let variable = section.get("variable").map_or_else(
+            || format!("${}", Some(slug(channel)).filter(|slug| slug.starts_with("morph_")).unwrap_or_else(|| format!("morph_{}", slug(channel)))),
+            str::to_owned,
+        );
+        control(section, variable, ControlSort::Value, channel)
+    });
+    let is_open = |section: &&Section| {
+        let is_public = section.get("public").is_some_and(|word| ["1", "true", "yes", "on"].contains(&word.to_ascii_lowercase().as_str()));
+        is_public && section.get("value").is_none()
+    };
+    let values = of_kind("Parameter").filter(is_open).filter_map(|section| {
+        let variable = section.get("variable")?;
+        Some(control(section, variable.to_owned(), ControlSort::Value, variable))
+    });
+    let animations = of_kind("Animation").map(|section| {
+        let id = section.rest("Animation");
+        DeclaredControl { default: 1., ..control(section, format!("speed.{id}"), ControlSort::Animation, id) }
+    });
+    let mut found: Vec<DeclaredControl> = Vec::new();
+    for control in groups.chain(morphs).chain(values).chain(animations) {
+        if !found.iter().any(|known| known.entry == control.entry) {
+            found.push(control);
+        }
+    }
+    found
+}
+
+/// The keys in effect.
+fn keys_of(sections: &[Section], saved: &SavedState) -> Vec<Hotkey> {
+    let saved = mod_section(sections).and_then(|section| saved.get(section.get("id")?));
+    let keys = bindings(sections).into_iter().filter_map(|binding| {
+        let key = match saved {
+            Some(saved) => saved.key(&binding.id, binding.key.as_ref()),
+            None => binding.key,
+        };
+        hotkeys::bound_key(&binding.section, &binding.label, &expression(&key?))
+    });
+    hotkeys::dedupe_hotkeys(keys.collect())
 }
 
 /// The keys of a Mod, by the folder of the manifest that binds them.
 pub fn hotkey_groups(folder: &Path, mod_name: &str) -> Vec<HotkeyGroup> {
+    keys_with(folder, mod_name, &state::read(&super::root()))
+}
+
+fn keys_with(folder: &Path, mod_name: &str, saved: &SavedState) -> Vec<HotkeyGroup> {
     let mut groups: Vec<HotkeyGroup> = Vec::new();
     walk(folder, 0, &mut |place, sections| {
-        let found = keys_of(&sections);
+        let found = keys_of(&sections, saved);
         if !found.is_empty() {
             let relative_path = place.strip_prefix(folder).unwrap_or(place).to_string_lossy().replace('\\', "/");
             let name = match place.file_name().filter(|_| !relative_path.is_empty()) {
@@ -217,6 +446,8 @@ id=Toggle
 label=袖子 ; both
 label.en=Sleeves
 key=NumPadOne
+back=NumPadOne
+back_modifier=Shift
 state.0.label=显示
 
 [ToggleGroupNone]
@@ -249,7 +480,7 @@ key=vk_6A
         write(folder.path(), "extra/part.spf.ini", "[Mod]\nid=part\n[KeyX]\nkey=ThumbMouseButton\n");
         write(folder.path(), "DISABLED_old/mod.ini", "[Mod]\nid=old\n[KeyX]\nkey=X\n");
         write(folder.path(), "_backup/mod.ini", "[Mod]\nid=old\n[KeyX]\nkey=X\n");
-        let groups = hotkey_groups(folder.path(), "Alf");
+        let groups = keys_with(folder.path(), "Alf", &SavedState::default());
         let shown: Vec<_> = groups
             .iter()
             .map(|group| {
@@ -257,10 +488,44 @@ key=vk_6A
                 (group.name.as_str(), keys.collect::<Vec<_>>())
             })
             .collect();
-        assert_eq!(shown[0], ("Alf", ["袖子=NumPad1", "发光=Alt+F7", "复位=Ctrl+Shift+[", "Sway=NumPad*"].map(str::to_owned).to_vec()));
+        assert_eq!(shown[0], ("Alf", ["袖子=NumPad1", "袖子=Shift+NumPad1", "发光=Alt+F7", "复位=Ctrl+Shift+[", "Sway=NumPad*"].map(str::to_owned).to_vec()));
         assert_eq!(shown[1].0, "extra");
         assert_eq!((shown[1].1.len(), shown.len()), (1, 2));
         assert!(groups[0].hotkeys.iter().all(|key| key.can_apply));
+    }
+
+    #[test]
+    fn keys_that_were_changed_in_the_game_take_the_place_of_the_authors() {
+        let folder = tempfile::tempdir().unwrap();
+        write(folder.path(), "mod.ini", MANIFEST);
+        write(folder.path(), "SPF/state.ini", "[State.toggle]\nkey.group:sleeves=F9\nkey.group:none=Ctrl+F8\nkey.Key_Reset=none\n");
+        let groups = keys_with(folder.path(), "Alf", &state::read(&folder.path().join("SPF")));
+        let shown: Vec<_> = groups[0].hotkeys.iter().map(|key| format!("{}={}", key.description, key.keys.join("+"))).collect();
+        assert_eq!(shown, ["袖子=F9", "袖子=Shift+NumPad1", "None=Ctrl+F8", "发光=Alt+F7", "Sway=NumPad*"]);
+        let bound = bound(folder.path());
+        let ids: Vec<_> = bound[0].bindings.iter().map(|binding| binding.id.as_str()).collect();
+        assert_eq!(ids, ["group:sleeves", "group:sleeves:back", "group:none", "KeyGlow", "Key_Reset", "anim:Sway"]);
+        assert_eq!((bound[0].mod_id.as_str(), bound[0].name.as_str()), ("Toggle", "Toggle"));
+    }
+
+    #[test]
+    fn rules_and_attachments_have_keys_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let text = "[Mod]\nid=a\n[RuleWet]\non=key.press(Ctrl+F7)\n[RuleRain]\non=tick\n[AttachWings]\nkey=PAD_LB+PAD_UP\n";
+        write(folder.path(), "mod.ini", text);
+        let bound = bound(folder.path());
+        let keys = bound[0].bindings.iter().map(|one| format!("{} {} {}", one.id, one.label, one.key.as_ref().unwrap()));
+        assert_eq!(keys.collect::<Vec<_>>(), ["rule:RuleWet Wet Ctrl+F7", "attach:Wings Wings PAD_LB+PAD_UP"]);
+    }
+
+    #[test]
+    fn a_manifest_says_what_it_is_and_what_it_needs() {
+        let folder = tempfile::tempdir().unwrap();
+        let text = "[Mod]\nid=Coat\nname=Coat\nname.zh=外套\nauthor=A\nversion=1.2\nrequires=Base, Extra\nmin_spf_version=1.0.6\n";
+        write(folder.path(), "mod.ini", text);
+        let [found] = declared(folder.path()).try_into().unwrap();
+        assert_eq!((found.name.as_str(), found.author.as_str(), found.version.as_str()), ("外套", "A", "1.2"));
+        assert_eq!((found.requires, found.min_spf_version.as_str()), (vec!["Base".to_owned(), "Extra".into()], "1.0.6"));
     }
 
     #[test]

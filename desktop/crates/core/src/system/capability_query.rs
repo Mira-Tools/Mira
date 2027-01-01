@@ -165,7 +165,7 @@ fn look() -> CapabilityMatrix {
         for loader in game.loaders {
             let state = |id: &'static str| report.loaders.get(&(game.id, id)).cloned().unwrap_or_default();
             loaders.push(card(loader.id, loader.label, state(loader.id), packages(loader.id), &report.packages));
-            let plugins = plugins(loader.id).iter();
+            let plugins = plugins(game.id, loader.id).iter();
             loaders.extend(plugins.map(|plugin| card(plugin.id, plugin.label, state(plugin.id), plugin.packages, &report.packages)));
         }
         let launch = report.games.get(game.id).copied().unwrap_or_default();

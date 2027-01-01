@@ -9,6 +9,7 @@ use qaqr_core::{
         QuickStatus, Reload, ReloadReport,
     },
     api::{graphics, wuwa},
+    games::definitions::SILVER_PALACE,
     overlay::{
         activity,
         window::{self as rules, Panel},
@@ -16,8 +17,9 @@ use qaqr_core::{
     prefs, task,
 };
 use qaqr_ui::prelude::*;
+use qaqr_ui_library::restart;
 
-use crate::say;
+use crate::{say, view::Page};
 
 const OPACITY_KEY: &str = "qaqr.overlay.libraryOpacity";
 pub const MIN_OPACITY: f64 = 50.;
@@ -45,6 +47,10 @@ pub enum StateEvent {
     ModsSwitched,
     /// The game has read its scripts again.
     Reloaded,
+    /// The game hides Mods, or shows them again.
+    Paused,
+    /// A control of a Mod was used here.
+    ControlUsed,
 }
 
 pub struct OverlayState {
@@ -55,6 +61,8 @@ pub struct OverlayState {
     pinned: bool,
     opacity: f64,
     visible: bool,
+    /// What the window shows.
+    page: Page,
     /// What the side panel shows while it is open.
     side: Option<Panel>,
     running: Option<Action>,
@@ -98,6 +106,7 @@ impl OverlayState {
             pinned: false,
             opacity: opacity.filter(|opacity| (MIN_OPACITY..=100.).contains(opacity)).unwrap_or(DEFAULT_OPACITY),
             visible: false,
+            page: Page::default(),
             side: None,
             running: None,
             read_cancel: None,
@@ -106,8 +115,9 @@ impl OverlayState {
                 loop {
                     cx.background_executor().timer(POLL).await;
                     let Ok((detects, visible)) = this.read_with(cx, |this, _| (this.detects(), this.visible)) else { break };
-                    // A hidden window keeps asking: only two different answers tell that the game draws.
-                    if detects {
+                    // A hidden window keeps asking: only two different answers tell that the game draws. Where the game
+                    // itself is asked, one is enough.
+                    if detects && (visible || !activity::asks_the_game()) {
                         look(&this, visible, cx).await;
                     }
                 }
@@ -132,6 +142,17 @@ impl OverlayState {
     pub fn is_visible(&self) -> bool {
         self.visible
     }
+    /// The page the user sees now.
+    pub fn open_page(&self) -> Option<Page> {
+        self.visible.then_some(self.page)
+    }
+    pub fn set_page(&mut self, page: Page) {
+        self.page = page;
+    }
+    /// Silver Palace, with SPF for its runs.
+    pub fn has_spf(&self) -> bool {
+        self.quick.controls && self.quick.game_id == SILVER_PALACE
+    }
     pub fn side(&self) -> Option<Panel> {
         self.side
     }
@@ -153,7 +174,12 @@ impl OverlayState {
         &self.activity
     }
     pub fn is_on_screen(&self, character: &str) -> bool {
-        self.activity.mods.iter().any(|item| item.character_name == character)
+        let activity = &self.activity;
+        activity.characters.iter().any(|name| name == character) || activity.mods.iter().any(|item| item.character_name == character)
+    }
+    /// Whom the player moves, where the game tells.
+    pub fn player(&self) -> Option<&str> {
+        self.activity.characters.first().map(String::as_str)
     }
     /// The Mods of a character that are on screen.
     pub fn mods_on_screen(&self, character: &str) -> impl Iterator<Item = &str> {
@@ -165,11 +191,15 @@ impl OverlayState {
         if !self.detects() {
             return String::new();
         }
+        let is_spf = self.quick.game_id == SILVER_PALACE;
         match self.activity.status {
+            ActivityStatus::Unsupported if is_spf => t!("desktop.overlay.spf.activityOld"),
+            ActivityStatus::Waiting if is_spf => t!("desktop.overlay.spf.activityWaits"),
             ActivityStatus::Unsupported => t!("overlay.activity.noMarkers"),
             ActivityStatus::Waiting => t!("overlay.activity.waiting"),
             ActivityStatus::Live => {
-                let mut names: Vec<_> = self.activity.mods.iter().map(|item| &item.character_name).collect();
+                let worn = self.activity.mods.iter().map(|item| &item.character_name);
+                let mut names: Vec<_> = self.activity.characters.iter().chain(worn).collect();
                 names.sort_unstable();
                 names.dedup();
                 match names.len() {
@@ -267,7 +297,7 @@ impl OverlayState {
     }
 
     fn receive_activity(&mut self, activity: Activity, cx: &mut Context<Self>) {
-        let moved = self.activity.mods != activity.mods;
+        let moved = self.activity.mods != activity.mods || self.activity.characters != activity.characters;
         let changed = moved || self.activity.status != activity.status;
         self.activity = activity;
         if moved {
@@ -395,7 +425,12 @@ impl OverlayState {
     /// Hides every Mod of the game to see the original, or shows them again.
     pub fn toggle_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let done = |this: &mut Self, outcome, window: &mut Window, cx: &mut Context<Self>| {
-            this.finish_pause(&outcome, paused_text(&outcome), window, cx);
+            let text = match (&outcome, this.quick.game_id == SILVER_PALACE) {
+                (QuickOutcome::Channel { paused: true, .. }, true) => t!("desktop.overlay.pause.hidden"),
+                (QuickOutcome::Channel { paused: false, .. }, true) => t!("desktop.overlay.pause.shown"),
+                _ => paused_text(&outcome),
+            };
+            this.finish_pause(&outcome, text, window, cx);
         };
         self.act(Action::PauseAll, api::toggle_quick_pause_all, done, window, cx);
     }
@@ -408,6 +443,8 @@ impl OverlayState {
                 QuickOutcome::Restored { count, .. } => {
                     t!("overlay.quick.characterRestored", character = character, count = count)
                 }
+                QuickOutcome::Character { paused: true, .. } => t!("desktop.overlay.pause.characterHidden", character = character),
+                QuickOutcome::Character { paused: false, .. } => t!("desktop.overlay.pause.characterShown", character = character),
                 _ => t!("overlay.quick.characterPaused", character = character),
             };
             this.finish_pause(&outcome, text, window, cx);
@@ -418,15 +455,32 @@ impl OverlayState {
     fn finish_pause(&mut self, outcome: &QuickOutcome, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(outcome, QuickOutcome::Paused { .. } | QuickOutcome::Restored { .. }) {
             cx.emit(StateEvent::ModsSwitched);
+        } else {
+            cx.emit(StateEvent::Paused);
         }
-        say::done(text, window, cx);
+        // Hiding cannot take files of the game back.
+        let packages = match outcome {
+            QuickOutcome::Channel { paused: true, packages } | QuickOutcome::Character { paused: true, packages, .. } => *packages,
+            _ => 0,
+        };
+        if packages == 0 {
+            return say::done(text, window, cx);
+        }
+        Toast::new(text)
+            .success()
+            .detail(t!("desktop.overlay.pause.packages", count = packages))
+            .duration(Duration::from_secs(8))
+            .show_in(window, cx);
     }
 
     pub fn wear(&mut self, character: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let text = t!("desktop.overlay.outfit.worn", character = character, name = name);
         let work = move || api::outfits(&character, &api::OutfitAction::Wear(name));
-        self.act(Action::Outfit, work, move |_, _, window, cx| {
-            say::done(text, window, cx);
+        self.act(Action::Outfit, work, move |_, outfits, window, cx| {
+            match outfits.next_start {
+                0 => say::done(text, window, cx),
+                count => restart::offer(text).detail(t!("desktop.overlay.outfit.nextStart", count = count)).show_in(window, cx),
+            }
             cx.emit(StateEvent::ModsSwitched);
             cx.emit(StateEvent::Reloaded);
         }, window, cx);
@@ -438,6 +492,12 @@ impl OverlayState {
             match &reload {
                 Reload::None => return say::note(t!("desktop.overlay.reload.atStart"), window, cx),
                 Reload::Keys => say::done(t!("desktop.overlay.reload.pressed"), window, cx),
+                Reload::Channel(report) if report.failures > 0 && activity::asks_the_game() => {
+                    Toast::new(t!("desktop.spf.errors.found", count = report.failures))
+                        .warning()
+                        .action(t!("desktop.spf.errors.show"), qaqr_ui_library::spf::show_errors)
+                        .show_in(window, cx);
+                }
                 Reload::Channel(report) => say::done(reload_text(report), window, cx),
             }
             cx.emit(StateEvent::Reloaded);
@@ -462,8 +522,8 @@ async fn look(this: &WeakEntity<OverlayState>, prepare: bool, cx: &mut AsyncApp)
 
 fn paused_text(outcome: &QuickOutcome) -> String {
     match outcome {
-        QuickOutcome::Channel { paused: true } => t!("overlay.quick.channelHidden"),
-        QuickOutcome::Channel { paused: false } => t!("overlay.quick.channelShown"),
+        QuickOutcome::Channel { paused: true, .. } => t!("overlay.quick.channelHidden"),
+        QuickOutcome::Channel { paused: false, .. } | QuickOutcome::Character { .. } => t!("overlay.quick.channelShown"),
         QuickOutcome::Key { key } => t!("overlay.quick.keySent", key = key),
         QuickOutcome::Paused { count, failed: 0 } => t!("overlay.quick.allPaused", count = count),
         QuickOutcome::Paused { count, failed } => t!("overlay.quick.pausedPartial", count = count, failed = failed),
@@ -475,6 +535,9 @@ fn paused_text(outcome: &QuickOutcome) -> String {
 pub fn pause_hint(quick: &QuickStatus) -> String {
     match quick.all_mode {
         PauseMode::Key => t!("overlay.quick.keyToggle", key = quick.key.as_deref().unwrap_or_default()),
+        PauseMode::Channel if quick.game_id == SILVER_PALACE => {
+            t!(if quick.paused { "desktop.overlay.pause.show" } else { "desktop.overlay.pause.hide" })
+        }
         PauseMode::Channel if quick.paused => t!("overlay.quick.channelShow"),
         PauseMode::Channel => t!("overlay.quick.channelHide"),
         PauseMode::Files if quick.paused => t!("overlay.quick.resumeAll", count = quick.paused_count),

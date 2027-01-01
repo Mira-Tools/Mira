@@ -73,6 +73,11 @@ impl ModsPage {
                 this.put_active_first(cx);
             }
             StateEvent::ActivityChanged | StateEvent::Reloaded => {}
+            StateEvent::Paused | StateEvent::ControlUsed => {
+                if let Some(mods) = &this.mods {
+                    mods.update(cx, |mods, cx| mods.read_details_again(cx));
+                }
+            }
             StateEvent::ModsSwitched => this.read_again(cx),
         })
         .detach();
@@ -172,7 +177,8 @@ impl ModsPage {
                     }
                     let activity = state.activity();
                     let is_fresh = activity.sampled_at.is_some_and(|sampled| sampled >= opened_at) || waited >= FRESH_WAIT;
-                    if !state.locates() || activity.mods.is_empty() || !is_fresh {
+                    let is_empty = activity.mods.is_empty() && activity.characters.is_empty();
+                    if !state.locates() || is_empty || !is_fresh {
                         return false;
                     }
                     this.go_to_screen(cx)
@@ -185,10 +191,12 @@ impl ModsPage {
         }));
     }
 
-    /// Opens the character on screen with the details of the Mod it wears. False while its Mods
-    /// are being read.
+    /// Opens the character on screen with the details of the Mod it wears. False while the characters
+    /// or its Mods are being read.
     fn go_to_screen(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(name) = self.characters.read(cx).on_screen(cx) else { return true };
+        let Some(name) = self.characters.read(cx).on_screen(cx) else {
+            return !matches!(self.characters.read(cx).load(cx), LoadState::Loading);
+        };
         if self.characters.read(cx).current() != Some(&name) {
             self.characters.update(cx, |list, cx| list.show(name, cx));
             return false;
@@ -293,7 +301,7 @@ impl ModsPage {
         let is_busy = state.is_running(Action::Original);
         let is_filtered = mods.read(cx).is_filtered();
         let wardrobe = self.outfits.is_some();
-        let efmr = cx.session().read(cx).game().is_some_and(|game| {
+        let has_outfits = state.has_spf() || cx.session().read(cx).game().is_some_and(|game| {
             game.mod_loaders.iter().any(|loader| loader.id == "efmr" && loader.primary && loader.enabled)
         });
         let outfit_owner = character.clone();
@@ -328,7 +336,7 @@ impl ModsPage {
                             .child(format!("{}/{}", counts.enabled_count, counts.mod_count)),
                     ),
             )
-            .when(efmr || wardrobe, |row| row.child(
+            .when(has_outfits || wardrobe, |row| row.child(
                 IconButton::new("outfits", Lucide::Layers, t!("desktop.overlay.outfit.title"))
                     .size(BUTTON)
                     .active(wardrobe)
