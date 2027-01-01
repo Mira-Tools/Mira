@@ -186,8 +186,9 @@ fn resolve(word: &str) -> Option<(HotkeyToken, bool)> {
     if let Some(digit) = numbered(bare, "NUMPAD", 9) {
         return keyboard(format!("VK_{bare}"), &format!("NumPad{digit}"));
     }
-    // XInput: XB_A, XB1_LEFT_SHOULDER.
-    let button = name.strip_prefix("XB")?.trim_start_matches(|letter: char| letter.is_ascii_digit()).strip_prefix('_')?;
+    // XInput: XB_A, XB1_LEFT_SHOULDER, and the same buttons by the names other makers have for them, PS_CROSS, NS_ZL.
+    let button = ["XB", "PS", "NS"].into_iter().find_map(|maker| name.strip_prefix(maker))?;
+    let button = button.trim_start_matches(|letter: char| letter.is_ascii_digit()).strip_prefix('_')?;
     if button.is_empty() || !button.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_') {
         return None;
     }
@@ -335,10 +336,11 @@ mod tests {
             assert_eq!(parse(word).pressed.last().map(|key| key.code.as_str()), Some(code), "{word}");
         }
         // 3DMigoto does not read VK_A either.
-        for word in ["VK_A", "F25", "F0", "F01", "NUMPAD10", "XB_", "0x", "什么"] {
+        for word in ["VK_A", "F25", "F0", "F01", "NUMPAD10", "XB_", "PS_", "0x", "什么"] {
             assert_eq!(parse(word).unsupported_tokens, [word], "{word}");
         }
         assert_eq!(parse("XB_LEFT_SHOULDER").display_label, "LEFT SHOULDER");
+        assert!(parse("ps_cross").uses_xinput && parse("ns2_zl").display_label == "ZL");
     }
 
     #[test]
