@@ -375,6 +375,11 @@ mod tests {
         let mods = &library.mods;
         let user = "; AUTOMATICALLY GENERATED\r\n$\\mods\\今汐\\a\\mod.ini\\swap = 2\r\n$\\mods\\UI\\小地图\\ui.ini\\on = 1\r\n$\\pack\\hair = 4\r\n$\\mods\\散落的 mod\\mod.ini\\x = 3\r\n";
         fs::write(library.user_file(), user).unwrap();
+        let binds = library.root.join("mira-binds.ini");
+        let keys = |coat: &str, map: &str| {
+            format!("[BindA]\r\nkey = f5\r\nfile = Mods\\{coat}\\B\\mod.ini\r\n\r\n; mine\r\n[BindB]\r\nfile = Mods\\{map}\\小地图\\ui.ini\r\n")
+        };
+        fs::write(&binds, keys("今汐", "UI")).unwrap();
         let (scope, owner) = (scope_of(GAME, mods), store::owner(&mods.join("今汐").join("A")));
         store::set(&owner, "selection", "one.png").unwrap();
         store::with(|db| {
@@ -417,6 +422,8 @@ mod tests {
         assert_eq!(library.tree(), sorted(&expected));
         let expected = user.replace(r"mods\今汐", r"mods\角色\今汐").replace(r"mods\UI", r"mods\界面\UI");
         assert_eq!(fs::read_to_string(library.user_file()).unwrap(), expected);
+        // Also for a Mod that is switched off, which the key names without that.
+        assert_eq!(fs::read_to_string(&binds).unwrap(), keys(r"角色\今汐", r"界面\UI"));
         let moved = store::owner(&mods.join("角色").join("今汐").join("A"));
         assert_eq!(store::text(&moved, "selection").unwrap().as_deref(), Some("one.png"));
         let row =
@@ -449,6 +456,7 @@ mod tests {
         move_item(GAME, mods, &mods.join("角色").join("今汐"), &to).unwrap();
         let user = fs::read_to_string(library.user_file()).unwrap();
         assert!(user.contains("\r\n$\\mods\\兵器\\今汐\\a\\mod.ini\\swap = 2\r\n"), "{user}");
+        assert_eq!(fs::read_to_string(&binds).unwrap(), keys(r"兵器\今汐", r"界面\UI"));
         let error = move_item(GAME, mods, &mods.join("角色").join("千咲"), &to).unwrap_err();
         assert_eq!(error_code(&error), Some(item_moves::TAKEN));
     }

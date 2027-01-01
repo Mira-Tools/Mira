@@ -3,7 +3,7 @@
 
 use qaqr_core::{
     api::{
-        engine::{self, Applied, BindAction, BindChoice, BindRow, BindTarget, Binds},
+        engine::{self, Applied, BindAction, BindChoice, BindRow, BindScript, BindTarget, Binds},
         games::Chord as CoreChord,
     },
     error::Result,
@@ -128,8 +128,14 @@ impl BindsPart {
         );
         let element = SettingRow::new(("bind-row", index), row.title.clone());
         let element = match row.bind.action {
-            Some(action) if row.exists => element.description(action_name(action)),
-            Some(action) => element.description(action_name(action)).note(Tone::Warning, text("binds.missing")),
+            Some(action) => {
+                let element = element.description(action_name(action));
+                match row.script {
+                    BindScript::Ready => element,
+                    BindScript::Disabled => element.badge(Badge::new(text("binds.disabled"))),
+                    BindScript::Missing => element.note(Tone::Warning, text("binds.missing")),
+                }
+            }
             None => element.note(Tone::Warning, text("binds.broken")),
         };
         element.control(capture).control(remove)

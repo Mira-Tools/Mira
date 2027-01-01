@@ -1,7 +1,8 @@
 //! Moves folders of items within a library, with everything that is kept by their path: the
 //! preferences and saved states in the manager's database, the values the game's own files keep
 //! per script, and the scripts that name others by where they lie. 3DMigoto calls the variables of
-//! a script without a namespace after its path: `$\mods\<item>\<Mod>\mod.ini\x`.
+//! a script without a namespace after its path: `$\mods\<item>\<Mod>\mod.ini\x`. The keys a player
+//! gave to Mods name their scripts by path as well.
 
 use std::{collections::HashMap, fs, io};
 
@@ -11,6 +12,7 @@ use super::{
     shelves::levels_below,
 };
 use crate::{
+    games::engine::binds,
     install::mi_forks::write_atomic,
     mods::store,
     persist::relocate::{rename_namespaces, scope_of},
@@ -97,6 +99,8 @@ struct Script {
     /// The levels of its folder in the library.
     before: Vec<String>,
     after: Vec<String>,
+    /// The keys of the player, which are no script.
+    is_binds: bool,
 }
 
 impl Script {
@@ -110,7 +114,10 @@ impl Script {
             return Ok(());
         }
         let places = Places { relocator, owned, before: &self.before, after: &self.after };
-        let next = script_paths::rewrite(&bytes, &places);
+        let next = match self.is_binds {
+            true => binds::follow(&bytes, |levels| relocator.relocate(levels)),
+            false => script_paths::rewrite(&bytes, &places),
+        };
         if next == bytes {
             return Ok(());
         }
@@ -158,14 +165,16 @@ pub(super) fn carry_along(
             file: after.iter().fold(mods_path.to_path_buf(), |path, level| path.join(level)),
             before: folder(&before),
             after: folder(&after),
+            is_binds: false,
         }
     });
     let beside = mods_path.parent().unwrap_or(mods_path);
-    let user_files = USER_FILES.into_iter().map(|name| Script {
+    let user_files = USER_FILES.into_iter().chain([binds::FILE]).map(|name| Script {
         key: name.to_owned(),
         file: beside.join(name),
         before: Vec::new(),
         after: Vec::new(),
+        is_binds: name == binds::FILE,
     });
     let files: Vec<Script> = scripts.chain(user_files).collect();
     let mut originals = run.map_or_else(|| Originals::Memory(HashMap::new()), |run| Originals::Folder(run.originals));
@@ -197,6 +206,14 @@ pub(super) fn carry_along(
         }
     }
     result
+}
+
+/// Carries the keys a player gave to a Mod along with its folder. A failure only leaves them behind.
+pub(crate) fn carry_binds(mods_path: &Path, from: &Path, to: &Path) {
+    let (Some(from), Some(to)) = (levels_below(mods_path, from), levels_below(mods_path, to)) else { return };
+    if let Err(error) = binds::follow_folder(mods_path, &from, &to) {
+        warn!("keys of the player for {}: {error:#}", from.join("\\"));
+    }
 }
 
 /// Moves one item's folder.

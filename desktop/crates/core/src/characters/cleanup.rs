@@ -11,6 +11,7 @@ use super::{
     catalog,
     directories::{canonical_character_key, resolve_install_target},
     inventory::{Entry, EntryKind, read_folder, without_disabled_prefix},
+    item_moves,
     library::library_of,
     organization::{is_legacy_container, known_character_name},
     shelves,
@@ -580,6 +581,7 @@ pub fn move_misplaced_mods(game_id: &str, selected: Option<&[String]>) -> Result
             for item in items.into_iter().filter(|item| item.path.exists()) {
                 let target_path = available_path(&folder, &item.name)?;
                 move_directory_with_fallback(&item.path, &target_path)?;
+                item_moves::carry_binds(&mods_path, &item.path, &target_path);
                 result.moved.push(CleanupMove {
                     name: item.name.clone(),
                     character_name: target.character_name.clone(),

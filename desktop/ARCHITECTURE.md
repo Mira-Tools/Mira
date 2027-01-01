@@ -151,8 +151,8 @@ Settings are files beside `d3dx.ini`, one table in `settings.rs`: `mira-display.
 
 - The camera (`mira-camera.ini`) is a `CameraProfile` like those of EFMR and SPF, and its page is the same one.
 - Movements are works in `MMD/<work>`. The engine goes strictly by `set.ini` or the names of the files, so `works.rs` reads them by its rules instead of those of `games/mmd.rs`, and imports them. `faces.rs` has the numbers of expressions a player found.
-- `matches.rs` puts what the engine says about scripts together by Mod. The record of new hashes, `mira-remap.txt`, is only removed while the game is closed: the engine holds it and writes it back.
-- Keys of the engine, of the camera and of the player (`mira-binds.ini`) stand on the importer's page of keys, where `loader_hotkeys.rs` compares all of them.
+- `matches.rs` puts what the engine says about scripts together by Mod. The record of new hashes, `mira-remap.txt`, is held by the running engine, which writes it back: a build with `matches_forget` clears it on request, and with an older one it is only removed while the game is closed.
+- Keys of the engine, of the camera and of the player (`mira-binds.ini`) stand on the importer's page of keys, where `loader_hotkeys.rs` compares all of them. Those of the player name a script by its path, which follows when a Mod or its item moves (`characters/item_moves.rs`). A Mod that is switched off keeps the path it has otherwise.
 
 HDR of Wuthering Waves (`wuwa/dx12/hdr.rs`) is a RenoDX add-on beside `wwmi-dx12`, off at first. One file goes into the game's folder, and only the one the manager put there is replaced or removed. It tells in `ReShade.ini` whether it knows the shaders of this version of the game.
 

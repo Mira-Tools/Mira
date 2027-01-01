@@ -2751,7 +2751,8 @@
         "back": "退回上一项"
       },
       "atSpeed": "速度 {{speed}} 倍",
-      "missing": "找不到这个 Mod，可能已停用、移动或删除",
+      "disabled": "Mod 已停用",
+      "missing": "找不到这个 Mod，可能已移走或删除",
       "broken": "设置不完整，不会生效",
       "gone": "这个按键已经不在了",
       "remove": "删除",

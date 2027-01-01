@@ -11,7 +11,7 @@ use super::{
     turns::Turns,
 };
 use crate::{
-    characters::{directories, hidden, images::ImageSource, library::library_of, skins},
+    characters::{directories, hidden, images::ImageSource, item_moves, library::library_of, skins},
     desktop::notifications::{ModsChanged, notify_character_list_changed, notify_mods_changed},
     developer::marked_move::move_directory_with_integrity_check,
     games::{
@@ -208,6 +208,9 @@ pub fn move_mod_to_character(
             bail!(t!("backend.ipc.mods.appearanceMoveRolledBack", reason = error));
         }
     };
+    if let Some(mods_path) = settings::mods_path(&game_id) {
+        item_moves::carry_binds(&mods_path, &source.mod_path, &path);
+    }
     metadata::unpin(&from.display_name, &mod_name, &game_id)?;
     clear_conflict_cache(Some(&from.display_name), &game_id);
     clear_conflict_cache(Some(&to.display_name), &game_id);

@@ -47,9 +47,16 @@ impl Library {
         Some(ModName { character: item.name.clone(), mod_name })
     }
 
-    /// The title of its Mod, or the script itself.
+    /// The title of its Mod, or the script itself. One that is gone goes by its last folders.
     pub fn title(&self, script: &str) -> String {
-        self.mod_of(script).map_or_else(|| script.to_owned(), |name| name.title())
+        if let Some(name) = self.mod_of(script) {
+            return name.title();
+        }
+        let levels: Vec<&str> = script.split(['\\', '/']).filter(|level| !level.is_empty()).collect();
+        match levels[..] {
+            [library, .., item, folder, _] if library.eq_ignore_ascii_case("mods") => format!("{item} / {folder}"),
+            _ => script.to_owned(),
+        }
     }
 }
 
@@ -69,5 +76,6 @@ mod tests {
         assert_eq!(library.title(r"Mods\长离\mod.ini"), "长离");
         assert_eq!(library.mod_of(r"Core\WWMI\main.ini"), None);
         assert_eq!(library.title("d3dx.ini"), "d3dx.ini");
+        assert_eq!(library.title(r"Mods\角色\gone\Old Coat\mod.ini"), "gone / Old Coat");
     }
 }

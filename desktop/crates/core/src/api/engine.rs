@@ -17,7 +17,7 @@ pub use crate::games::{
     endfield::native_camera::{CameraAction, CameraFeature, CameraField, CameraSettings, CameraValue},
     engine::{
         Applied, Backend, Saved,
-        binds::{Bind, BindAction, BindTarget},
+        binds::{Bind, BindAction, BindScript, BindTarget},
         camera::{label as camera_label, standard_pad},
         faces::{COMMON as COMMON_EXPRESSIONS, Expressions, FaceKey, MOST_KEYS},
         library::ModName,
@@ -238,8 +238,7 @@ pub struct BindRow {
     /// The Mod and what the key works on.
     pub title: String,
     pub key: String,
-    /// Its script is there.
-    pub exists: bool,
+    pub script: BindScript,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -270,7 +269,7 @@ pub fn binds(game_id: &str) -> Result<Binds> {
     let rows = engine::binds::read(&engine.root)?.into_iter().map(|bind| BindRow {
         title: title(&bind.file, &bind.target),
         key: key_label(&bind.key),
-        exists: !bind.file.is_empty() && engine.root.join(&bind.file).is_file(),
+        script: engine::binds::script_of(&engine.root, &bind.file),
         bind,
     });
     let mut binds = Binds { rows: rows.collect(), ..Default::default() };
