@@ -441,6 +441,59 @@ pub fn measure(control: &Control, command: PerfCommand) -> Answer<Performance> {
     control.call("perf", &[word])
 }
 
+// ---- Voices ----
+
+/// A pack of voices as the game has read it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LoadedPack {
+    pub file: String,
+    /// The game uses it, and has looked for its lines.
+    pub enabled: bool,
+    /// The lines this version of the game knows. None until it was asked.
+    pub recognised: u32,
+    /// Why none of it can be used.
+    pub error: Option<String>,
+    /// Why some lines stay as the game has them.
+    pub problems: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Voices {
+    pub state: Standing,
+    /// The language of shouts in a fight.
+    pub short_lines: Standing,
+    pub packs: Vec<LoadedPack>,
+}
+
+impl Voices {
+    fn told(mut self) -> Self {
+        for pack in &mut self.packs {
+            pack.error = pack.error.take().map(|error| said::voices(&error));
+        }
+        self
+    }
+}
+
+/// Whether something can be done in this game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Standing {
+    Off,
+    /// This version of the game lacks something.
+    Unavailable,
+    /// It works, or will once the game is that far.
+    #[default]
+    #[serde(other)]
+    Fine,
+}
+
+/// Nothing while another request has the pipe.
+pub fn voices_if_free(control: &Control) -> Answer<Option<Voices>> {
+    Ok(control.call_if_free("voices", &[])?.map(Voices::told))
+}
+
 /// Between two questions of a comparison.
 pub(crate) const STEP: Duration = Duration::from_millis(100);
 
@@ -626,6 +679,19 @@ mod tests {
         assert_eq!(pipe.requests(), ["perf compare", "perf compare", "perf", "perf"]);
         let old = serve(&[]);
         assert!(compare(&old.control(&SPEC), Duration::from_millis(5)).is_err());
+    }
+
+    #[test]
+    fn packs_of_voices_are_told_with_what_is_wrong() {
+        let pack = |file: &str, error: Value| json!({ "file": file, "name": "A", "version": "1", "author": "", "enabled": true,
+            "entries": 3, "recognised": 2, "used": 1, "error": error, "problems": [] });
+        let voices = json!({ "state": "active", "language": "chinese", "shortLines": "unavailable", "languages": [], "heard": ["chr_a"],
+            "packs": [pack("a.bevoice", Value::Null), pack("b.bevoice", json!("none of the entries can be used"))], "missing": null });
+        let pipe = serve(&[("voices", voices)]);
+        let control = pipe.control(&SPEC);
+        let voices = voices_if_free(&control).unwrap().unwrap();
+        assert_eq!((voices.state, voices.packs[0].recognised, voices.packs[0].error.as_deref()), (Standing::Fine, 2, None));
+        assert_eq!(voices.packs[1].error.as_deref(), Some("里面的语音都无法播放"));
     }
 
     #[test]

@@ -178,6 +178,29 @@ fn failed(status: &EfmrStatus) -> Vec<&str> {
 }
 
 #[test]
+fn packs_of_voices_come_in_only_where_efmr_reads_them() {
+    let efmr = Fixture::new(None);
+    let source = efmr.folder.path().join("Downloads/one.bevoice");
+    let manifest = json!({ "schemaVersion": 1, "kind": "betterendfield-voice-pack", "id": "one", "name": "One", "version": "1", "entries": [{}] });
+    super::super::efmr_voice_packs::tests::write_pack(&source, &manifest.to_string());
+    let import = || efmr.service.import_voice_packs(std::slice::from_ref(&source));
+    assert!(import().is_err());
+    efmr.pack(441, "[Include]\n", "c");
+    efmr.service.prepare_launch().unwrap();
+    assert!(import().is_err() && !efmr.service.at("Voices").exists());
+    let status = efmr.service.status();
+    assert!(status.voices.unwrap().packs.is_none());
+    efmr.pack(442, "[Include]\n", "d");
+    efmr.service.prepare_launch().unwrap();
+    assert_eq!(import().unwrap().names, ["One"]);
+    assert_eq!(efmr.text("efmr-voices.ini"), "[voices]\r\nenabled=on\r\n\r\n[packs]\r\none.bevoice=on\r\n");
+    let status = efmr.service.status();
+    assert!(status.voices.unwrap().packs.unwrap()[0].enabled);
+    fs::write(efmr.service.at("efmr-voices.ini"), "[voices]\nenabled=maybe\n").unwrap();
+    assert!(import().unwrap_err().to_string().contains("efmr-voices.ini"));
+}
+
+#[test]
 fn a_new_installation_has_the_manager_settings_before_the_first_launch() {
     use crate::games::endfield::{
         efmr_shortcuts::Shortcut,

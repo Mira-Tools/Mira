@@ -189,13 +189,19 @@ impl Efmr {
         .detach();
     }
 
+    /// Something was written elsewhere that a running game has yet to read.
+    pub fn written(&mut self, cx: &mut Context<Self>) {
+        self.waiting = true;
+        self.look(cx);
+        cx.notify();
+    }
+
     /// Says how a change went. A running game reads it only on a reload.
     pub fn saved(&mut self, answer: Result<()>, cx: &mut Context<Self>) {
         match answer {
             Ok(()) => {
                 Toast::new(t!("settings.efmr.options.saved")).success().key(SAVED).show(cx);
-                self.waiting = true;
-                self.look(cx);
+                self.written(cx);
             }
             Err(error) => {
                 Toast::error(&error).key(SAVED).show(cx);

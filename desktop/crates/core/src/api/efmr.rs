@@ -5,10 +5,11 @@
 use crate::{
     games::endfield::{
         control_pipe::{Control, ControlError, Failure},
-        efmr_binds, efmr_control, efmr_live as live, efmr_motion, efmr_voices, service,
+        efmr_binds, efmr_control, efmr_live as live, efmr_motion, efmr_voice_packs, efmr_voices, service,
     },
     overlay::{mod_comparison, mod_controls},
     prelude::*,
+    support::dialogs::{self, FileFilter, PickOptions},
     system::files,
 };
 
@@ -19,11 +20,12 @@ pub use crate::games::{
         efmr_binds::{Bind, BindAction, BindChange, BindGroup, BindKind, BindSettings, BindTarget, recorded as recorded_bind},
         efmr_cloth::{ClothChange, ClothRule, ClothSettings, ClothValue},
         efmr_live::{
-            CompareState, Comparison, Dancer, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, Motion, MotionCommand, Need, Pack, Packs,
-            PerfCommand, Performance, Phase, Placed, Spot, Switched,
+            CompareState, Comparison, Dancer, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, LoadedPack, Motion,
+            MotionCommand, Need, Pack, Packs, PerfCommand, Performance, Phase, Placed, Spot, Standing, Switched, Voices,
         },
         efmr_motion::{MotionField, MotionSettings, MotionValue, PARTNERS},
         efmr_names::{ModName, ModNames, character_name, characters},
+        efmr_voice_packs::{PackImport, VoicePack, is_pack as is_voice_pack},
         efmr_voices::{VoiceChange, VoiceLanguage, VoiceSettings},
     },
     mmd::{MotionSet, MotionSets},
@@ -184,6 +186,37 @@ pub fn set_voice(change: &VoiceChange) -> Result<VoiceSettings> {
 /// The game's names of those who have spoken since it was started last, the latest first.
 pub fn heard_speakers() -> Vec<String> {
     efmr_voices::heard(&service::efmr().root)
+}
+
+/// Copies packs of voices to EFMR and uses them. It asks about those that are there already.
+pub fn import_voice_packs(sources: &[PathBuf]) -> Result<PackImport> {
+    operation_log::run("efmr:import-voices", json!({ "paths": sources }), || service::efmr().import_voice_packs(sources))
+}
+
+/// Lets the user pick packs of voices. Nothing when canceled.
+pub fn pick_voice_packs() -> Result<Option<PackImport>> {
+    let filters = vec![FileFilter { name: t!("desktop.efmr.packs.title"), extensions: vec!["bevoice".into()] }];
+    let options = PickOptions { title: t!("desktop.efmr.packs.pick"), filters, ..Default::default() };
+    let files = dialogs::pick_files(&options);
+    if files.is_empty() { Ok(None) } else { import_voice_packs(&files).map(Some) }
+}
+
+/// Moves a pack of voices to the recycle bin.
+pub fn remove_voice_pack(file: &str) -> Result<VoiceSettings> {
+    operation_log::run("efmr:remove-voices", json!({ "name": file }), || service::efmr().remove_voice_pack(file))
+}
+
+pub fn open_voice_folder() -> Result<()> {
+    operation_log::run("efmr:open-voice-folder", (), || {
+        let folder = efmr_voice_packs::folder(&service::efmr().root);
+        std::fs::create_dir_all(&folder)?;
+        files::open_path(&folder)
+    })
+}
+
+/// The packs of voices as the running game has them.
+pub fn voices() -> Heard<Voices> {
+    heard(live::voices_if_free(&control()))
 }
 
 /// Gives something of a Mod a key of the player's own, or takes it away.

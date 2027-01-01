@@ -1,6 +1,6 @@
-//! Speakers with a voice language of their own: `efmr-voices.ini` (`native/efmr/docs/voices.md`). The game knows speakers
-//! by names of its own, which the log tells once somebody has spoken. EFMR drops the whole file for one entry it cannot
-//! read.
+//! Who speaks another language, and the packs of voices: `efmr-voices.ini` (`native/efmr/docs/voices.md`). The game
+//! knows speakers by names of its own, which the log tells once somebody has spoken. EFMR drops the whole file for one
+//! entry it cannot read.
 
 use std::{
     fs::File,
@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::{
+    efmr_voice_packs::{self as packs, VoicePack},
     runtime_version::{PLAY, Version, at_least},
     settings_file::{FileFault, Section, new_ini, on_off, read_ini, save, word},
 };
@@ -15,6 +16,8 @@ use crate::{games::ini_file::Ini, prelude::*};
 
 const FILE: &str = "efmr-voices.ini";
 const SECTION: &str = "voices";
+/// The packs that are in use, the first of them before the others.
+const PACKS: &str = "packs";
 const SWITCH: &str = "enabled";
 /// Shouts in a fight follow as well.
 const SHORT: &str = "short_lines";
@@ -23,6 +26,7 @@ pub const SINCE: Version = [1, 1, 0, 413];
 const MAX_BYTES: usize = 16384;
 /// What EFMR takes.
 const SPEAKERS: usize = 256;
+const PACK_COUNT: usize = 64;
 const NAME: usize = 64;
 const LOG: &str = "efmr.log";
 /// The end of a long log that is looked through.
@@ -81,6 +85,8 @@ pub struct VoiceSettings {
     pub short_lines: Option<bool>,
     /// In the order of the file.
     pub speakers: Vec<(String, VoiceLanguage)>,
+    /// The first that has a line is the one that is heard. Nothing for an EFMR without packs.
+    pub packs: Option<Vec<VoicePack>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +96,13 @@ pub enum VoiceChange {
     ShortLines(bool),
     /// Gives a speaker a language. Nothing makes it that of everybody again.
     Speaker(String, Option<VoiceLanguage>),
+    /// Uses a pack or not, by its file.
+    Pack(String, bool),
+    /// The files of all packs, the most important one first.
+    PackOrder(Vec<String>),
+    /// New packs, which are used before the others. One that is known keeps its place and its switch.
+    AddPacks(Vec<String>),
+    ForgetPack(String),
 }
 
 /// The file as it says.
@@ -97,18 +110,29 @@ struct Written {
     enabled: bool,
     short_lines: bool,
     speakers: Vec<(String, VoiceLanguage)>,
+    packs: Vec<(String, bool)>,
 }
 
 /// Reads the file as EFMR does. `extended` is one of [`PLAY`] or later. The error is the first line that is wrong.
 fn parse(sections: Vec<Section<'_>>, extended: bool) -> std::result::Result<Written, usize> {
-    let mut written = Written { enabled: true, short_lines: true, speakers: Vec::new() };
+    let mut written = Written { enabled: true, short_lines: true, speakers: Vec::new(), packs: Vec::new() };
     for section in sections {
-        if section.name != SECTION {
+        let is_voices = section.name == SECTION;
+        if !is_voices && !(extended && section.name == PACKS) {
             return Err(section.line + 1);
         }
         let (mut has_switch, mut has_short) = (false, false);
         for entry in section.entries {
             let wrong = entry.line + 1;
+            if !is_voices {
+                let on = on_off(entry.value).filter(|_| packs::is_file_name(entry.name)).ok_or(wrong)?;
+                let is_known = written.packs.iter().any(|(known, _)| packs::is_same_file(known, entry.name));
+                if is_known || written.packs.len() == PACK_COUNT {
+                    return Err(wrong);
+                }
+                written.packs.push((entry.name.to_owned(), on));
+                continue;
+            }
             let switch = match entry.name {
                 name if name.eq_ignore_ascii_case(SWITCH) => Some((&mut written.enabled, &mut has_switch)),
                 name if extended && name.eq_ignore_ascii_case(SHORT) => Some((&mut written.short_lines, &mut has_short)),
@@ -143,12 +167,13 @@ pub fn read(root: &Path, version: Option<&str>) -> Option<VoiceSettings> {
         Err(fault) => return Some(VoiceSettings { fault: Some(fault), ..Default::default() }),
     };
     // Without a file nobody is listened to.
-    let written = written.unwrap_or(Written { enabled: false, short_lines: true, speakers: Vec::new() });
+    let written = written.unwrap_or(Written { enabled: false, short_lines: true, speakers: Vec::new(), packs: Vec::new() });
     Some(VoiceSettings {
         fault: None,
         enabled: written.enabled,
         short_lines: extended.then_some(written.short_lines),
         speakers: written.speakers,
+        packs: extended.then(|| packs::library(root, &written.packs)),
     })
 }
 
@@ -157,14 +182,16 @@ pub fn write(root: &Path, change: &VoiceChange, version: Option<&str>) -> Result
     let (mut ini, before) = read_file(root, extended)?.unwrap_or_else(|| {
         let mut ini = new_ini().exact();
         ini.set(SECTION, SWITCH, word(true));
-        (ini, Written { enabled: true, short_lines: true, speakers: Vec::new() })
+        (ini, Written { enabled: true, short_lines: true, speakers: Vec::new(), packs: Vec::new() })
     });
-    ensure!(extended || !matches!(change, VoiceChange::ShortLines(_)), t!("backend.efmr.invalidValue"));
+    let is_new = !matches!(change, VoiceChange::Enabled(_) | VoiceChange::Speaker(..));
+    ensure!(extended || !is_new, t!("desktop.efmr.packs.unsupported"));
     // Words are read in any case and changed as they are written.
     let spelled = |ini: &Ini, word: &str| {
         let known = ini.section(SECTION).into_iter().find(|entry| entry.key.eq_ignore_ascii_case(word));
         known.map_or(word, |entry| entry.key).to_owned()
     };
+    let listed = |file: &str| before.packs.iter().map(|(known, _)| known).find(|known| packs::is_same_file(known, file));
     match change {
         VoiceChange::Enabled(on) => ini.set(SECTION, &spelled(&ini, SWITCH), word(*on)),
         VoiceChange::ShortLines(on) => ini.set(SECTION, &spelled(&ini, SHORT), word(*on)),
@@ -179,6 +206,35 @@ pub fn write(root: &Path, change: &VoiceChange, version: Option<&str>) -> Result
                 None => ini.remove(SECTION, name),
             }
         }
+        VoiceChange::Pack(file, on) => {
+            ensure!(packs::is_file_name(file), t!("desktop.efmr.packs.problems.badName"));
+            ensure!(listed(file).is_some() || before.packs.len() < PACK_COUNT, t!("desktop.efmr.packs.tooMany"));
+            ini.set(PACKS, listed(file).unwrap_or(file), word(*on));
+        }
+        VoiceChange::PackOrder(files) => {
+            // One the settings cannot name has no place among the others.
+            let named = files.iter().filter(|file| packs::is_file_name(file));
+            let files: Vec<String> = named.map(|file| listed(file).unwrap_or(file).clone()).collect();
+            ensure!(files.len() <= PACK_COUNT, t!("desktop.efmr.packs.tooMany"));
+            for file in files.iter().filter(|file| listed(file).is_none()) {
+                ini.set(PACKS, file, word(false));
+            }
+            ini.arrange(PACKS, &files);
+        }
+        VoiceChange::AddPacks(files) => {
+            let new: Vec<String> = files.iter().filter(|file| listed(file).is_none()).cloned().collect();
+            for file in &new {
+                ensure!(packs::is_file_name(file), t!("desktop.efmr.packs.problems.badName"));
+                ini.set(PACKS, file, word(true));
+            }
+            ensure!(new.len() + before.packs.len() <= PACK_COUNT, t!("desktop.efmr.packs.tooMany"));
+            let order: Vec<String> = new.into_iter().chain(before.packs.iter().map(|(file, _)| file.clone())).collect();
+            ini.arrange(PACKS, &order);
+        }
+        VoiceChange::ForgetPack(file) => match listed(file) {
+            Some(file) => ini.remove(PACKS, file),
+            None => return Ok(()),
+        },
     }
     save(root, FILE, &ini.text(), MAX_BYTES)
 }
@@ -212,7 +268,7 @@ mod tests {
 
     const NEW: Option<&str> = Some("1.1.0.413");
 
-    /// Writes as the manager does for an EFMR that leaves short lines alone.
+    /// Writes as the manager does for an EFMR from before the packs.
     fn write(root: &Path, change: &VoiceChange) -> Result<()> {
         super::write(root, change, NEW)
     }
@@ -267,6 +323,7 @@ mod tests {
             ("[voices]\nenabled=maybe", 2),
             // What this EFMR does not know yet is wrong for it.
             ("[voices]\nshort_lines=on\n", 2),
+            ("[voices]\n\n[packs]\na.bevoice=on\n", 3),
         ] {
             fs::write(root.join(FILE), text).unwrap();
             assert_eq!(read(root, NEW).unwrap().fault.and_then(|fault| fault.line), Some(line), "{text}");
@@ -277,19 +334,42 @@ mod tests {
     const PLAYS: Option<&str> = Some("1.1.0.442");
 
     #[test]
-    fn short_lines_follow_unless_the_file_says_otherwise() {
+    fn short_lines_and_packs_are_written_beside_what_is_there() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        let change = |on| super::write(root, &VoiceChange::ShortLines(on), PLAYS).unwrap();
-        assert_eq!((read(root, NEW).unwrap().short_lines, read(root, PLAYS).unwrap().short_lines), (None, Some(true)));
+        let text = || fs::read_to_string(root.join(FILE)).unwrap();
+        let change = |change| super::write(root, &change, PLAYS).unwrap();
+        let fresh = read(root, PLAYS).unwrap();
+        assert_eq!((fresh.enabled, fresh.short_lines, fresh.packs), (false, Some(true), Some(Vec::new())));
         assert!(write(root, &VoiceChange::ShortLines(false)).is_err() && !root.join(FILE).exists());
-        change(false);
-        assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), "[voices]\r\nenabled=on\r\nshort_lines=off\r\n");
-        fs::write(root.join(FILE), "[Voices]\nShort_Lines = off ; mine\nnpc = jp\n").unwrap();
-        change(true);
-        assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), "[Voices]\nShort_Lines = on ; mine\nnpc = jp\n");
-        fs::write(root.join(FILE), "[voices]\nshort_lines=yes\n").unwrap();
-        assert_eq!(read(root, PLAYS).unwrap().fault.and_then(|fault| fault.line), Some(2));
+        change(VoiceChange::AddPacks(vec!["a b.bevoice".into()]));
+        assert_eq!(text(), "[voices]\r\nenabled=on\r\n\r\n[packs]\r\na b.bevoice=on\r\n");
+        fs::write(root.join(FILE), "; mine\n[Voices]\nShort_Lines = on\nnpc = jp\n\n# loud first\n[Packs]\nold.bevoice = off\n; quiet\nb.bevoice = on ; hers\n").unwrap();
+        change(VoiceChange::ShortLines(false));
+        change(speaker("chr", Some(VoiceLanguage::Korean)));
+        change(VoiceChange::AddPacks(vec!["new.bevoice".into(), "OLD.bevoice".into()]));
+        change(VoiceChange::Pack("B.bevoice".into(), false));
+        assert_eq!(
+            text(),
+            "; mine\n[Voices]\nShort_Lines = off\nnpc = jp\nchr=korean\n\n# loud first\n[Packs]\nnew.bevoice=on\n; quiet\nold.bevoice = off\nb.bevoice = off ; hers\n"
+        );
+        change(VoiceChange::PackOrder(vec!["b.bevoice".into(), "x=y.bevoice".into(), "other.bevoice".into(), "new.bevoice".into(), "old.bevoice".into()]));
+        change(VoiceChange::ForgetPack("new.bevoice".into()));
+        assert!(text().ends_with("[Packs]\nb.bevoice = off ; hers\n; quiet\nother.bevoice=off\nold.bevoice = off\n"), "{}", text());
+        let settings = read(root, PLAYS).unwrap();
+        assert_eq!((settings.enabled, settings.short_lines, settings.speakers.len()), (true, Some(false), 2));
+        let packs: Vec<_> = settings.packs.unwrap().into_iter().map(|pack| (pack.file, pack.enabled)).collect();
+        assert_eq!(packs, [("b.bevoice".into(), false), ("other.bevoice".into(), false), ("old.bevoice".into(), false)]);
+        for (text, line) in [
+            ("[voices]\nshort_lines=yes\n", 2),
+            ("[voices]\n[packs]\na.bevoice=1\n", 3),
+            ("[packs]\na.bevoice=on\nA.bevoice=off\n", 3),
+            ("[packs]\na.zip=on\n", 2),
+            ("[voices]\n[other]\n", 2),
+        ] {
+            fs::write(root.join(FILE), text).unwrap();
+            assert_eq!(read(root, PLAYS).unwrap().fault.and_then(|fault| fault.line), Some(line), "{text}");
+        }
     }
 
     #[test]

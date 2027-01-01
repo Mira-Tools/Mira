@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use qaqr_core::{api::downloads, task};
 use qaqr_ui::{file_drop::DropPlan, prelude::*};
+use qaqr_ui_extras::voice_packs;
 
 use crate::library::{LibraryExt as _, LoadState};
 pub use flow::{FlowEvent, ImportFlow, Phase, Section};
@@ -105,6 +106,9 @@ pub fn background(cx: &mut App) -> Option<Background> {
 
 /// What a drop of these files would do, for a `FileDrop`.
 pub fn drop_plan(paths: &[PathBuf], target: Option<&SharedString>, cx: &App) -> DropPlan {
+    if let Some(plan) = voice_packs::drop_plan(paths) {
+        return plan;
+    }
     let ready = cx.has_global::<crate::library::Current>()
         && !matches!(cx.global::<crate::library::Current>().0.read(cx).state(), LoadState::MissingFolder);
     if !ready {
@@ -127,8 +131,10 @@ pub fn open(target: ImportTarget, window: &mut Window, cx: &mut App) {
     begin(target, window, cx);
 }
 
-/// Imports files and folders, or adds them to an import whose choice is still open.
+/// Imports files and folders, or adds them to an import whose choice is still open. Packs of voices are no Mods and go
+/// to EFMR.
 pub fn start(paths: Vec<PathBuf>, target: ImportTarget, window: &mut Window, cx: &mut App) {
+    let paths = voice_packs::take(paths, cx);
     if paths.is_empty() {
         return;
     }

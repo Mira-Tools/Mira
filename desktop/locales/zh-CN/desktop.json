@@ -1081,11 +1081,65 @@
       "badName": "名称只能包含字母、数字、下划线、连字符和点",
       "tooMany": "最多为 256 名角色单独设置",
       "summaryLong": "让个别角色说另一种语言，其他人不变。只影响剧情和较长的台词，战斗语音不变",
+      "change": "更换配音",
+      "changeHint": "关闭后，下方的语音包也会停用。要用其他语言，请先在游戏设置里下载语音",
       "shortLines": "战斗短语音也更换",
-      "shortLinesHint": "攻击、受击等短句也使用角色单独设置的语言"
+      "shortLinesHint": "攻击、受击等短句也使用角色单独设置的语言",
+      "shortLinesLacking": "当前游戏版本不支持更换短语音，剧情和较长的台词不受影响"
+    },
+    "packs": {
+      "title": "自定义语音包",
+      "summary": "用 .bevoice 语音包替换角色的语音，没有收录的句子不变。同一句出现在多个包里时，使用排在前面的包",
+      "import": "导入语音包",
+      "pick": "选择语音包",
+      "openFolder": "打开语音包文件夹",
+      "none": "还没有语音包",
+      "noneHint": "点「导入语音包」选择文件，或把 .bevoice 文件拖进窗口",
+      "asleep": "打开上方的「更换配音」后，语音包才会生效",
+      "count": "{{count}} 条语音",
+      "known": "{{count}} 条语音，游戏中识别 {{known}} 条",
+      "up": "提高优先级",
+      "down": "降低优先级",
+      "remove": "删除",
+      "removeTitle": "删除语音包「{{name}}」？",
+      "removeDetail": "文件会移到回收站",
+      "drop": "导入语音包",
+      "dropDetail": "用于《明日方舟：终末地》的 EFMR",
+      "importedOne": "已导入语音包「{{name}}」",
+      "imported": "已导入 {{count}} 个语音包",
+      "later": "重载 Mod 或重启游戏后生效",
+      "failed": "语音包未能导入",
+      "show": "查看",
+      "unsupported": "当前 EFMR 版本不支持语音包，请先更新 EFMR",
+      "noVersion": "未注明版本",
+      "exists": {
+        "title": "「{{name}}」已经导入过",
+        "detail": "现有文件：{{file}}（{{old}}）\n新文件的版本：{{new}}",
+        "skip": "跳过",
+        "both": "两个都保留",
+        "replace": "替换"
+      },
+      "inUse": "文件正在使用，请关闭游戏后再替换",
+      "copyFailed": "无法复制到语音包文件夹，请检查磁盘空间和写入权限",
+      "problems": {
+        "unreadable": "无法打开这个文件",
+        "broken": "文件不完整或已损坏",
+        "noManifest": "缺少语音清单，不是可用的语音包",
+        "badManifest": "语音清单有误，请联系作者",
+        "otherKind": "不是语音包",
+        "newer": "语音包的格式较新，当前版本还不支持",
+        "empty": "里面没有语音",
+        "badName": "文件名不能含有等号或分号，也不能以井号或方括号开头，请先改名",
+        "missing": "语音包文件夹里没有这个文件",
+        "unplayable": "里面的语音都无法播放",
+        "other": "EFMR 无法使用这个语音包"
+      },
+      "tooMany": "最多使用 64 个语音包",
+      "partly": "部分语音无法使用，这些句子保持原声"
     },
     "characters": {
-      "page": "角色与配音"
+      "page": "角色与配音",
+      "unavailable": "当前游戏版本不支持，EFMR 已自动停用这项功能"
     }
   },
   "hdr": {

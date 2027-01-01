@@ -19,12 +19,14 @@ fn text(key: &str) -> String {
 pub struct VoicesGroup {
     efmr: Entity<Efmr>,
     heard: Vec<String>,
+    /// The running game lacks what it takes, for everything or for short lines alone.
+    lacking: (bool, bool),
 }
 
 impl VoicesGroup {
     pub fn new(efmr: Entity<Efmr>, cx: &mut Context<Self>) -> Self {
         cx.observe(&efmr, |_, _, cx| cx.notify()).detach();
-        Self { efmr, heard: Vec::new() }
+        Self { efmr, heard: Vec::new(), lacking: (false, false) }
     }
 
     /// Looks who has spoken in the meantime.
@@ -37,6 +39,12 @@ impl VoicesGroup {
             });
         })
         .detach();
+    }
+
+    pub fn tell(&mut self, lacking: (bool, bool), cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.lacking, lacking) != lacking {
+            cx.notify();
+        }
     }
 
     fn change(&self, change: VoiceChange, cx: &mut Context<Self>) {
@@ -64,6 +72,7 @@ impl Render for VoicesGroup {
         let Some(settings) = self.efmr.read(cx).read(cx).and_then(|status| status.voices.clone()) else {
             return SettingGroup::new("");
         };
+        // An EFMR that leaves short lines alone has no packs either.
         let long_only = settings.short_lines.is_none();
         let group = SettingGroup::new(text("title")).description(text(if long_only { "summaryLong" } else { "summary" }));
         if let Some(fault) = settings.fault {
@@ -71,7 +80,10 @@ impl Render for VoicesGroup {
         }
         let enabled = Switch::new("voices", settings.enabled)
             .on_change(cx.listener(|group, on: &bool, _, cx| group.change(VoiceChange::Enabled(*on), cx)));
-        let group = group.child(SettingRow::new("voices", text("enabled")).description(text("enabledHint")).control(enabled));
+        let (title, hint) = if long_only { ("enabled", "enabledHint") } else { ("change", "changeHint") };
+        let lacks = settings.enabled && self.lacking.0;
+        let enabled = SettingRow::new("voices", text(title)).description(text(hint)).control(enabled);
+        let group = group.child(enabled.when(lacks, |row| row.note(Tone::Warning, t!("desktop.efmr.characters.unavailable"))));
         if !settings.enabled {
             return group;
         }
@@ -80,6 +92,7 @@ impl Render for VoicesGroup {
                 .on_change(cx.listener(|group, on: &bool, _, cx| group.change(VoiceChange::ShortLines(*on), cx)));
             SettingRow::new("short-lines", text("shortLines"))
                 .description(text("shortLinesHint"))
+                .when(on && !lacks && self.lacking.1, |row| row.note(Tone::Warning, text("shortLinesLacking")))
                 .control(switch)
         });
         let has = |name: &String| settings.speakers.iter().any(|(known, _)| known == name);

@@ -1,9 +1,11 @@
-//! What EFMR says in English about performances, in the words of this program. Its log has the same sentences, so they
-//! stay English there. One that is not known stays as it is.
+//! What EFMR says in English about performances and packs of voices, in the words of this program. Its log has the same
+//! sentences, so they stay English there. One about a performance that is not known stays as it is.
 
-/// The sentences by their words below `desktop.efmr.motion.said`. A name can follow a sentence. The first that fits
-/// counts.
-const MOVEMENTS: &[(&str, &[&str])] = &[
+/// Sentences by their words in the texts. A name can follow a sentence. The first that fits counts.
+type Sentences = &'static [(&'static str, &'static [&'static str])];
+
+/// Below `desktop.efmr.motion.said`.
+const MOVEMENTS: Sentences = &[
     ("noCharacter", &["no character in the world"]),
     ("unsupported", &["not available in this version of the game"]),
     (
@@ -31,19 +33,35 @@ const MOVEMENTS: &[(&str, &[&str])] = &[
     ),
 ];
 
-fn known(text: &str) -> Option<String> {
+/// Below `desktop.efmr.packs.problems`.
+const PACKS: Sentences = &[
+    ("unplayable", &["none of the entries can be used"]),
+    ("missing", &["not found"]),
+    ("noManifest", &["no manifest.json"]),
+    ("badManifest", &["manifest.json", "no id, name or version"]),
+    ("otherKind", &["no voice package"]),
+    ("newer", &["written for another version"]),
+    ("empty", &["no entries"]),
+];
+
+fn known(text: &str, all: Sentences) -> Option<&'static str> {
     let fits = |known: &str| text.strip_prefix(known).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']));
-    let (key, _) = MOVEMENTS.iter().find(|(_, sentences)| sentences.iter().any(|known| fits(known)))?;
-    Some(t!(format!("desktop.efmr.motion.said.{key}")))
+    all.iter().find(|(_, sentences)| sentences.iter().any(|known| fits(known))).map(|(key, _)| *key)
+}
+
+/// Why a pack of voices cannot be used.
+pub fn voices(text: &str) -> String {
+    t!(format!("desktop.efmr.packs.problems.{}", known(text, PACKS).unwrap_or("other")))
 }
 
 /// Why a work did not play. The name of a file comes first when it is about one.
 pub fn movement(text: &str) -> String {
+    let said = |text| known(text, MOVEMENTS).map(|key| t!(format!("desktop.efmr.motion.said.{key}")));
     let about_file = || {
         let (file, rest) = text.split_once(": ")?;
-        Some(t!("desktop.efmr.motion.said.file", file = file, text = known(rest)?))
+        Some(t!("desktop.efmr.motion.said.file", file = file, text = said(rest)?))
     };
-    known(text).or_else(about_file).unwrap_or_else(|| text.to_owned())
+    said(text).or_else(about_file).unwrap_or_else(|| text.to_owned())
 }
 
 #[cfg(test)]
@@ -56,5 +74,8 @@ mod tests {
         assert_eq!(movement("b.vmd: truncated motion file"), "b.vmd：文件不完整或已损坏");
         assert_eq!(movement("character has no bone pelvis"), "这个角色的骨骼不能用来播放");
         assert_eq!(movement("x.vmd: something new"), "x.vmd: something new");
+        for (sentence, expected) in [("manifest.json cannot be read", "语音清单有误，请联系作者"), ("something new", "EFMR 无法使用这个语音包")] {
+            assert_eq!(voices(sentence), expected);
+        }
     }
 }

@@ -19,12 +19,14 @@ use super::{
     efmr_diagnostics::{self, DiagnosticChange, DiagnosticUpdate, Diagnostics},
     efmr_keys::{self, EfmrHotkeys},
     efmr_motion::{self, MotionField, MotionSettings, MotionValue},
+    efmr_voice_packs::{self, PackImport},
     efmr_voices::{self, VoiceChange, VoiceSettings},
     native_camera::{self, CameraField, CameraSettings, CameraValue},
     native_runtime::{LocalRuntime, RuntimeSnapshot},
     native_runtime_reader::RuntimeReader,
     native_settings::{self, NameSettings, NativeOptions, OptionField, ProfileChange, UidSettings},
     present_method::{PresentMethod, Vendor},
+    runtime_version::{PLAY, at_least},
     vulkan::{Check, ForkBuild},
 };
 use crate::{
@@ -453,6 +455,29 @@ impl EfmrService {
         let version = self.version();
         let version = version.as_deref();
         self.write(|| efmr_voices::write(&self.root, change, version), || efmr_voices::read(&self.root, version).unwrap_or_default())
+    }
+
+    /// Takes packs of voices in and uses them. It asks about those that are there already.
+    pub fn import_voice_packs(&self, sources: &[PathBuf]) -> Result<PackImport> {
+        self.require_installed()?;
+        let version = self.version();
+        ensure!(at_least(version.as_deref(), PLAY), t!("desktop.efmr.packs.unsupported"));
+        // A settings file that cannot be read keeps the packs from being used.
+        if let Some(fault) = efmr_voices::read(&self.root, version.as_deref()).and_then(|settings| settings.fault) {
+            return Err(fault.into());
+        }
+        let import = efmr_voice_packs::import(&self.root, sources)?;
+        if !import.files.is_empty() {
+            self.set_voice(&VoiceChange::AddPacks(import.files.clone()))?;
+        }
+        Ok(import)
+    }
+
+    /// Moves a pack of voices to the recycle bin.
+    pub fn remove_voice_pack(&self, file: &str) -> Result<VoiceSettings> {
+        self.require_installed()?;
+        efmr_voice_packs::remove(&self.root, file)?;
+        self.set_voice(&VoiceChange::ForgetPack(file.into()))
     }
 
     pub fn set_bind(&self, change: &BindChange) -> Result<BindSettings> {

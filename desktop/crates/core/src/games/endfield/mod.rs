@@ -24,6 +24,7 @@ pub mod efmr_motion;
 pub mod efmr_names;
 pub mod efmr_said;
 pub mod efmr_shortcuts;
+pub mod efmr_voice_packs;
 pub mod efmr_voices;
 pub mod efmr_weather;
 pub mod hdr;

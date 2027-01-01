@@ -376,8 +376,10 @@ impl Render for ImportSheet {
             .child(div().relative().flex_1().min_h_0().child(body))
             .children(foot)
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
-                let paths = files.paths().to_vec();
-                this.flow.update(cx, |flow, cx| flow.add_paths(paths, cx));
+                let paths = qaqr_ui_extras::voice_packs::take(files.paths().to_vec(), cx);
+                if !paths.is_empty() {
+                    this.flow.update(cx, |flow, cx| flow.add_paths(paths, cx));
+                }
             }))
     }
 }

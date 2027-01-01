@@ -284,6 +284,18 @@ impl Ini {
         self.lines.splice(place..place, [format!("{mark}[{section}]{ending}"), ending.to_owned()]);
     }
 
+    /// Puts entries of a section in this order, on the lines they have among them. Comments and other entries stay.
+    pub fn arrange(&mut self, section: &str, keys: &[String]) {
+        let found: Vec<usize> = keys.iter().filter_map(|key| self.entry(section, key)).map(|entry| entry.line).collect();
+        let texts: Vec<String> = found.iter().map(|line| self.lines[*line].trim_end_matches('\r').to_owned()).collect();
+        let mut places = found;
+        places.sort_unstable();
+        for (place, text) in places.into_iter().zip(texts) {
+            let ending = if self.lines[place].ends_with('\r') { "\r" } else { "" };
+            self.lines[place] = text + ending;
+        }
+    }
+
     pub fn remove(&mut self, section: &str, key: &str) {
         while let Some(Entry { line, .. }) = self.entry(section, key) {
             self.lines.remove(line);
@@ -389,10 +401,13 @@ mod tests {
     }
 
     #[test]
-    fn entries_that_differ_in_case_are_told_apart_where_the_reader_does() {
-        let mut file = Ini::from_text("[a]\nB.x = on\nb.x=off\nc=on\n", with(Wins::Last)).exact();
+    fn entries_change_places_and_keep_their_comments_and_case() {
+        let text = "[a]\r\n; first\r\nB.x = on\r\n\r\nb.x=off\r\nc=on";
+        let mut file = Ini::from_text(text, with(Wins::Last)).exact();
+        file.arrange("a", &["c".into(), "B.x".into(), "gone".into()]);
+        assert_eq!(file.text(), "[a]\r\n; first\r\nc=on\r\n\r\nb.x=off\r\nB.x = on");
         file.set("a", "b.x", "on");
-        file.remove("a", "B.x");
-        assert_eq!(file.text(), "[a]\nb.x=on\nc=on\n");
+        file.remove("a", "c");
+        assert_eq!(file.text(), "[a]\r\n; first\r\n\r\nb.x=on\r\nB.x = on");
     }
 }

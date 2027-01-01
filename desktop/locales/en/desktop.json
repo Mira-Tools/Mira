@@ -303,11 +303,65 @@
       "badName": "The name can have letters, digits, underscores, hyphens and dots only",
       "tooMany": "There can be 256 at most",
       "summaryLong": "Lets single characters speak another language. Only for stories and longer lines, not for short calls in a fight",
+      "change": "Change voices",
+      "changeHint": "Also turns the voice packs below on and off. Download other languages in the settings of the game first",
       "shortLines": "Short calls in a fight too",
-      "shortLinesHint": "Attacks and hits use the language set for the character as well"
+      "shortLinesHint": "Attacks and hits use the language set for the character as well",
+      "shortLinesLacking": "This version of the game does not support it for short calls. Stories and longer lines still work"
+    },
+    "packs": {
+      "title": "Voice packs",
+      "summary": "Replaces lines of characters with .bevoice packs. Lines that are not in a pack stay as they are. When several packs have the same line, the upper one is used",
+      "import": "Import voice packs",
+      "pick": "Choose voice packs",
+      "openFolder": "Open the folder of voice packs",
+      "none": "No voice packs yet",
+      "noneHint": "Choose files with “Import voice packs”, or drag .bevoice files into the window",
+      "asleep": "Voice packs are used once “Change voices” above is on",
+      "count": "{{count}} lines",
+      "known": "{{count}} lines, {{known}} known to the game",
+      "up": "Move up",
+      "down": "Move down",
+      "remove": "Delete",
+      "removeTitle": "Delete the voice pack “{{name}}”?",
+      "removeDetail": "The file goes to the recycle bin",
+      "drop": "Import voice packs",
+      "dropDetail": "For EFMR of Arknights: Endfield",
+      "importedOne": "Imported the voice pack “{{name}}”",
+      "imported": "Imported {{count}} voice packs",
+      "later": "Reload Mods or restart the game to apply",
+      "failed": "The voice packs could not be imported",
+      "show": "Show",
+      "unsupported": "This version of EFMR has no voice packs. Update EFMR first",
+      "noVersion": "no version given",
+      "exists": {
+        "title": "“{{name}}” was imported before",
+        "detail": "Current file: {{file}} ({{old}})\nVersion of the new file: {{new}}",
+        "skip": "Skip",
+        "both": "Keep both",
+        "replace": "Replace"
+      },
+      "inUse": "The file is in use. Close the game and try again",
+      "copyFailed": "Could not copy to the folder of voice packs. Check the free space and the permissions",
+      "problems": {
+        "unreadable": "The file cannot be opened",
+        "broken": "The file is incomplete or damaged",
+        "noManifest": "It has no list of voices, so it is not a voice pack",
+        "badManifest": "Its list of voices is faulty. Tell the author",
+        "otherKind": "This is not a voice pack",
+        "newer": "The pack is of a newer format that is not supported yet",
+        "empty": "There are no voices in it",
+        "badName": "The file name cannot contain an equals sign or semicolon, or begin with a hash or bracket. Rename it first",
+        "missing": "The file is not in the folder of voice packs",
+        "unplayable": "None of its voices can be played",
+        "other": "EFMR cannot use this voice pack"
+      },
+      "tooMany": "There can be 64 voice packs at most",
+      "partly": "Some of its voices cannot be used, and those lines stay as they are"
     },
     "characters": {
-      "page": "Characters and voices"
+      "page": "Characters and voices",
+      "unavailable": "This version of the game does not support it, so EFMR has turned it off"
     }
   }
 }
