@@ -1140,6 +1140,29 @@
     "characters": {
       "page": "角色与配音",
       "unavailable": "当前游戏版本不支持，EFMR 已自动停用这项功能"
+    },
+    "login": {
+      "title": "开屏角色",
+      "summary": "把登录画面里的管理员换成你选的角色。下次进入登录画面时生效，刚出现时仍是管理员，载入后再换人",
+      "enabled": "更换开屏角色",
+      "chooseFirst": "请先在下方选择角色",
+      "character": "角色",
+      "choose": "选择角色",
+      "motion": "动作",
+      "auto": "自动",
+      "motionHint": "启动游戏后可选择其他动作",
+      "motionReload": "重载 Mod 后可选择其他动作",
+      "motionReading": "正在从游戏读取可选的动作",
+      "motionNone": "这名角色没有其他可选的动作",
+      "noCharacter": "请先选择角色",
+      "problems": {
+        "noModel": "游戏里没有这名角色的模型",
+        "slow": "载入角色的时间太长",
+        "noMotion": "这名角色没有适合的动作",
+        "unreadable": "无法载入这名角色",
+        "noAdministrator": "这个登录画面上没有管理员可以替换",
+        "other": "这次没能换上，登录画面仍是管理员"
+      }
     }
   },
   "hdr": {

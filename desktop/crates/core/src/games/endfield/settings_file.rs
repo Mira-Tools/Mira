@@ -171,6 +171,14 @@ pub(super) fn read_ini<T>(
     Ok(Some((Ini::from_text(&lines.join("\n"), dialect(notes)), said)))
 }
 
+/// The entries of the only section a file may have.
+pub(super) fn only<'a>(sections: Vec<Section<'a>>, name: &str) -> std::result::Result<Vec<Entry<'a>>, usize> {
+    match sections.iter().find(|section| section.name != name) {
+        Some(other) => Err(other.line + 1),
+        None => Ok(sections.into_iter().flat_map(|section| section.entries).collect()),
+    }
+}
+
 /// A switch of the newer files.
 pub(super) fn on_off(value: &str) -> Option<bool> {
     match value.to_ascii_lowercase().as_str() {

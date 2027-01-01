@@ -19,6 +19,7 @@ pub mod efmr_diagnostics;
 pub mod efmr_key_files;
 pub mod efmr_keys;
 pub mod efmr_live;
+pub mod efmr_login;
 pub mod efmr_migration;
 pub mod efmr_motion;
 pub mod efmr_names;

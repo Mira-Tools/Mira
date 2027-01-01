@@ -362,6 +362,29 @@
     "characters": {
       "page": "Characters and voices",
       "unavailable": "This version of the game does not support it, so EFMR has turned it off"
+    },
+    "login": {
+      "title": "Login character",
+      "summary": "Puts another character in the place of the administrator on the login screen, the next time it opens. The administrator shows at first, until the character has loaded",
+      "enabled": "Change the login character",
+      "chooseFirst": "Choose a character below first",
+      "character": "Character",
+      "choose": "Choose a character",
+      "motion": "Movement",
+      "auto": "Automatic",
+      "motionHint": "Start the game to choose other movements",
+      "motionReload": "Reload Mods to choose other movements",
+      "motionReading": "Reading the movements from the game",
+      "motionNone": "This character has no other movements to choose",
+      "noCharacter": "Choose a character first",
+      "problems": {
+        "noModel": "The game has no model of this character",
+        "slow": "The character took too long to load",
+        "noMotion": "This character has no suitable movement",
+        "unreadable": "The character could not be loaded",
+        "noAdministrator": "There is no administrator on this login screen",
+        "other": "It did not work out this time, so the administrator stayed"
+      }
     }
   }
 }

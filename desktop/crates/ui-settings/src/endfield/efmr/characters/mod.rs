@@ -1,12 +1,13 @@
-//! What is set by character: how they speak.
+//! What is set by character: how they speak, and who stands at the login.
 
+mod login;
 mod packs;
 mod voices;
 
 use std::time::Duration;
 
 use qaqr_core::{
-    api::efmr::{self, Heard, Standing, Voices},
+    api::efmr::{self, Heard, Play, Standing, Voices},
     task,
 };
 use qaqr_ui::prelude::*;
@@ -22,7 +23,7 @@ pub struct CharactersPage {
     efmr: Entity<Efmr>,
     voices: Entity<VoicesGroup>,
     /// What the running game said last.
-    play: Option<Voices>,
+    play: Option<Play>,
     shown: bool,
     looking: bool,
 }
@@ -41,7 +42,7 @@ impl CharactersPage {
         }
         cx.spawn(async move |this, cx| {
             loop {
-                let heard = task::attempt(|| Ok(efmr::voices())).await.unwrap_or(Heard::Absent);
+                let heard = task::attempt(|| Ok(efmr::play_state())).await.unwrap_or(Heard::Absent);
                 let go_on = this.update(cx, |this, cx| {
                     this.receive(heard, cx);
                     this.looking = this.shown;
@@ -56,7 +57,7 @@ impl CharactersPage {
         .detach();
     }
 
-    fn receive(&mut self, heard: Heard<Voices>, cx: &mut Context<Self>) {
+    fn receive(&mut self, heard: Heard<Play>, cx: &mut Context<Self>) {
         let play = match heard {
             // It is asked again soon.
             Heard::Busy => return,
@@ -66,7 +67,7 @@ impl CharactersPage {
         if self.play == play {
             return;
         }
-        let voices = play.as_ref();
+        let voices = play.as_ref().and_then(|play| play.voices.as_ref());
         let lacks = |state: fn(&Voices) -> Standing| voices.is_some_and(|voices| state(voices) == Standing::Unavailable);
         let lacking = (lacks(|voices| voices.state), lacks(|voices| voices.short_lines));
         self.voices.update(cx, |voices, cx| voices.tell(lacking, cx));
@@ -96,7 +97,9 @@ impl Render for CharactersPage {
             return groups().child(instead);
         }
         let Some(status) = self.efmr.read(cx).read(cx).cloned() else { return groups() };
-        let packs = status.voices.as_ref().and_then(|voices| packs::packs(&self.efmr, voices, self.play.as_ref(), cx));
-        groups().child(self.voices.clone()).children(packs)
+        let play = self.play.clone().unwrap_or_default();
+        let packs = status.voices.as_ref().and_then(|voices| packs::packs(&self.efmr, voices, play.voices.as_ref(), cx));
+        let login = status.login.as_ref().map(|settings| login::login(&self.efmr, settings, play.login.as_ref(), cx));
+        groups().child(self.voices.clone()).children(packs).children(login)
     }
 }

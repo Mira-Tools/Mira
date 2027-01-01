@@ -20,9 +20,10 @@ pub use crate::games::{
         efmr_binds::{Bind, BindAction, BindChange, BindGroup, BindKind, BindSettings, BindTarget, recorded as recorded_bind},
         efmr_cloth::{ClothChange, ClothRule, ClothSettings, ClothValue},
         efmr_live::{
-            CompareState, Comparison, Dancer, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, LoadedPack, Motion,
-            MotionCommand, Need, Pack, Packs, PerfCommand, Performance, Phase, Placed, Spot, Standing, Switched, Voices,
+            CompareState, Comparison, Dancer, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, LoadedPack, Login, Motion,
+            MotionCommand, Need, Pack, Packs, PerfCommand, Performance, Phase, Placed, Play, Spot, Standing, Switched, Voices,
         },
+        efmr_login::{LoginChange, LoginSettings},
         efmr_motion::{MotionField, MotionSettings, MotionValue, PARTNERS},
         efmr_names::{ModName, ModNames, character_name, characters},
         efmr_voice_packs::{PackImport, VoicePack, is_pack as is_voice_pack},
@@ -214,9 +215,14 @@ pub fn open_voice_folder() -> Result<()> {
     })
 }
 
-/// The packs of voices as the running game has them.
-pub fn voices() -> Heard<Voices> {
-    heard(live::voices_if_free(&control()))
+/// Who stands at the login. The game shows it the next time it gets there, once it has read the change.
+pub fn set_login(change: &LoginChange) -> Result<LoginSettings> {
+    operation_log::run("settings:efmr-login", change, || service::efmr().set_login(change))
+}
+
+/// The voices and the login of the running game.
+pub fn play_state() -> Heard<Play> {
+    heard(live::play_if_free(&control()))
 }
 
 /// Gives something of a Mod a key of the player's own, or takes it away.

@@ -1,5 +1,5 @@
-//! What EFMR says in English about performances and packs of voices, in the words of this program. Its log has the same
-//! sentences, so they stay English there. One about a performance that is not known stays as it is.
+//! What EFMR says in English about performances, packs of voices and the login, in the words of this program. Its log has
+//! the same sentences, so they stay English there. One about a performance that is not known stays as it is.
 
 /// Sentences by their words in the texts. A name can follow a sentence. The first that fits counts.
 type Sentences = &'static [(&'static str, &'static [&'static str])];
@@ -44,6 +44,15 @@ const PACKS: Sentences = &[
     ("empty", &["no entries"]),
 ];
 
+/// Below `desktop.efmr.login.problems`.
+const LOGIN: Sentences = &[
+    ("noModel", &["no such character", "no model for menus", "the game has no entity for it", "no usable model"]),
+    ("slow", &["load took too long", "its motions took too long"]),
+    ("noMotion", &["none of its motions", "no motions in its controller", "no animation configuration", "no animator controller"]),
+    ("unreadable", &["load failed", "its motions cannot be read", "its motions could not be loaded"]),
+    ("noAdministrator", &["no administrator on this title screen"]),
+];
+
 fn known(text: &str, all: Sentences) -> Option<&'static str> {
     let fits = |known: &str| text.strip_prefix(known).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']));
     all.iter().find(|(_, sentences)| sentences.iter().any(|known| fits(known))).map(|(key, _)| *key)
@@ -52,6 +61,11 @@ fn known(text: &str, all: Sentences) -> Option<&'static str> {
 /// Why a pack of voices cannot be used.
 pub fn voices(text: &str) -> String {
     t!(format!("desktop.efmr.packs.problems.{}", known(text, PACKS).unwrap_or("other")))
+}
+
+/// Why somebody else does not show at the login.
+pub fn login(text: &str) -> String {
+    t!(format!("desktop.efmr.login.problems.{}", known(text, LOGIN).unwrap_or("other")))
 }
 
 /// Why a work did not play. The name of a file comes first when it is about one.
@@ -77,5 +91,7 @@ mod tests {
         for (sentence, expected) in [("manifest.json cannot be read", "语音清单有误，请联系作者"), ("something new", "EFMR 无法使用这个语音包")] {
             assert_eq!(voices(sentence), expected);
         }
+        assert_eq!(login("its motions took too long to load"), "载入角色的时间太长");
+        assert_eq!(login("something new"), "这次没能换上，登录画面仍是管理员");
     }
 }

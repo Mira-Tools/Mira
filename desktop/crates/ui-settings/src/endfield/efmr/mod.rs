@@ -78,6 +78,7 @@ pub fn pages() -> Vec<PageDef> {
                 "desktop.efmr.voices.title",
                 "desktop.efmr.voices.shortLines",
                 "desktop.efmr.packs.title",
+                "desktop.efmr.login.title",
             ],
         ),
         PageDef::game("efmr-camera", |_, window, cx| cx.new(|cx| CameraPage::<Efmr>::new(window, cx)).into()).finds(

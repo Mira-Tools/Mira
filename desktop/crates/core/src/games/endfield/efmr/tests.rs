@@ -189,13 +189,13 @@ fn packs_of_voices_come_in_only_where_efmr_reads_them() {
     efmr.service.prepare_launch().unwrap();
     assert!(import().is_err() && !efmr.service.at("Voices").exists());
     let status = efmr.service.status();
-    assert!(status.voices.unwrap().packs.is_none());
+    assert!(status.voices.unwrap().packs.is_none() && status.login.is_none());
     efmr.pack(442, "[Include]\n", "d");
     efmr.service.prepare_launch().unwrap();
     assert_eq!(import().unwrap().names, ["One"]);
     assert_eq!(efmr.text("efmr-voices.ini"), "[voices]\r\nenabled=on\r\n\r\n[packs]\r\none.bevoice=on\r\n");
     let status = efmr.service.status();
-    assert!(status.voices.unwrap().packs.unwrap()[0].enabled);
+    assert!(status.login.is_some() && status.voices.unwrap().packs.unwrap()[0].enabled);
     fs::write(efmr.service.at("efmr-voices.ini"), "[voices]\nenabled=maybe\n").unwrap();
     assert!(import().unwrap_err().to_string().contains("efmr-voices.ini"));
 }

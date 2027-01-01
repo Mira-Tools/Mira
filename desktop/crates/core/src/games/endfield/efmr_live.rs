@@ -441,7 +441,7 @@ pub fn measure(control: &Control, command: PerfCommand) -> Answer<Performance> {
     control.call("perf", &[word])
 }
 
-// ---- Voices ----
+// ---- Voices and the login ----
 
 /// A pack of voices as the game has read it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -489,9 +489,50 @@ pub enum Standing {
     Fine,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Login {
+    pub state: Standing,
+    /// Who was chosen when the game read the settings.
+    pub character: String,
+    /// Why the administrator stays.
+    pub problem: Option<String>,
+    /// Those whose models this computer has.
+    pub characters: Vec<String>,
+    /// Who the movements belong to. Nobody until they have been looked up.
+    pub motions_of: Option<String>,
+    pub motions: Vec<String>,
+}
+
+impl Login {
+    fn told(mut self) -> Self {
+        self.problem = self.problem.take().map(|problem| said::login(&problem));
+        self
+    }
+}
+
+/// What the running game says about both. Nothing for what an older EFMR does not know.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Play {
+    pub voices: Option<Voices>,
+    pub login: Option<Login>,
+}
+
 /// Nothing while another request has the pipe.
-pub fn voices_if_free(control: &Control) -> Answer<Option<Voices>> {
-    Ok(control.call_if_free("voices", &[])?.map(Voices::told))
+pub fn play_if_free(control: &Control) -> Answer<Option<Play>> {
+    fn told<T: DeserializeOwned>(control: &Control, connection: &mut Connection, command: &str) -> Answer<Option<T>> {
+        match ask(control, connection, &[command]) {
+            Ok(answer) => Ok(Some(answer)),
+            Err(error) if error.remote().is_some() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    control.session_if_free(|connection| {
+        Ok(Play {
+            voices: told(control, connection, "voices")?.map(Voices::told),
+            login: told(control, connection, "login")?.map(Login::told),
+        })
+    })
 }
 
 /// Between two questions of a comparison.
@@ -682,16 +723,27 @@ mod tests {
     }
 
     #[test]
-    fn packs_of_voices_are_told_with_what_is_wrong() {
+    fn voices_and_the_login_are_asked_for_at_once() {
+        let login = json!({ "state": "kept", "character": "chr_a", "motion": "", "current": null, "problem": "no such character",
+            "characters": ["chr_a", "chr_b"], "motionsOf": "chr_a", "motions": ["A_idle"] });
         let pack = |file: &str, error: Value| json!({ "file": file, "name": "A", "version": "1", "author": "", "enabled": true,
             "entries": 3, "recognised": 2, "used": 1, "error": error, "problems": [] });
         let voices = json!({ "state": "active", "language": "chinese", "shortLines": "unavailable", "languages": [], "heard": ["chr_a"],
             "packs": [pack("a.bevoice", Value::Null), pack("b.bevoice", json!("none of the entries can be used"))], "missing": null });
-        let pipe = serve(&[("voices", voices)]);
+        let some = serve(&[("login", login.clone())]);
+        let pipe = serve(&[("voices", voices), ("login", login)]);
         let control = pipe.control(&SPEC);
-        let voices = voices_if_free(&control).unwrap().unwrap();
+        let found = std::iter::repeat_with(|| play_if_free(&control).unwrap()).find_map(|found| found).unwrap();
+        assert_eq!(pipe.requests(), ["voices", "login"]);
+        let (voices, login) = (found.voices.unwrap(), found.login.unwrap());
+        assert_eq!(voices.short_lines, Standing::Unavailable);
         assert_eq!((voices.state, voices.packs[0].recognised, voices.packs[0].error.as_deref()), (Standing::Fine, 2, None));
         assert_eq!(voices.packs[1].error.as_deref(), Some("里面的语音都无法播放"));
+        assert_eq!((login.state, login.motions_of.as_deref(), login.motions.len()), (Standing::Fine, Some("chr_a"), 1));
+        assert_eq!(login.problem.as_deref(), Some("游戏里没有这名角色的模型"));
+        // An EFMR that has only one of them.
+        let found = std::iter::repeat_with(|| play_if_free(&some.control(&SPEC)).unwrap()).find_map(|found| found).unwrap();
+        assert!(found.voices.is_none() && found.login.is_some());
     }
 
     #[test]
