@@ -1,5 +1,68 @@
 # Notes de version de Mira
 
+## v2.1.2
+
+### Mira
+
+- **Nouveauté** Les mods de Silver Palace se règlent en jeu avec des commutateurs, des curseurs et des raccourcis. Une caméra libre, des animations MMD et des options d’image sont aussi disponibles. Le composant SPF intégré se charge tout seul lorsqu’un mod activé en a besoin.
+- **Nouveauté** Silver Palace prend en charge la DualSense et la DualSense Edge sans pilote de manette virtuelle et affiche les icônes PlayStation lorsqu’une manette est connectée.
+- **Nouveauté** L’overlay d’Endfield peut lire des animations MMD, désactiver certains mods pour la session et comparer les performances avec et sans mods.
+- **Nouveauté** Les réglages d’Endfield couvrent le style à l’encre, les tissus, les chiffres de dégâts et la langue de chaque personnage. Les animations, boutons et curseurs des mods peuvent aussi recevoir un raccourci.
+- **Nouveauté** Wuthering Waves propose une caméra libre, des animations MMD et une vérification de la compatibilité des mods avec la version actuelle du jeu. Le HDR est disponible avec DirectX 12.
+- **Nouveauté** Arknights peut agrandir les textures par IA, remplacer les voix, enregistrer des préréglages par élément, alterner les mods et les échanger avec AMR.
+- **Amélioration** Arknights crée ses paquets directement depuis la bibliothèque de mods. Les changements sont plus rapides et les textures occupent moins de mémoire vidéo.
+- **Amélioration** Redimensionner la fenêtre d’Arknights ne change que la taille de l’image. La résolution de rendu reste la même.
+- **Amélioration** Les importateurs utilisant une version corrigée sont mis à jour vers celle intégrée à Mira avant le lancement du jeu.
+
+### Composants intégrés
+
+<details>
+<summary>EFMR · 1.1.0.304 → 1.1.0.437</summary>
+
+- **Nouveauté** Ajout des animations, caméras et musiques MMD, avec plusieurs danseurs à la fois.
+- **Nouveauté** Prise en charge de davantage de contenus EFF et BEM, dont les matériaux, les sons, les vidéos et les effets.
+- **Amélioration** Réduction de la charge du processeur et de la mémoire vidéo dans les scènes à plusieurs personnages.
+
+</details>
+
+<details>
+<summary>XXMI · 1.4.6.25 → 1.4.6.90</summary>
+
+- **Nouveauté** Ajout des pistes d’animation, des sons, des vidéos, d’une caméra libre et des animations MMD.
+- **Amélioration** Les mods peuvent suivre un modèle dont le hash a changé après une mise à jour du jeu. Les rechargements sont plus rapides et utilisent moins de mémoire.
+
+</details>
+
+<details>
+<summary>WWMI DX12 · 2026.12.2.19 → 2026.12.3.46</summary>
+
+- **Nouveauté** Ajout d’une caméra libre, des animations MMD, des sons et des vidéos.
+- **Amélioration** Les mods se chargent plus vite et utilisent moins de mémoire.
+
+</details>
+
+<details>
+<summary>XXMI Vulkan · 4.5.0.93 → 4.5.0.99</summary>
+
+- **Correctif** Meilleure détection des modèles et des niveaux de détail. Les valeurs écrites par les menus sont désormais bien enregistrées.
+
+</details>
+
+<details>
+<summary>EFF · 2.0.44.16 → 2.0.47.16</summary>
+
+- **Nouveauté** Possibilité de verrouiller les modèles détaillés LOD0 et de masquer certains calques de l’interface du jeu.
+
+</details>
+
+<details>
+<summary>Outils Arknights · 1e82eb6f → 1.0.0.93</summary>
+
+- **Nouveauté** Ajout de l’agrandissement des textures par IA et du remplacement des voix sur PC.
+- **Amélioration** Les illustrations remplacées s’affichent en entier au lieu d’être rognées comme l’original.
+
+</details>
+
 ## v2.1.1
 
 ### Mira
@@ -129,22 +192,5 @@
 <summary>Outils Arknights · dca94bd9 → dbad0bda</summary>
 
 - **Amélioration** L’importation par lots et la vérification des textures consomment moins de mémoire et affichent la progression par paquet.
-
-</details>
-
-## v2.0.3
-
-### Mira
-
-- **Amélioration** Mira prépare EFMR avec les paramètres par défaut lors de la première utilisation d’Endfield.
-- **Amélioration** Lorsque Aurora ouvre le lanceur officiel, le jeu démarre dès qu’il est prêt.
-- **Amélioration** Des indications plus concises distinguent les paramètres de Mira de ceux des jeux.
-
-### Composants intégrés
-
-<details>
-<summary>EFMR · 1.1.0.286 → 1.1.0.289</summary>
-
-- **Correctif** La manette reste active dans les menus pendant un changement de tenue et les armes gardent leurs détails une fois rééquipées.
 
 </details>

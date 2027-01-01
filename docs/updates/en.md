@@ -1,5 +1,68 @@
 # Mira release notes
 
+## v2.1.2
+
+### Mira
+
+- **New** Silver Palace mods can be adjusted in game with switches, sliders and hotkeys. A free camera, MMD motions and picture switches are included. The bundled SPF loads by itself when an enabled mod needs it.
+- **New** Silver Palace works with DualSense and DualSense Edge without a virtual controller driver and shows PlayStation button icons while one is connected.
+- **New** The Endfield overlay can play MMD motions, switch off individual mods for the session and compare performance with and without mods.
+- **New** Endfield settings now cover the ink look, cloth, damage numbers and the voice language of single characters. You can also assign hotkeys to animations, buttons and sliders of mods.
+- **New** Wuthering Waves gains a free camera, MMD motions and a check of whether mods still match the current game version. HDR is available on DirectX 12.
+- **New** Arknights can enlarge textures with AI, replace voices, save presets for individual parts, rotate mods and exchange them with AMR.
+- **Improved** Arknights builds its bundles straight from the mod library. Switching is faster and textures use less video memory.
+- **Improved** Dragging the Arknights window scales the picture only. The rendering resolution stays the same.
+- **Improved** Importers that use a repaired build are brought up to the one bundled with Mira before the game starts.
+
+### Bundled components
+
+<details>
+<summary>EFMR · 1.1.0.304 → 1.1.0.437</summary>
+
+- **New** Added MMD motions, camera work and music, with several dancers at once.
+- **New** Added support for more EFF and BEM content, including materials, sounds, videos and effects.
+- **Improved** Reduced CPU cost and video memory use in scenes with several characters.
+
+</details>
+
+<details>
+<summary>XXMI · 1.4.6.25 → 1.4.6.90</summary>
+
+- **New** Added animation tracks, sounds, videos, a free camera and MMD motions.
+- **Improved** Mods can follow meshes whose hash changed in a game update. Reloads are faster and use less memory.
+
+</details>
+
+<details>
+<summary>WWMI DX12 · 2026.12.2.19 → 2026.12.3.46</summary>
+
+- **New** Added a free camera, MMD motions, sounds and videos.
+- **Improved** Mods load faster and use less memory.
+
+</details>
+
+<details>
+<summary>XXMI Vulkan · 4.5.0.93 → 4.5.0.99</summary>
+
+- **Fixed** Improved mesh and LOD matching. Values written by menus are now saved correctly.
+
+</details>
+
+<details>
+<summary>EFF · 2.0.44.16 → 2.0.47.16</summary>
+
+- **New** Detailed LOD0 models can be locked and single layers of the game interface hidden.
+
+</details>
+
+<details>
+<summary>Arknights Tools · 1e82eb6f → 1.0.0.93</summary>
+
+- **New** Added AI enlargement of textures and voice replacement on PC.
+- **Improved** Replaced artwork is shown whole instead of being cropped like the original.
+
+</details>
+
 ## v2.1.1
 
 ### Mira
@@ -129,22 +192,5 @@
 <summary>Arknights Tools · dca94bd9 → dbad0bda</summary>
 
 - **Improved** Batch imports and texture checks use less memory and show progress for each bundle.
-
-</details>
-
-## v2.0.3
-
-### Mira
-
-- **Improved** Mira prepares EFMR with default settings the first time you use Endfield.
-- **Improved** When Aurora opens the official launcher, the game starts as soon as it’s ready.
-- **Improved** Shorter, clearer hints distinguish application settings from game settings.
-
-### Bundled components
-
-<details>
-<summary>EFMR · 1.1.0.286 → 1.1.0.289</summary>
-
-- **Fixed** Controllers keep working in menus during outfit changes, and weapons retain detail after reattachment.
 
 </details>
