@@ -106,7 +106,10 @@ pub fn plugins(game_id: &str, loader: &str) -> &'static [Plugin] {
     match loader {
         "pak" if game_id == SILVER_PALACE => &[Plugin { id: "spf", label: "SPF", packages: &["spf"] }],
         "efmi" => &[Plugin { id: "endfield-hdr", label: "RenoDX", packages: &["endfield-hdr"] }],
-        "wwmi" => &[Plugin { id: "wwmi-dx12", label: "WWMI DX12", packages: &["wwmi-dx12-qaqr"] }],
+        "wwmi" => &[
+            Plugin { id: "wwmi-dx12", label: "WWMI DX12", packages: &["wwmi-dx12-qaqr"] },
+            Plugin { id: "wuwa-hdr", label: "RenoDX", packages: &["wuwa-hdr"] },
+        ],
         _ => &[],
     }
 }

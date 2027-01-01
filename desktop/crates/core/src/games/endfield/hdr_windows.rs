@@ -1,4 +1,4 @@
-//! Windows Auto HDR of one game, in the graphics preferences of the user.
+//! HDR of Windows: whether a screen shows it, and Auto HDR of one game, in the graphics preferences of the user.
 
 use std::sync::LazyLock;
 
@@ -6,11 +6,14 @@ use regex::Regex;
 use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR},
+        Graphics::Dxgi::{
+            Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6,
+        },
         System::Registry::{
             HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
         },
     },
-    core::{HSTRING, PCWSTR, w},
+    core::{HSTRING, Interface as _, PCWSTR, w},
 };
 
 use crate::prelude::*;
@@ -21,6 +24,23 @@ const DEFAULT_FLAGS: u64 = 2096;
 
 static FIELD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|;)\s*AutoHDREnable=([0-9]+)\s*(?:;|$)").unwrap());
+
+/// Whether any screen shows HDR. Nothing when Windows does not say.
+pub fn is_on() -> Option<bool> {
+    let mut known = None;
+    // SAFETY: plain calls on live objects, which end with DXGI_ERROR_NOT_FOUND behind the last one.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        for adapter in (0..).map_while(|index| factory.EnumAdapters1(index).ok()) {
+            for screen in (0..).map_while(|index| adapter.EnumOutputs(index).ok()) {
+                let Ok(screen) = screen.cast::<IDXGIOutput6>().and_then(|screen| screen.GetDesc1()) else { continue };
+                let is_hdr = screen.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                known = Some(known == Some(true) || is_hdr);
+            }
+        }
+    }
+    known
+}
 
 /// The preferences of a game and those that hold for every program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

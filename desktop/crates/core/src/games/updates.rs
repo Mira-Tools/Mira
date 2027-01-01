@@ -218,6 +218,21 @@ static HDR: Source = Source {
     update: |_| hdr::update_fork().map(drop),
 };
 
+static WUWA_HDR: Source = Source {
+    id: ComponentSource::Hdr,
+    check: |force| Ok(!dx12::hdr::status()?.enabled || dx12::hdr::check_updates(force)?.fork_updates.error.is_none()),
+    items: || {
+        let status = dx12::hdr::status()?;
+        // Of no use before it is switched on.
+        if !status.enabled || !status.fork_updates.update_available {
+            return Ok(Vec::new());
+        }
+        let versions = (status.installed.map(|build| build.version), status.fork_updates.latest);
+        Ok(vec![component_item("hdr", ComponentSource::Hdr, "RenoDX", None, "engine-view", versions)])
+    },
+    update: |_| dx12::hdr::update_fork().map(drop),
+};
+
 static DX12: Source = Source {
     id: ComponentSource::Dx12,
     check: |force| {
@@ -247,7 +262,7 @@ static SPF: Source = Source {
 fn sources(game_id: &str) -> Vec<&'static Source> {
     match game_id {
         "endfield" => vec![&EFMR, &VULKAN, &EFF, &HDR],
-        "wuthering-waves" => vec![&DX12],
+        "wuthering-waves" => vec![&DX12, &WUWA_HDR],
         SILVER_PALACE => vec![&SPF],
         _ => Vec::new(),
     }

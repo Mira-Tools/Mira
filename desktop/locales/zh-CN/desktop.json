@@ -2374,6 +2374,34 @@
       "rt_texturesHint": "只有替换了模型的 Mod 会停用，其余继续显示，反射里可能仍是原来的样子",
       "oldAddon": "当前的 WWMI-DX12 还不支持隐藏界面的快捷键、描边粗细等设置，更新后可用"
     },
+    "hdr": {
+      "title": "HDR",
+      "output": "HDR 输出",
+      "hint": "需要 HDR 显示器。游戏每次更新后要先识别一次画面，再启动一次才生效。使用帧生成时可能不生效",
+      "needsDx12": "只在 DX12 模式下可用，请先把渲染后端切换到 DX12",
+      "chooseDx12": "去切换",
+      "windowsOff": "Windows 没有开启 HDR，请先在「设置 → 系统 → 屏幕」中打开「使用 HDR」",
+      "foreign": "游戏目录里已有不是由 Mira 安装的 HDR 插件，Mira 不会改动它。想在这里管理，请先把它移走",
+      "auto": "Windows 自动 HDR 也对鸣潮开启了，两者同时生效会让画面过亮",
+      "autoOff": "关闭自动 HDR",
+      "switchedOffThere": "ReShade 里停用了这个插件，请按 Home 打开 ReShade，在「插件」页重新启用",
+      "search": {
+        "watching": "还没有识别当前版本的画面。进入游戏跑动一会儿，下次启动时就是 HDR",
+        "ready": "已认出当前版本的画面。如果是刚刚认出的，再启动一次游戏就是 HDR",
+        "unsupported": "暂不支持当前的游戏版本，画面保持原样。组件更新后会再次识别"
+      },
+      "component": "HDR 组件",
+      "latest": "最新 {{version}}",
+      "switchedOn": "HDR 已开启，下次启动游戏时生效",
+      "switchedOff": "HDR 已关闭",
+      "updated": "HDR 组件已更新到 {{version}}，启动游戏后生效",
+      "downloaded": "HDR 组件 {{version}} 已下载，开启时使用",
+      "errors": {
+        "needsDx12": "HDR 只在 DX12 模式下可用，请先切换渲染后端",
+        "foreign": "游戏目录里已有其他来源的 {{file}}，Mira 不会覆盖它。请先把它移走",
+        "bundleMissing": "缺少 HDR 组件，请更新 Mira"
+      }
+    },
     "resources": {
       "memory": "显存",
       "budget": "显存不足时收回 Mod 贴图",

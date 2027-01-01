@@ -453,6 +453,17 @@ fn inspect_dx12(game: Option<&GameConfig>, bundle: Option<&Bundle>) -> LoaderSta
     }
 }
 
+/// The HDR add-on is there only while it is switched on, and does nothing without Direct3D 12.
+fn inspect_wuwa_hdr() -> LoaderState {
+    let Ok(status) = dx12::hdr::status() else { return LoaderState::default() };
+    LoaderState {
+        installed: Some(status.installed.is_some()),
+        enabled: Some(status.enabled && status.dx12 && !status.switched_off),
+        version: status.installed.and_then(|build| version_of(&build.version)),
+        ..Default::default()
+    }
+}
+
 /// SPF goes into the game from its package with every start.
 fn inspect_spf(packages: &[PackageInfo], enabled: Option<bool>) -> LoaderState {
     let package = packages.iter().find(|package| package.name == "spf");
@@ -543,6 +554,7 @@ pub fn inspect() -> Report {
             }
             if definition.id == WUTHERING_WAVES {
                 add("wwmi-dx12", inspect_dx12(game, bundles.get("wwmi-dx12-qaqr")));
+                add("wuwa-hdr", inspect_wuwa_hdr());
             }
             add(loader.id, state);
         } else if mode == Some(LaunchMode::Pak) {

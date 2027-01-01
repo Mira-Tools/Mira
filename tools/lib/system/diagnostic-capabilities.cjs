@@ -51,7 +51,7 @@ const profiles = {
     features: activity, packages: ["xxmi-runtime", "xxmi-runtime-vulkan", "efmi-core"],
     related: [{ id: "endfield-hdr", label: "RenoDX", packages: ["endfield-hdr"] }]
   },
-  wwmi: { ...xxmi, related: [{ id: "wwmi-dx12", label: "WWMI DX12", packages: ["wwmi-dx12-qaqr"] }] },
+  wwmi: { ...xxmi, related: [{ id: "wwmi-dx12", label: "WWMI DX12", packages: ["wwmi-dx12-qaqr"] }, { id: "wuwa-hdr", label: "RenoDX", packages: ["wuwa-hdr"] }] },
   pak: { features: [], packages: [] },
   apmi: { features: activity, packages: ["xxmi-runtime", "apmi-core", "efmr"] }
 };

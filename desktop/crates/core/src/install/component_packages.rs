@@ -19,6 +19,7 @@ pub enum Component {
     Eff,
     EndfieldHdr,
     Spf,
+    WuwaHdr,
 }
 
 const RUNTIME: &str = "d3d11.dll";
@@ -61,7 +62,7 @@ fn is_efmr(bundle: &Bundle, _downloaded: bool) -> bool {
 }
 
 impl Component {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::XxmiRuntime,
         Self::EfmiCore,
         Self::Efmr,
@@ -70,6 +71,7 @@ impl Component {
         Self::Eff,
         Self::EndfieldHdr,
         Self::Spf,
+        Self::WuwaHdr,
     ];
 
     pub fn kind(self) -> &'static PackageKind {
@@ -136,6 +138,15 @@ impl Component {
                 repository: "SPF",
                 files: &["SPF.asi", "xinput1_4.dll"],
                 accepts: |_, _| true,
+                version: numbered,
+            },
+            // It uses the ReShade that comes with `wwmi-dx12`.
+            Self::WuwaHdr => &PackageKind {
+                name: "wuwa-hdr",
+                label: "Wuthering Waves HDR",
+                repository: "renodx",
+                files: &["renodx-wutheringwaves.addon64"],
+                accepts: |bundle, _| is_backend(bundle, "d3d12"),
                 version: numbered,
             },
         }
@@ -222,6 +233,11 @@ mod tests {
                 vec![("SPF.asi", b"spf".into()), ("xinput1_4.dll", b"pad".into()), ("licenses/imgui.txt", b"MIT".into())],
                 json!({}),
                 ["1.0.6.2", "1.0.7.1"],
+            ),
+            Component::WuwaHdr => (
+                vec![("renodx-wutheringwaves.addon64", b"RenoDX".into()), ("licenses/RenoDX.txt", b"MIT".into())],
+                json!({ "backend": "d3d12" }),
+                ["0.1.0.14", "0.1.0.15"],
             ),
         }
     }

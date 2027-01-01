@@ -1,6 +1,7 @@
 //! Mods on Direct3D 12: the `wwmi-dx12` add-on in ReShade in place of the importer.
 
 pub mod components;
+pub mod hdr;
 pub mod launch;
 pub mod packages;
 mod reshade;
@@ -685,6 +686,7 @@ pub fn check_updates(force: bool) -> Result<Dx12Status> {
 
 /// Starts the game with `-dx12`. `args` are the user's own.
 pub fn launch(args: &[String]) -> Result<Dx12Launch> {
+    hdr::refresh();
     service().launch(args)
 }
 
@@ -835,14 +837,14 @@ pub(in crate::games::wuwa) mod tests {
         }
     }
 
-    struct Fixture {
+    pub(super) struct Fixture {
         folder: tempfile::TempDir,
         state: Arc<State>,
         service: Service,
     }
 
     impl Fixture {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
             let state = Arc::new(State::default());
             let fake = Fake(paths::resolve(folder.path()), state.clone());
@@ -862,16 +864,25 @@ pub(in crate::games::wuwa) mod tests {
             fs::create_dir_all(fixture.path("WWMI/Mods")).unwrap();
             fixture
         }
-        fn path(&self, relative: &str) -> PathBuf {
+        pub fn host(&self) -> &dyn Host {
+            &*self.service.host
+        }
+        pub fn set_dx12(&self, enabled: bool) {
+            self.state.enabled.store(enabled, SeqCst);
+        }
+        pub fn set_running(&self, running: bool) {
+            self.state.running.store(running, SeqCst);
+        }
+        pub fn path(&self, relative: &str) -> PathBuf {
             paths::resolve(self.folder.path().join(relative))
         }
-        fn write(&self, relative: &str, contents: &[u8]) -> PathBuf {
+        pub fn write(&self, relative: &str, contents: &[u8]) -> PathBuf {
             let file = self.path(relative);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(&file, contents).unwrap();
             file
         }
-        fn win64(&self, name: &str) -> PathBuf {
+        pub fn win64(&self, name: &str) -> PathBuf {
             self.path("鸣潮 & Game/Client/Binaries/Win64").join(name)
         }
         fn source(&self, component: Dx12Component) -> Dx12Source {

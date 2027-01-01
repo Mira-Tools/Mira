@@ -147,7 +147,7 @@ fn disabled(file: &Path) -> PathBuf {
 }
 
 /// The digest of a file, nothing when there is none.
-fn digest(file: &Path) -> Result<Option<String>> {
+pub(super) fn digest(file: &Path) -> Result<Option<String>> {
     if file.is_file() { Ok(Some(sha256_file(file)?)) } else { Ok(None) }
 }
 
@@ -156,7 +156,7 @@ fn file_name(file: &Path) -> String {
 }
 
 /// Refuses a target reached through a link, which could lead somewhere else than the game.
-fn assert_plain(file: &Path) -> Result<()> {
+pub(super) fn assert_plain(file: &Path) -> Result<()> {
     let file = paths::resolve(file);
     let linked = |part: &Path| fs::symlink_metadata(part).is_ok_and(|data| data.file_type().is_symlink());
     let plain = !file.ancestors().filter(|part| part.parent().is_some()).any(linked);

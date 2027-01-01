@@ -173,6 +173,20 @@
       }
     }
   },
+  "wuwa-hdr": {
+    "source": "native/renodx",
+    "repository": "Mira-Tools/renodx",
+    "branch": "main",
+    "build": "qaqr/build.cjs",
+    "release": true,
+    "targets": {
+      "wuwa-hdr": {
+        "component": "wuwa-hdr",
+        "output": "local-components/wuwa-hdr",
+        "work": "build/wuwa-hdr"
+      }
+    }
+  },
   "optiscaler": {
     "source": "native/optiscaler",
     "repository": "Mira-Tools/OptiScaler",

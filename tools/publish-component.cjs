@@ -1,6 +1,6 @@
-// Run by the shared Component Release workflow inside an organization fork: builds the package of
-// the component that fork holds and publishes it as the fork's release, which the manager installs
-// by itself. A fork keeps one component release, the newest.
+// Run by the shared Component Release workflow inside an organization fork: builds the package of each
+// component that fork holds and publishes it as a release of the fork, which the manager installs by
+// itself. A fork keeps one release of each component, the newest.
 //
 //   node publish-component.cjs plan                      which component this repository and ref publish
 //   node publish-component.cjs build <source> <output>   build, check and package it
@@ -14,13 +14,20 @@ const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const VERSION = /^\d+(?:[.-][0-9A-Za-z]+)*$/;
 
 // What a repository publishes, from the build manifest: only components marked `release`, under the
-// name of the package directory the manager already reads.
-function plan({ repository, ref, components = require('./component-repositories.json') }) {
-  const entry = Object.values(components).find(item => item.release && item.repository === repository);
+// name of the package directory the manager already reads. `options` are those of its build.
+function released(repository, components = require('./component-repositories.json')) {
+  return Object.values(components).filter(item => item.release && item.repository === repository).map(({ targets, branch, build }) => {
+    const [{ output = '', work, ...options } = {}, ...more] = Object.values(targets);
+    if (more.length || !/^local-components\/[a-z0-9-]+$/.test(output)) throw Error('A released component needs exactly one package under local-components');
+    return { component: path.posix.basename(output), branch, build, options };
+  });
+}
+
+// Named after the first component. The packages of the others are made and published beside it.
+function plan({ repository, ref, components }) {
+  const [entry] = released(repository, components);
   if (!entry) return { publish: false, reason: repository + ' does not publish a component yet' };
-  const targets = Object.values(entry.targets);
-  if (targets.length !== 1 || !/^local-components\/[a-z0-9-]+$/.test(targets[0].output)) throw Error('A released component needs exactly one package under local-components');
-  const result = { component: path.posix.basename(targets[0].output), branch: entry.branch, build: entry.build };
+  const { options, ...result } = entry;
   // A version tag from upstream renumbers the branch head, so it is built again.
   const wanted = ref === 'refs/heads/' + entry.branch || /^refs\/tags\/v\d/.test(ref || '');
   return wanted ? { publish: true, ...result } : { publish: false, reason: ref + ' is not what Mira builds from', ...result };
@@ -138,14 +145,21 @@ async function main([command, ...args]) {
     return;
   }
   if (!decided.component) throw Error(decided.reason);
+  const beside = (directory, component) => path.join(path.dirname(path.resolve(directory)), component);
   if (command === 'build') {
-    const [source, output] = args.map(value => path.resolve(value));
-    return void require(path.join(source, decided.build)).build({ output, work: output + '-work' });
+    const [source, first] = args;
+    for (const { component, build, options } of released(repository)) {
+      const output = beside(first, component);
+      require(path.join(path.resolve(source), build)).build({ ...options, output, work: output + '-work' });
+    }
+    return;
   }
   if (command !== 'publish') throw Error('Unknown command: ' + command);
   if (!process.env.GITHUB_TOKEN) throw Error('GITHUB_TOKEN is required');
-  await publish({ directory: path.resolve(args[0]), component: decided.component, repository, branch: decided.branch, ...githubClient(process.env.GITHUB_TOKEN) });
+  for (const { component, branch } of released(repository)) {
+    await publish({ directory: beside(args[0], component), component, repository, branch, ...githubClient(process.env.GITHUB_TOKEN) });
+  }
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { plan, createZip, readPackage, publish };
+module.exports = { plan, released, createZip, readPackage, publish };

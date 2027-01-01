@@ -3,6 +3,7 @@
 pub use crate::games::wuwa::{
     read_dots::ReadReport,
     dx12::{Dx12Channel, Dx12ChannelState, Dx12Check, Dx12Paths, Dx12Status, ForkBuild, ForkUpdate},
+    dx12::hdr::{ShaderSearch, WuwaHdrStatus, WuwaHdrUpdate},
     dx12::components::{Dx12Component, Dx12Source, Dx12Update, Dx12Updates, Origin},
     gacha::{FailedPool, FiveStar, POOL_IDS, PoolSummary, Record, Region, Snapshot, Summary, pool_name},
     gacha_service::{GACHA_PROGRESS, GachaExport, GachaProgress, GachaProgressChanged, GachaState},
@@ -54,6 +55,19 @@ pub fn wuwa_dx12_set_channel(channel: Dx12Channel) -> Result<Dx12Status> {
 
 pub fn wuwa_dx12_update_fork() -> Result<Dx12Status> {
     operation_log::run("wuwa:dx12-update-fork", (), || dx12::update_fork())
+}
+
+pub fn wuwa_hdr_status() -> Result<WuwaHdrStatus> {
+    operation_log::run("wuwa:hdr-status", (), || dx12::hdr::status())
+}
+
+/// Takes effect when the game starts next. Fails while it runs.
+pub fn wuwa_hdr_set_enabled(enabled: bool) -> Result<WuwaHdrStatus> {
+    operation_log::run("wuwa:hdr-set-enabled", enabled, || dx12::hdr::set_enabled(enabled))
+}
+
+pub fn wuwa_hdr_update_fork() -> Result<WuwaHdrUpdate> {
+    operation_log::run("wuwa:hdr-update-fork", (), || dx12::hdr::update_fork())
 }
 
 /// Before the user agreed, or after [`wuwa_gacha_close`], only `authorized` is set.

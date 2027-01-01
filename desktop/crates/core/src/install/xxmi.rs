@@ -41,7 +41,7 @@ pub enum ComponentSource {
     /// EFMI's Vulkan runtime.
     Vulkan,
     Eff,
-    /// RenoDX and ReShade for Endfield.
+    /// RenoDX, which makes HDR of the picture. Endfield's brings its ReShade.
     Hdr,
     /// `wwmi-dx12` and ReShade for Wuthering Waves.
     Dx12,

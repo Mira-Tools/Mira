@@ -5,7 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const AdmZip = require('adm-zip');
-const { plan, createZip, readPackage, publish } = require('../tools/publish-component.cjs');
+const { plan, released, createZip, readPackage, publish } = require('../tools/publish-component.cjs');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const REPOSITORY = 'Mira-Tools/XXMI-Libs-Package';
 
@@ -52,6 +52,13 @@ test('a repository publishes only the component marked for release, from its own
   assert.equal(plan({ repository: 'SpectrumQT/XXMI-Libs-Package', ref: 'refs/heads/master' }).publish, false);
   const components = { demo: { repository: 'Mira-Tools/Demo', branch: 'main', build: 'qaqr/build.cjs', release: true, targets: { 'wwmi-dx12': { output: 'local-components/wwmi-dx12-qaqr' } } } };
   assert.equal(plan({ repository: 'Mira-Tools/Demo', ref: 'refs/heads/main', components }).component, 'wwmi-dx12-qaqr', 'named after the package directory the manager reads');
+});
+
+test('a repository can hold more than one component, each built with its own options', () => {
+  assert.deepEqual(plan({ repository: 'Mira-Tools/renodx', ref: 'refs/heads/main' }), { publish: true, component: 'endfield-hdr', branch: 'main', build: 'qaqr/build.cjs' });
+  assert.deepEqual(released('Mira-Tools/renodx').map(({ component, options }) => [component, options]), [['endfield-hdr', {}], ['wuwa-hdr', { component: 'wuwa-hdr' }]]);
+  const components = { demo: { repository: 'Mira-Tools/Demo', release: true, targets: { a: { output: 'local-components/a' }, b: { output: 'local-components/b' } } } };
+  assert.throws(() => released('Mira-Tools/Demo', components), /exactly one package/);
 });
 
 test('the archive holds the package as it lies on disk, the same bytes every time', t => {
