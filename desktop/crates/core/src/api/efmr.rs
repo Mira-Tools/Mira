@@ -56,7 +56,7 @@ pub enum Heard<T> {
     Said(T),
 }
 
-fn heard<T>(answer: std::result::Result<Option<T>, ControlError>) -> Heard<T> {
+pub(super) fn heard<T>(answer: std::result::Result<Option<T>, ControlError>) -> Heard<T> {
     match answer {
         Ok(Some(answer)) => Heard::Said(answer),
         Ok(None) => Heard::Busy,

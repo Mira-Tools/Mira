@@ -297,8 +297,12 @@ impl Engine {
         }
         for problem in settings.problems.iter().filter(|problem| files.contains(&problem.file)) {
             // The engine reads the rest of some files, and refuses others as a whole.
-            let strict = matches!(problem.file, EngineFile::Display | EngineFile::Stage | EngineFile::Options);
-            let key = if strict { "desktop.engine.notes.strict" } else { "desktop.engine.notes.problem" };
+            let key = match problem.file {
+                EngineFile::Display | EngineFile::Stage | EngineFile::Options => "desktop.engine.notes.strict",
+                // And of this one a section, or all of it.
+                EngineFile::Game => "desktop.engine.notes.part",
+                _ => "desktop.engine.notes.problem",
+            };
             let words = t!(key, file = problem.file.name(), line = problem.line, text = problem.text);
             let notice = Notice::new(Tone::Warning, words);
             let id = SharedString::from(format!("repair-{}-{}", problem.file.name(), problem.line));

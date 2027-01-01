@@ -187,6 +187,7 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
             loader.push(page("loader-components", Lucide::Package, t!("settings.game.components")));
             if game_id == "wuthering-waves" {
                 loader.push(engine("engine-view", Lucide::Palette, "view"));
+                loader.push(engine("engine-game", Lucide::CloudSun, "game"));
                 loader.push(engine("engine-camera", Lucide::Camera, "camera"));
                 loader.push(engine("engine-motion", Lucide::Music, "motion"));
             }
@@ -383,6 +384,7 @@ mod tests {
         let own = [
             "loader-components",
             "engine-view",
+            "engine-game",
             "engine-camera",
             "engine-motion",
             "engine-resources",

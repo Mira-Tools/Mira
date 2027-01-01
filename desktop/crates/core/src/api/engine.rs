@@ -1,25 +1,35 @@
-//! The engine of the importers in our build: its settings, its camera and movements, whether Mods still fit the game,
-//! and the running game. Settings are files and can be changed at any time; what asks the game fails with the reason
-//! when it is not there.
+//! The engine of the importers in our build: its settings, its camera and movements, whether Mods still fit the game, what
+//! they cost, how the game itself looks, and the running game. Settings are files and can be changed at any time; what asks
+//! the game fails with the reason when it is not there.
 
+use super::efmr::{Heard, heard};
 use crate::{
     dialogs::{self, FileFilter, PickOptions},
     games::{
-        endfield::control_pipe::ControlStatus,
-        engine::{self, Engine, faces as written, matches as report, pipe, works as library},
+        endfield::{
+            control_pipe::ControlStatus,
+            efmr_live::{self, PerfCommand},
+        },
+        engine::{self, Engine, faces as written, game, matches as report, pipe, works as library},
         loader_hotkeys::{self, Chord},
     },
+    overlay::mod_comparison,
     prelude::*,
     system::files,
 };
 
 pub use crate::games::{
-    endfield::native_camera::{CameraAction, CameraFeature, CameraField, CameraSettings, CameraValue},
+    endfield::{
+        efmr_live::{CompareState, Performance},
+        efmr_names::ModNames,
+        native_camera::{CameraAction, CameraFeature, CameraField, CameraSettings, CameraValue},
+    },
     engine::{
         Applied, Backend, Saved,
         binds::{Bind, BindAction, BindScript, BindTarget},
         camera::{label as camera_label, standard_pad},
         faces::{COMMON as COMMON_EXPRESSIONS, Expressions, FaceKey, FaceMark, MOST_KEYS},
+        game::{FEATURE as GAME_FEATURE, GameLook, LayerState, Outcome, Widget, explain as explain_layer, widget_label},
         library::ModName,
         matches::{FORGET as FORGET_MATCHES, BoneTrust, MatchReport, MatchState, ModMatches},
         pipe::{Bones, CameraCommand, CameraState, Face, Guess, GuessBy, Phase, StageCommand, StageSet, StageState},
@@ -230,6 +240,57 @@ pub fn set_expression(game_id: &str, face: &str, expression: &str, mark: &FaceMa
         written::set(&library::folder(&engine), face, expression, mark)?;
         Ok(works_changed(&engine))
     })
+}
+
+/// How the running game itself looks: how far the engine got with its objects and what came of each setting.
+pub fn game_look(game_id: &str) -> Heard<GameLook> {
+    match Engine::of(game_id) {
+        Some(engine) => heard(game::look(&engine.control())),
+        None => Heard::Absent,
+    }
+}
+
+/// The controls of the game's interface that are on the screen now.
+pub fn widgets(game_id: &str) -> Result<Vec<Widget>> {
+    Ok(game::widgets(&Engine::required(game_id)?.control())?)
+}
+
+/// Shows or hides single controls of the game's interface whatever group they are in. `None` leaves one to its group.
+pub fn set_widgets(game_id: &str, rules: &[(String, Option<WidgetRule>)]) -> Result<Saved<EngineSettings>> {
+    operation_log::run("settings:engine-widgets", json!({ "gameId": game_id, "count": rules.len() }), || {
+        engine::set_widgets(game_id, rules)
+    })
+}
+
+/// Plays a line of a voice in the running game. False when there is none to play now.
+pub fn test_voice(game_id: &str) -> Result<bool> {
+    operation_log::run("engine:test-voice", game_id, || Ok(game::say_something(&Engine::required(game_id)?.control())?))
+}
+
+/// Has the engine try the game's objects again after the run before ended too early with them.
+pub fn retry_game(game_id: &str) -> Result<Applied> {
+    operation_log::run("engine:retry-game", game_id, || engine::retry_game(game_id))
+}
+
+/// How fast the running game is and what the engine, its Mods and its scripts take of each frame. The first question only
+/// starts to measure.
+pub fn performance(game_id: &str) -> Heard<Performance> {
+    match Engine::of(game_id) {
+        Some(engine) => heard(efmr_live::performance_if_free(&engine.control())),
+        None => Heard::Absent,
+    }
+}
+
+/// Measures the running game with its Mods and without them, which takes eight seconds with the game in front.
+pub fn compare(game_id: &str) -> Result<Performance> {
+    operation_log::run("engine:performance", PerfCommand::Compare, || {
+        mod_comparison::run(&Engine::required(game_id)?.control())
+    })
+}
+
+/// What the folders of the running game are called in the library.
+pub fn mod_names(game_id: &str) -> ModNames {
+    Engine::of(game_id).map(|engine| ModNames::new(&engine.root)).unwrap_or_default()
 }
 
 /// Whether the Mods of the running game still fit it.

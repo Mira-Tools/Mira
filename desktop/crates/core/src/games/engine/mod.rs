@@ -9,6 +9,7 @@ pub mod binds;
 pub mod camera;
 pub mod control;
 pub mod faces;
+pub mod game;
 pub mod keys;
 pub mod library;
 pub mod matches;

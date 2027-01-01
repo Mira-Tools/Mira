@@ -1,9 +1,10 @@
-//! What the engine of the importers adds to a game: the picture, a free camera, movements, the memory and media of Mods,
-//! whether they still fit, and keys of the player's own. All of it is saved with and without the game. Only Wuthering
-//! Waves has the first three.
+//! What the engine of the importers adds to a game: the picture, how the game itself looks, a free camera, movements, the
+//! memory and media of Mods and what they cost, whether they still fit, and keys of the player's own. All of it is saved
+//! with and without the game. Only Wuthering Waves has the first four.
 
 pub mod binds;
 mod faces;
+mod game;
 mod hdr;
 mod matches;
 mod motion;
@@ -33,6 +34,39 @@ pub fn pages() -> Vec<PageDef> {
                 "desktop.engine.view.mips",
                 "desktop.engine.view.look",
                 "desktop.engine.view.all_mips",
+            ],
+        ),
+        PageDef::game("engine-game", |_, window, cx| cx.new(|cx| game::GamePage::new(window, cx)).into()).finds(
+            "",
+            &[
+                "desktop.engine.game.objects",
+                "desktop.engine.game.picture.title",
+                "desktop.engine.game.picture.motion_blur",
+                "desktop.engine.game.picture.radial_blur",
+                "desktop.engine.game.picture.bloom",
+                "desktop.engine.game.picture.lens_flare",
+                "desktop.engine.game.picture.vignette",
+                "desktop.engine.game.picture.chromatic_aberration",
+                "desktop.engine.game.picture.film_grain",
+                "desktop.engine.game.picture.depth_of_field",
+                "desktop.engine.game.picture.fog",
+                "desktop.engine.game.picture.by",
+                "desktop.engine.game.weather.look",
+                "desktop.engine.game.weather.blend",
+                "desktop.engine.game.weather.air",
+                "desktop.engine.game.weather.light",
+                "desktop.engine.game.effects.own",
+                "desktop.engine.game.effects.scenery",
+                "desktop.engine.game.hud.all",
+                "desktop.engine.game.hud.minimap",
+                "desktop.engine.game.hud.quests",
+                "desktop.engine.game.hud.chat",
+                "desktop.engine.game.hud.team",
+                "desktop.engine.game.hud.hints",
+                "desktop.engine.game.hud.damage",
+                "desktop.engine.game.widgets.title",
+                "desktop.engine.game.voice.title",
+                "desktop.engine.game.voice.confirm",
             ],
         ),
         PageDef::game("engine-camera", |_, window, cx| cx.new(|cx| CameraPage::<Engine>::new(window, cx)).into()).finds(

@@ -1,4 +1,4 @@
-//! What the pages for the looks of Silver Palace share, in the settings and in the in-game window.
+//! What the pages for the looks of a game share, in the settings and in the in-game window.
 
 use gpui_kit::{App, Div, FontWeight, ParentElement, Pixels, Styled, Window, div};
 use qaqr_core::{
@@ -15,10 +15,15 @@ use crate::{
     theme::Tokens,
 };
 
-/// Tells what changing the running game can mean for the account, and goes on when the player agrees.
+/// Tells what changing the running Silver Palace can mean for the account, and goes on when the player agrees.
 pub fn ask(window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    ask_about(t!("desktop.spf.looks.riskText"), window, cx, then);
+}
+
+/// The same with what it is about in another game.
+pub fn ask_about(risk: String, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
     Question::new(t!("desktop.spf.looks.riskTitle"))
-        .detail(t!("desktop.spf.looks.riskText"))
+        .detail(risk)
         .action(t!("desktop.spf.looks.riskAction"))
         .warning()
         .then(window, cx, then)
