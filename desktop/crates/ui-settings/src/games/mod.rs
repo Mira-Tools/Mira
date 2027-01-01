@@ -3,6 +3,7 @@
 pub mod arknights;
 pub mod client;
 mod controllers;
+mod engine;
 pub mod genshin;
 pub mod hotkeys;
 pub mod importer;
@@ -48,7 +49,17 @@ pub fn pages() -> Vec<PageDef> {
         PageDef::game("loader-hotkeys", |game, window, cx| {
             cx.new(|cx| LoaderHotkeysPage::new(game, HotkeyLoader::Xxmi, window, cx)).into()
         })
-        .finds("", &["settings.hotkeys.rows.reload", "settings.hotkeys.rows.wipe", "settings.hotkeys.rows.input"]),
+        .finds(
+            "",
+            &[
+                "settings.hotkeys.rows.reload",
+                "settings.hotkeys.rows.wipe",
+                "settings.hotkeys.rows.input",
+                "desktop.engine.keys.names.mods_key",
+                "desktop.engine.keys.menuOnly",
+                "desktop.engine.binds.title",
+            ],
+        ),
         PageDef::game("genshin-anticrash", |_, window, cx| {
             cx.new(|cx| genshin::anti_error::AntiErrorPage::new(window, cx)).into()
         })
@@ -87,7 +98,7 @@ pub fn pages() -> Vec<PageDef> {
         .finds("", &["arknights.cursor.label", "arknights.mouse.label", "arknights.window.label"])
         .finds("", &["arknights.screenRefresh.label", "arknights.backgroundFps.label"]),
     ];
-    pages.into_iter().chain(spf::pages()).collect()
+    pages.into_iter().chain(spf::pages()).chain(engine::pages()).collect()
 }
 
 /// Opens a folder in Explorer.

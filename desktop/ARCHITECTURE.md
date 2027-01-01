@@ -141,6 +141,21 @@ Each newer feature has a small file of its own beside the runtime: `efmr-motion.
 
 Works of MikuMikuDance are read by `games/mmd.rs` for SPF and EFMR, and `ui-overlay/src/works.rs` is the player and the list of both.
 
+## The engine of the importers
+
+The importers run our build of 3DMigoto, and Wuthering Waves on Direct3D 12 the same engine inside the `wwmi-dx12` add-on. `games/engine` is all that build has beyond the original: `Engine` is where it is for a game (folder, backend, program, and the add-on's own file), `support.rs` tells by the files a build names what it can do, and `api/engine.rs` has it for the pages. The documents of the formats are in `qaqr/docs` of `native/xxmi-runtime`.
+
+Settings are files beside `d3dx.ini`, one table in `settings.rs`: `mira-display.ini`, `mira-stage.ini`, `mira-video.ini`, `mira-media.ini`, `mira-match.ini` and `mira-options.ini`. The rules are those of SPF's files, whose parser (`games/ini_file.rs`) they share: only what was set is written, comments and unknown entries stay, and nothing the engine would refuse. A comment behind a value is part of it here. A setting the add-on had before is the same field and goes to `wwmi_dx12.ini` while Direct3D 12 is on, which the add-on reads only when the game starts. After a change a running game gets what the channel has a command for (movements, the field of view) and otherwise a `reload`.
+
+`\\.\pipe\XXMI.Control.<pid>` speaks EFMR's protocol, so `endfield/control_pipe.rs` serves it with a `Spec` of its own. `features` of its `status` says what the running build has. The controls page of the in-game window, hiding all Mods and the reload after a switch use it in every game with an importer; without the channel they go on with keys as before.
+
+- The camera (`mira-camera.ini`) is a `CameraProfile` like those of EFMR and SPF, and its page is the same one.
+- Movements are works in `MMD/<work>`. The engine goes strictly by `set.ini` or the names of the files, so `works.rs` reads them by its rules instead of those of `games/mmd.rs`, and imports them. `faces.rs` has the numbers of expressions a player found.
+- `matches.rs` puts what the engine says about scripts together by Mod. The record of new hashes, `mira-remap.txt`, is only removed while the game is closed: the engine holds it and writes it back.
+- Keys of the engine, of the camera and of the player (`mira-binds.ini`) stand on the importer's page of keys, where `loader_hotkeys.rs` compares all of them.
+
+HDR of Wuthering Waves (`wuwa/dx12/hdr.rs`) is a RenoDX add-on beside `wwmi-dx12`, off at first. One file goes into the game's folder, and only the one the manager put there is replaced or removed. It tells in `ReShade.ini` whether it knows the shaders of this version of the game.
+
 ## EFMR preview resources
 
 The 3D preview and cover generator read the selected scripts, their declared defaults and the manager's matching bridge declarations. They do not run the Mod or read the player's active outfit. The Direct3D renderer shades the preview and resolves its depth edges before either display or readback.

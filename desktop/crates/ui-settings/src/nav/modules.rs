@@ -170,12 +170,23 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
     } else if pak {
         modules.push(module("pak", "Pak", vec![overview("pak", "Pak")]));
     } else if promilia {
-        modules.push(module("apmi", "APMI", vec![overview("apmi", "APMI"), hotkeys("loader-hotkeys", "APMI")]));
+        let resources = page("engine-resources", Lucide::MemoryStick, t!("desktop.engine.pages.resources"));
+        let matches = page("engine-matches", Lucide::SearchCheck, t!("desktop.engine.pages.matches"));
+        let keys = hotkeys("loader-hotkeys", "APMI");
+        modules.push(module("apmi", "APMI", vec![overview("apmi", "APMI"), resources, matches, keys]));
     } else {
         let name = loader_name(game_id);
+        let engine = |id, icon, name: &str| page(id, icon, t!(format!("desktop.engine.pages.{name}")));
         let mut loader = vec![overview("loader-overview", &name)];
         if importer(game_id).is_some() {
             loader.push(page("loader-components", Lucide::Package, t!("settings.game.components")));
+            if game_id == "wuthering-waves" {
+                loader.push(engine("engine-view", Lucide::Monitor, "view"));
+                loader.push(engine("engine-camera", Lucide::Camera, "camera"));
+                loader.push(engine("engine-motion", Lucide::Music, "motion"));
+            }
+            loader.push(engine("engine-resources", Lucide::MemoryStick, "resources"));
+            loader.push(engine("engine-matches", Lucide::SearchCheck, "matches"));
             loader.push(hotkeys("loader-hotkeys", &name));
         }
         if game_id == "genshin-impact" {
@@ -312,6 +323,8 @@ mod tests {
                 "efmr-diagnostics",
                 "loader-overview",
                 "loader-components",
+                "engine-resources",
+                "engine-matches",
                 "loader-hotkeys",
                 "eff",
                 "eff-hotkeys",
@@ -346,7 +359,27 @@ mod tests {
         assert_eq!(ids(&for_players(of_game("silver-palace"))), own);
         assert_eq!(ids(&of_game("silver-palace"))[own.len()..], ["spf-inspect"]);
         assert_eq!(ids(&of_game("neverness-to-everness")).last(), Some(&"pak"));
-        assert_eq!(ids(&of_game("azur-promilia")), ["game-paths", "steam-bridge", "controllers", "texture-memory", "apmi", "loader-hotkeys"]);
+        assert_eq!(ids(&of_game("azur-promilia")), [
+            "game-paths",
+            "steam-bridge",
+            "controllers",
+            "texture-memory",
+            "apmi",
+            "engine-resources",
+            "engine-matches",
+            "loader-hotkeys",
+        ]);
+        let of_wuwa = ids(&of_game("wuthering-waves"));
+        let own = [
+            "loader-components",
+            "engine-view",
+            "engine-camera",
+            "engine-motion",
+            "engine-resources",
+            "engine-matches",
+            "loader-hotkeys",
+        ];
+        assert!(of_wuwa.ends_with(&own) && !ids(&of_game("zzz")).contains(&"engine-view"));
         for old in ["efmi-vulkan", "efmi-native", "eff-components", "game-updates"] {
             assert!(ids(&of_game("endfield")).contains(&resolve(old)));
         }

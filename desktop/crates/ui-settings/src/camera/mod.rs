@@ -1,8 +1,9 @@
-//! The free camera of EFMR and SPF: flying, the lens, and shots between recorded frames. A page shows what its runtime
+//! The free camera of EFMR, SPF and the importers: flying, the lens, and shots between recorded frames or by themselves. A page shows what its runtime
 //! has; what else differs is in [`CameraHost`]. Its keys are changed on the page of the keys.
 
 pub mod lens;
 mod path;
+mod shot;
 
 use qaqr_core::{
     api::endfield::{CameraAction, CameraFeature, CameraField, CameraPad, CameraSettings, CameraValue, PadField},
@@ -21,6 +22,9 @@ use crate::{
 const FOV: f64 = 60.;
 /// The focus distance offered when it is first fixed, in metres.
 const FOCUS: f64 = 5.;
+/// What is offered when a limit is first set: metres, and degrees.
+const DISTANCE: f64 = 8.;
+const TURN: f64 = 90.;
 
 /// A runtime with this camera, by the state its pages share.
 pub trait CameraHost: Sized + 'static {
@@ -142,6 +146,36 @@ impl<H: CameraHost> CameraPage<H> {
         )
     }
 
+    /// A switch, when the runtime has it.
+    fn own_switch(&self, field: CameraField, camera: &CameraSettings, cx: &mut Context<Self>) -> Option<SettingRow> {
+        camera.get(field).map(|_| self.switch(field, camera, !camera.exists, cx))
+    }
+
+    /// A number that starts at `first`, or none at all. `names` are those of the two choices.
+    fn or_off(
+        &self,
+        field: CameraField,
+        camera: &CameraSettings,
+        (first, range): (f64, [f64; 3]),
+        unit: impl Into<SharedString>,
+        names: [&str; 2],
+        cx: &mut Context<Self>,
+    ) -> Option<SettingRow> {
+        camera.get(field)?;
+        let (value, locked) = (camera.number(field), !camera.exists);
+        let choose = cx.listener(move |page, on: &bool, _, cx| {
+            page.set(field, if *on { CameraValue::from(first) } else { CameraValue::from("off") }, cx);
+        });
+        let source = Segmented::new(SharedString::from(format!("{}-source", field.name())), value.is_some())
+            .option(false, text::<H>(names[0]))
+            .disabled(locked)
+            .option(true, text::<H>(names[1]))
+            .disabled(locked)
+            .on_change(choose);
+        let slider = value.map(|value| self.slider(field, value, range, unit, locked, cx));
+        Some(Self::row(field).disabled(locked).control(line().children(slider).child(source)))
+    }
+
     /// A number, when the runtime has it.
     fn number_row(
         &self,
@@ -159,7 +193,9 @@ impl<H: CameraHost> CameraPage<H> {
         let locked = !camera.exists;
         let key = |action| camera.word(CameraField::Action(action)).unwrap_or("off").to_owned();
         let (toggle, hold) = (key(CameraAction::Toggle), key(CameraAction::Hold));
-        let pad_on = camera.is_on(CameraField::PadToggle);
+        // A camera that takes a gamepad only on request has a switch for that.
+        let takes_pad = camera.get(CameraField::PadOn).is_none() || camera.is_on(CameraField::PadOn);
+        let pad_on = takes_pad && camera.is_on(CameraField::PadToggle);
         let stuck = camera.exists && toggle == "off" && !pad_on;
         let mut enabled = self.switch(CameraField::Enabled, camera, false, cx);
         if stuck {
@@ -181,12 +217,18 @@ impl<H: CameraHost> CameraPage<H> {
         }
         let more = [
             (CameraField::Smooth, [0., 1., 0.05], text::<H>("seconds")),
+            (CameraField::Smoothing, [0., 1., 0.05], String::new()),
             (CameraField::WheelZoom, [1.02, 2., 0.02], String::new()),
             (CameraField::TurnSpeed, [10., 360., 5.], "°/s".to_owned()),
             (CameraField::RollSpeed, [5., 180., 5.], "°/s".to_owned()),
         ];
-        let more: Vec<_> =
+        let mut more: Vec<_> =
             more.into_iter().filter_map(|(field, range, unit)| self.number_row(field, camera, range, unit, cx)).collect();
+        more.extend(self.own_switch(CameraField::InvertY, camera, cx));
+        let turn = (TURN, [1., 180., 1.]);
+        more.extend(self.or_off(CameraField::MaxTurn, camera, turn, "°", ["unlimited", "limited"], cx));
+        let distance = (DISTANCE, [1., 100., 0.5]);
+        let limits = ["unlimited", "limited"];
         SettingGroup::new(text::<H>("groups.flight"))
             .child(enabled)
             .when(camera.exists, |group| {
@@ -197,6 +239,9 @@ impl<H: CameraHost> CameraPage<H> {
             .child(self.switch(CameraField::Follow, camera, locked, cx))
             .children(self.number_row(CameraField::MoveSpeed, camera, [0.5, 50., 0.5], text::<H>("metresPerSecond"), cx))
             .children(self.number_row(CameraField::MouseTurn, camera, [0.01, 1., 0.01], "°", cx))
+            .children(self.or_off(CameraField::MaxDistance, camera, distance, text::<H>("metres"), limits, cx))
+            .children(self.own_switch(CameraField::TurnWithGame, camera, cx))
+            .children(self.own_switch(CameraField::PadOn, camera, cx))
             .when(!more.is_empty(), |group| {
                 let toggle = cx.listener(|page, open: &bool, _, cx| {
                     page.more = *open;
@@ -265,6 +310,8 @@ impl<H: CameraHost> CameraPage<H> {
         let mut group = SettingGroup::new(text::<H>("groups.lens"))
             .child(div().py(px(10.)).child(picture))
             .child(self.view(camera, cx));
+        let offset = (10., [-60., 60., 1.]);
+        group = group.children(self.or_off(CameraField::FovOffset, camera, offset, "°", ["offsetOff", "offsetOn"], cx));
         if !blurs {
             return group;
         }
@@ -323,6 +370,9 @@ impl<H: CameraHost> CameraPage<H> {
     }
 
     fn gamepad(camera: &CameraSettings) -> Option<SettingGroup> {
+        if camera.get(CameraField::PadOn).is_some() && !camera.is_on(CameraField::PadOn) {
+            return None;
+        }
         let pad = CameraPad::new(|field| camera.word(CameraField::Pad(field)).map(str::to_owned))?;
         let picture = Gamepad::new(pad).chord(camera.is_on(CameraField::PadToggle));
         Some(
@@ -365,6 +415,7 @@ impl<H: CameraHost> Render for CameraPage<H> {
         page.child(self.flight(&camera, cx))
             .child(self.lens(&camera, cx))
             .children(camera.has(CameraFeature::Path).then(|| self.path(&camera, cx)))
+            .children(camera.has(CameraFeature::Shot).then(|| self.shot(&camera, cx)))
             .children(Self::freeze(&camera))
             .children(Self::gamepad(&camera).filter(|_| camera.exists))
     }

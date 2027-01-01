@@ -1,4 +1,5 @@
-//! The keys a loader listens to in the game.
+//! The keys a loader listens to in the game. The importers have more of them in our build of their engine, and keys of
+//! the player's own for Mods.
 
 use qaqr_core::{
     api::games::{self, Chord as LoaderChord, GameInfo, HotkeyGroup, HotkeyLoader, HotkeyRow, LoaderHotkeys},
@@ -7,6 +8,7 @@ use qaqr_core::{
 use qaqr_ui::prelude::*;
 use qaqr_ui_extras::hotkeys;
 
+use super::engine::binds::BindsPart;
 use crate::{
     registry::{Head, SettingsPart, groups},
     status::{Acting, Acts, Status, act, handler, say},
@@ -19,6 +21,8 @@ pub struct LoaderHotkeysPage {
     status: Entity<Status<LoaderHotkeys>>,
     debug: bool,
     acting: Acting,
+    /// Only for the importers.
+    binds: Option<Entity<BindsPart>>,
 }
 
 impl Acts for LoaderHotkeysPage {
@@ -31,7 +35,20 @@ fn title(row: &HotkeyRow) -> String {
     row.name.clone().unwrap_or_else(|| t!(format!("settings.hotkeys.rows.{}", row.id)))
 }
 
+/// The groups of the engine in the order they stand in, with their names.
+const ENGINE: [(HotkeyGroup, &str); 4] = [
+    (HotkeyGroup::Mods, "mods"),
+    (HotkeyGroup::Picture, "picture"),
+    (HotkeyGroup::Camera, "camera"),
+    (HotkeyGroup::Motion, "motion"),
+];
+
 fn hint(loader: HotkeyLoader, row: &HotkeyRow) -> Option<String> {
+    // `mira:mods_key` and `camera:toggle` are the engine's.
+    if let Some((_, name)) = row.id.split_once(':') {
+        let hint = format!("desktop.engine.keys.hints.{name}");
+        return row.idle.clone().or_else(|| i18n::exists(&hint).then(|| t!(hint)));
+    }
     if !row.active {
         return Some(t!("settings.hotkeys.huntingOnly"));
     }
@@ -46,7 +63,8 @@ impl LoaderHotkeysPage {
         let status = Status::new(&[], move || games::game_hotkeys(Some(&id), loader), window, cx);
         let keys = hotkeys::shared(cx);
         cx.observe(&keys, |_, _, cx| cx.notify()).detach();
-        Self { game_id: game.id.clone(), loader, status, debug: false, acting: Acting::default() }
+        let binds = (loader == HotkeyLoader::Xxmi).then(|| cx.new(|_| BindsPart::new(game.id.clone())));
+        Self { game_id: game.id.clone(), loader, status, debug: false, acting: Acting::default(), binds }
     }
 
     /// Binds a key, or restores the loader's own one.
@@ -55,11 +73,27 @@ impl LoaderHotkeysPage {
         let said = if chord.is_some() { "settings.hotkeys.saved" } else { "settings.hotkeys.restored" };
         let running = id.clone();
         let work = task::attempt(move || games::game_set_hotkey(Some(&game_id), loader, &id, chord.as_ref()));
-        let done = move |page: &mut Self, keys, cx: &mut Context<Self>| {
+        act(self, running, work, Self::saved(t!(said)), cx);
+    }
+
+    /// Shows the keys as they are then. What is particular about a change goes before `said`.
+    fn saved(said: String) -> impl FnOnce(&mut Self, LoaderHotkeys, &mut Context<Self>) + 'static {
+        move |page, mut keys, cx| {
+            say(keys.note.take().unwrap_or(said), cx);
             page.status.update(cx, |status, cx| status.publish(keys, cx));
-            say(t!(said), cx);
-        };
-        act(self, running, work, done, cx);
+        }
+    }
+
+    fn clear(&mut self, id: String, cx: &mut Context<Self>) {
+        let (game_id, running) = (self.game_id.clone(), id.clone());
+        let work = task::attempt(move || games::game_clear_hotkey(&game_id, &id));
+        act(self, running, work, Self::saved(t!("common.status.saved")), cx);
+    }
+
+    fn set_menu_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        let game_id = self.game_id.clone();
+        let work = task::attempt(move || games::game_set_menu_only(&game_id, on));
+        act(self, "menu-only", work, Self::saved(t!("common.status.saved")), cx);
     }
 
     fn row(&self, row: &HotkeyRow, cx: &mut Context<Self>) -> SettingRow {
@@ -77,14 +111,31 @@ impl LoaderHotkeysPage {
                 };
                 page.save(id.clone(), Some(chord), cx);
             }));
-        if row.customized {
+        if !row.takes_modifiers {
+            capture = capture.accept(|chord: &Chord| match chord.has_modifier() {
+                true => Err(t!("desktop.engine.keys.recordPlain").into()),
+                false => Ok(()),
+            });
+        }
+        if row.clearable && !row.value.is_empty() {
+            let cleared = row.id.clone();
+            capture = capture.on_clear(handler(cx, move |page, _, cx| page.clear(cleared.clone(), cx)));
+        }
+        // Clearing it does the same where nothing is the default.
+        let restores = row.customized && !(row.clearable && row.default_value.is_empty());
+        if restores {
             capture = capture.on_restore(handler(cx, move |page, _, cx| page.save(restored.clone(), None, cx)));
         }
         let mut setting = SettingRow::new(SharedString::from(row.id.clone()), title(row)).control(capture);
         if let Some(hint) = hint(self.loader, row) {
             setting = setting.description(hint);
         }
-        if row.customized {
+        if let Some(winner) = &row.taken_by {
+            setting = setting.note(Tone::Warning, t!("desktop.engine.keys.takenBy", name = winner));
+        } else if !row.shared_with.is_empty() {
+            let names = row.shared_with.iter().map(|name| format!("「{name}」")).collect::<String>();
+            setting = setting.note(Tone::Warning, t!("desktop.engine.keys.shared", names = names));
+        } else if restores {
             let default = if row.default_value.is_empty() { unset() } else { row.default_value.clone() };
             setting = setting.note(Tone::Neutral, t!("settings.hotkeys.defaultValue", value = default));
         }
@@ -100,6 +151,9 @@ impl SettingsPart for LoaderHotkeysPage {
     fn shown(&mut self, shown: bool, _: Option<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
         self.acting.clear();
         self.status.update(cx, |status, cx| status.show(shown, cx));
+        if let Some(binds) = self.binds.as_ref().filter(|_| shown) {
+            binds.update(cx, |binds, cx| binds.read(cx));
+        }
     }
 }
 
@@ -143,8 +197,33 @@ impl Render for LoaderHotkeysPage {
                 false => group,
             }
         });
+        let engine = ENGINE.into_iter().filter_map(|(group, name)| {
+            let rows: Vec<_> = of(group).map(|row| self.row(row, cx)).collect();
+            let hint = format!("desktop.engine.keys.{name}Hint");
+            let switch = keys.engine.as_ref().filter(|_| group == HotkeyGroup::Mods).map(|engine| {
+                let locked = engine.protected.is_some() || self.acting.is_busy();
+                let row = SettingRow::new("menu-only", t!("desktop.engine.keys.menuOnly"))
+                    .description(t!("desktop.engine.keys.menuOnlyHint"))
+                    .control(
+                        Switch::new("menu-only", engine.menu_only)
+                            .disabled(locked)
+                            .on_change(cx.listener(|page, on: &bool, _, cx| page.set_menu_only(*on, cx))),
+                    );
+                match &engine.protected {
+                    Some(reason) => row.note(Tone::Warning, reason.clone()),
+                    None => row,
+                }
+            });
+            (!rows.is_empty()).then(|| {
+                SettingGroup::new(t!(format!("desktop.engine.keys.groups.{name}")))
+                    .when(i18n::exists(&hint), |group| group.description(t!(hint)))
+                    .children(rows)
+                    .children(switch)
+            })
+        });
+        let engine: Vec<_> = engine.collect();
         // Mira's own keys are the same whatever loader runs, so they are on the page of the main one.
         let own = if self.loader == HotkeyLoader::Xxmi { hotkeys::groups(cx) } else { Vec::new() };
-        page.child(common).children(debug).children(own)
+        page.child(common).children(engine).children(self.binds.clone()).children(debug).children(own)
     }
 }
