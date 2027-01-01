@@ -25,13 +25,19 @@ const SENTENCES: &[(&str, &[&str])] = &[
     ("media", &["Media Foundation is"]),
 ];
 
+fn known(text: &str) -> Option<&'static str> {
+    let is_it = |(_, sentences): &&(&str, &[&str])| sentences.iter().any(|sentence| text.starts_with(sentence));
+    SENTENCES.iter().find(is_it).map(|(key, _)| *key)
+}
+
 /// Why a work does not play. One that is not known stays as it is.
 pub fn movement(text: &str) -> String {
-    let known = SENTENCES.iter().find(|(_, sentences)| sentences.iter().any(|sentence| text.starts_with(sentence)));
-    match known {
-        Some((key, _)) => t!(format!("desktop.engine.said.{key}")),
-        None => spf::movement(text),
-    }
+    known(text).map_or_else(|| spf::movement(text), |key| t!(format!("desktop.engine.said.{key}")))
+}
+
+/// What kind of reason it is, without the name of a work or a file.
+pub fn movement_kind(text: &str) -> &'static str {
+    known(text).unwrap_or("other")
 }
 
 /// Why sections for a mesh were left alone although it seems to be in the game.

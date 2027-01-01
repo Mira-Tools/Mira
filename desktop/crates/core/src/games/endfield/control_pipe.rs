@@ -198,7 +198,7 @@ impl Spec {
     }
 }
 
-fn is_running(pid: u32) -> bool {
+pub(in crate::games) fn is_running(pid: u32) -> bool {
     // SAFETY: the handle is closed below and `code` outlives the call.
     unsafe {
         match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
@@ -547,6 +547,8 @@ pub struct ControlStatus {
     pub reloading: bool,
     /// The Mods SPF has loaded.
     pub mods: Option<u64>,
+    /// The script files the engine of the importers has loaded.
+    pub scripts: Option<u64>,
     pub failures: u64,
     /// What SPF has beside the commands of its first pipe, and what the engine of the importers offers in this build.
     /// An older SPF does not tell.
@@ -639,6 +641,12 @@ impl Control {
         Self { game_id: Some(game_id.to_owned()), runtime, ..self }
     }
 
+    /// Keeps to this process, which the caller knows already, instead of looking for it before each request.
+    pub(in crate::games) fn in_process(mut self, pid: u32) -> Self {
+        self.overrides.process = Some(Some(pid));
+        self
+    }
+
     /// Whether the game the loader started still runs.
     pub fn is_running(&self) -> bool {
         self.process().is_some()
@@ -671,10 +679,18 @@ impl Control {
         command: &str,
         arguments: &[&str],
     ) -> ControlResult<Option<T>> {
+        self.session_if_free(|connection| connection.request(command, arguments)?.read(self.spec))
+    }
+
+    /// Like [`session`](Self::session), for what can as well be left out. Nothing when another request has the pipe.
+    pub(in crate::games) fn session_if_free<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> ControlResult<T>,
+    ) -> ControlResult<Option<T>> {
         let Some(_turn) = Turn::take_if_free(&self.root) else { return Ok(None) };
         let reply = self.overrides.timeouts.reply.min(Duration::from_secs(2));
         let timeouts = Timeouts { connect: Duration::ZERO, reply, ..self.overrides.timeouts };
-        match self.connected(timeouts, |connection| connection.request(command, arguments)?.read(self.spec)) {
+        match self.connected(timeouts, work) {
             Err(error) if error.failure == Failure::Busy => Ok(None),
             answer => answer.map(Some),
         }

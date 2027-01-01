@@ -7,7 +7,7 @@ use windows::{
     Win32::{
         Foundation::INVALID_HANDLE_VALUE,
         Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile},
-        System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT},
+        System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT, WaitNamedPipeW},
     },
     core::HSTRING,
 };
@@ -108,6 +108,12 @@ impl FakePipe {
                 opened => return opened,
             }
         }
+    }
+
+    /// Returns once the server takes the next client, for requests that do not wait for it.
+    pub fn wait_until_free(&self) {
+        // SAFETY: the name outlives the call.
+        let _ = unsafe { WaitNamedPipeW(&HSTRING::from(&self.name), 2000) };
     }
 
     /// The requests since the last call, without protocol and id.

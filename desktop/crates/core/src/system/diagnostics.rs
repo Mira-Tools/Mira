@@ -23,6 +23,7 @@ use crate::{
     games::{
         arknights,
         definitions::{self, BUILTIN_GAMES, current_primary_loader, game_loaders},
+        engine::run_log,
         pak,
     },
     install::component_packages::{Component, active_package, downloads_folder},
@@ -605,6 +606,7 @@ pub fn export() -> Result<Option<ExportedDiagnostics>> {
     let mut sources = vec![Source { name: "manager/config.json".into(), content: Content::Json(config) }];
     logger::history().flush();
     sources.extend(manager_logs());
+    sources.push(Source { name: "loaders/engine-runs.jsonl".into(), content: Content::File(run_log::file()) });
     sources.extend(loader_sources());
     sources.extend(component_sources());
     let package = build(sources, summary(), &redactor, TAIL_BYTES)?;

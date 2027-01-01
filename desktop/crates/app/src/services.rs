@@ -73,6 +73,7 @@ pub fn start() {
         step("shared presets", done(arknights::preset_exchange::follow_library));
         step("import folder", done(arknights::watch_folder::follow_game));
         step("Steam", done(games::steam::bridge::initialize));
+        step("runs of the engine", done(games::engine::run_log::start));
         step("Genshin Impact", done(genshin::anticrash::recover_orphan));
         step("software updates", done(software_updates::start));
         step("favourite authors", done(sites::start_daily_checks));
@@ -125,6 +126,7 @@ pub fn stop(with_overlay: bool) {
     if with_overlay {
         step("in-game window", done(overlay::stop));
     }
+    step("runs of the engine", done(games::engine::run_log::stop));
     step("wish history", done(wuwa::wuwa_gacha_close));
     step("downloads", done(market::shutdown));
     step("Arknights covers", done(arknights::covers::stop));

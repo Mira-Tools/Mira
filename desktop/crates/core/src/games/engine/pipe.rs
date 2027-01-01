@@ -286,7 +286,7 @@ pub fn try_face(control: &Control, face: &str, key: Option<(u32, f64)>) -> Answe
 }
 
 /// How the bone counts of scripts compare with meshes they still match.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bones {
     pub agree: u32,
