@@ -1,9 +1,9 @@
-//! The control pipes that EFMR, EFF and SPF serve inside their game, seen from the client.
+//! The control pipes that EFMR, EFF, SPF and the engine of the importers serve inside their game, seen from the client.
 //!
 //! They share framing, reply fields, error names and security; `native/efmr/docs/control.md`,
-//! `native/eff/docs/control-pipe.md` and `native/spf/docs/control-pipe.md` describe them. A pipe serves one client at a time. Each batch of
-//! requests opens its own short connection, one request is under way at a time, and every reply is
-//! checked against the request it answers.
+//! `native/eff/docs/control-pipe.md`, `native/spf/docs/control-pipe.md` and `native/xxmi-runtime/qaqr/docs/control.md`
+//! describe them. A pipe serves one client at a time. Each batch of requests opens its own short connection, one request
+//! is under way at a time, and every reply is checked against the request it answers.
 
 use std::{
     collections::HashMap,
@@ -42,7 +42,12 @@ use super::{
     efmr_control_list::{AnimationTrack, MenuControls, ScriptKey},
     runtime_version::{Version, older_than},
 };
-use crate::{games::pak::spf::control::ProgramControls, i18n, json_store, prelude::*, support::js};
+use crate::{
+    games::{pak::spf::control::ProgramControls, running_programs},
+    i18n, json_store,
+    prelude::*,
+    support::js,
+};
 
 const MAX_REQUEST: usize = 1024;
 const MAX_REPLY: usize = 1 << 20;
@@ -64,8 +69,22 @@ pub struct Spec {
     pub first_version: Version,
     /// Commands that are answered only when a reload has settled, some of them only with a first argument.
     pub(in crate::games) long: &'static [&'static str],
+    pub(in crate::games) controls: Controls,
     /// The group of its texts.
     pub(in crate::games) texts: &'static str,
+}
+
+/// Which controls a runtime has words for, beside those that are its alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::games) struct Controls {
+    /// A script key steps back, and a track of a script is played, paused and sped up.
+    pub scripts: bool,
+    /// A track with a length is ended as well.
+    pub stop: bool,
+    /// The variables of script keys are set.
+    pub variables: bool,
+    /// An animation is a switch with two states.
+    pub switched_animations: bool,
 }
 
 /// Why a runtime did not do what it was asked.
@@ -529,7 +548,8 @@ pub struct ControlStatus {
     /// The Mods SPF has loaded.
     pub mods: Option<u64>,
     pub failures: u64,
-    /// The commands SPF has beside those of its first pipe. An older one does not tell.
+    /// What SPF has beside the commands of its first pipe, and what the engine of the importers offers in this build.
+    /// An older SPF does not tell.
     pub features: Option<Vec<String>>,
 }
 
@@ -556,7 +576,7 @@ pub struct HiddenReply {
     pub changed: bool,
 }
 
-/// Every control of the loaded Mods: keys and menus of EFMR, Mods of EFF, or programs of SPF.
+/// Every control of the loaded Mods: keys and menus of scripts, Mods of EFF, or programs of SPF.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ControlListReply {
@@ -598,6 +618,10 @@ pub(in crate::games) struct Overrides {
 pub struct Control {
     pub spec: &'static Spec,
     pub root: PathBuf,
+    /// The game whose client it is in, for one that is not always started by the loader.
+    game_id: Option<String>,
+    /// The program of the runtime, when it lies elsewhere.
+    runtime: Option<PathBuf>,
     overrides: Overrides,
 }
 
@@ -607,7 +631,12 @@ impl Control {
     }
 
     pub(in crate::games) fn with(spec: &'static Spec, root: impl Into<PathBuf>, overrides: Overrides) -> Self {
-        Self { spec, root: root.into(), overrides }
+        Self { spec, root: root.into(), game_id: None, runtime: None, overrides }
+    }
+
+    /// Finds the process by the client of a game instead of the loader's report.
+    pub(in crate::games) fn in_client_of(self, game_id: &str, runtime: Option<PathBuf>) -> Self {
+        Self { game_id: Some(game_id.to_owned()), runtime, ..self }
     }
 
     /// Whether the game the loader started still runs.
@@ -617,11 +646,15 @@ impl Control {
 
     /// The game's process.
     pub(crate) fn process(&self) -> Option<u32> {
-        self.overrides.process.unwrap_or_else(|| self.spec.game_process(&self.root))
+        self.overrides.process.unwrap_or_else(|| match &self.game_id {
+            Some(game_id) => running_programs::running_game(game_id).ok().flatten().map(|game| game.pid),
+            None => self.spec.game_process(&self.root),
+        })
     }
 
     fn version(&self) -> Option<String> {
-        let read = || (self.spec.read_version)(&std::fs::read(self.root.join(self.spec.runtime_file)).ok()?);
+        let file = || self.runtime.clone().unwrap_or_else(|| self.root.join(self.spec.runtime_file));
+        let read = || (self.spec.read_version)(&std::fs::read(file()).ok()?);
         self.overrides.version.clone().unwrap_or_else(read)
     }
 
@@ -744,29 +777,36 @@ impl Control {
         use TargetKind::*;
         let target = &action.target;
         let number = |value: f64| Some(js::number(value)).filter(|text| value.is_finite() && text.len() <= MAX_DECIMAL);
-        let (efmr, spf) = (self.spec.name == "EFMR", self.spec.name == "SPF");
+        let can = self.spec.controls;
+        let speed = |value: &f64| (0.1..=4.).contains(value);
         let (command, last) = match (target.kind, action.how) {
             (Key, UseKind::Press) => ("key", None),
             (Button, UseKind::Press) => ("button", None),
             (Action, UseKind::Press) => ("action", None),
-            (Key, UseKind::Back) if efmr => ("key", Some("back".to_owned())),
+            (Key, UseKind::Back) if can.scripts => ("key", Some("back".to_owned())),
             (Button, UseKind::Secondary) => ("button", Some("secondary".to_owned())),
             (Slider, UseKind::Set(value)) => ("slider", Some(number(value)?)),
             (Value, UseKind::Set(value)) => ("value", Some(number(value)?)),
             (Group, UseKind::Set(state)) => ("group", Some(number(state)?)),
-            (Animation, UseKind::Set(playing)) if spf => ("animation", Some(number(playing)?)),
+            (Animation, UseKind::Set(playing)) if can.switched_animations => ("animation", Some(number(playing)?)),
             (Track, UseKind::Play) => ("animation", Some("1".to_owned())),
             (Track, UseKind::Stop) => ("animation", Some("0".to_owned())),
             (Track, UseKind::Pause) => ("animate", Some("pause".to_owned())),
             (Track, UseKind::Resume) => ("animate", Some("resume".to_owned())),
-            (Track, UseKind::Set(value)) if (0.1..=4.).contains(&value) => ("animate", Some(format!("speed {}", number(value)?))),
+            (Track, UseKind::Set(value)) if speed(&value) => ("animate", Some(format!("speed {}", number(value)?))),
             (Track, UseKind::Seek(place)) if place >= 0. => ("animate", Some(format!("seek {}", number(place)?))),
             (Program, UseKind::Reset) => ("reset", None),
             (Program, UseKind::Pause) => ("pause", Some("1".to_owned())),
             (Program, UseKind::Resume) => ("pause", Some("0".to_owned())),
-            (Animation, UseKind::Play) if efmr => ("play", None),
-            (Animation, UseKind::Pause) if efmr => ("pause", None),
-            (Animation, UseKind::Set(value)) if efmr && (0.1..=4.).contains(&value) => ("speed", Some(number(value)?)),
+            (Animation, UseKind::Play) if can.scripts => ("play", None),
+            (Animation, UseKind::Pause) if can.scripts => ("pause", None),
+            (Animation, UseKind::Stop) if can.stop => ("stop", None),
+            (Animation, UseKind::Set(value)) if can.scripts && speed(&value) => ("speed", Some(number(value)?)),
+            (Variable, UseKind::Set(value)) if can.variables => {
+                let [variable] = target.indices[..] else { return None };
+                let assignment = format!("{variable}={}", number(value)?);
+                return Some(vec!["set".to_owned(), target.generation?.to_string(), assignment]);
+            }
             _ => return None,
         };
         let mut words = vec![command.to_owned(), target.generation?.to_string()];

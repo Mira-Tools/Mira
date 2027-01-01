@@ -5,6 +5,7 @@ pub(crate) mod controllers;
 pub mod definitions;
 pub mod detection;
 pub mod endfield;
+pub mod engine;
 pub mod enhance;
 pub mod environment;
 pub mod genshin;

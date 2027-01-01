@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::{
     control_pipe::{Control, ControlError},
-    controls::KeyTrigger,
+    controls::{ControlSource, KeyTrigger},
     efmr_binds::{self, Bind, BindSettings, MenuFiles},
     efmr_camera_pad::{CameraPad, PadField},
     efmr_control,
@@ -1329,7 +1329,7 @@ fn own_binds(
     let listed = snapshot.and_then(|snapshot| {
         let list = game.list().ok().filter(|listed| listed.list.generation == snapshot.generation)?.list;
         let files = MenuFiles::new(&snapshot.files, snapshot.menus.iter().map(|menu| (menu.index, menu.file)));
-        let groups = efmr_control_list::organize(&list, false, |_| 1, |group| group.id.clone());
+        let groups = efmr_control_list::organize(&list, ControlSource::Efmr, false, |_| 1, |group| group.id.clone());
         Some(efmr_binds::targets(&groups, &list, &files))
     });
     let targets: Vec<_> = listed.into_iter().flatten().flat_map(|group| group.targets).collect();

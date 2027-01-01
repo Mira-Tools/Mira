@@ -1,5 +1,5 @@
-//! The controls that loaded Mods declare, in the form the in-game window shows them. EFMR, EFF and SPF
-//! fill the same shape. Every text comes from Mod authors and is shown as plain text.
+//! The controls that loaded Mods declare, in the form the in-game window shows them. EFMR, EFF, SPF and the
+//! engine of the importers fill the same shape. Every text comes from Mod authors and is shown as plain text.
 
 use crate::prelude::*;
 
@@ -9,6 +9,8 @@ pub enum ControlSource {
     Efmr,
     Eff,
     Spf,
+    /// The engine every importer shares.
+    Xxmi,
 }
 
 /// What a control is to its runtime.
@@ -16,10 +18,12 @@ pub enum ControlSource {
 #[serde(rename_all = "lowercase")]
 pub enum TargetKind {
     Key,
-    /// A button or slider of a menu of EFMR.
+    /// A button or slider of a menu of a script.
     Button,
     Slider,
     Animation,
+    /// A variable that script keys assign.
+    Variable,
     /// An action or value of a Mod of EFF or SPF.
     Action,
     Value,
@@ -160,7 +164,7 @@ pub struct ControlItem {
     pub kind: ControlKind,
     /// Not while its Mod is inactive or every Mod is hidden.
     pub enabled: bool,
-    /// The menu of EFMR it is in.
+    /// The menu of the script it is in.
     pub menu: Option<String>,
     /// The titles of the part of its Mod it is in, from the outside.
     #[serde(default)]

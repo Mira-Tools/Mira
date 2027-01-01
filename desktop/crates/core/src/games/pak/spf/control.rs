@@ -5,7 +5,7 @@ use crate::{
     games::{
         definitions::SILVER_PALACE,
         endfield::{
-            control_pipe::{Control, Listed, Spec},
+            control_pipe::{Control, Controls, Listed, Spec},
             controls::{ControlGroup, ControlItem, ControlKind, ControlSource, ControlTarget, TargetKind},
         },
     },
@@ -22,6 +22,7 @@ pub static SPEC: Spec = Spec {
     read_version: pe_version,
     first_version: [1, 0, 6, 0],
     long: &["reload"],
+    controls: Controls { scripts: false, stop: false, variables: false, switched_animations: true },
     texts: "desktop.spf.control",
 };
 

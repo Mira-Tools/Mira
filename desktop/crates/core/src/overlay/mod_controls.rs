@@ -1,5 +1,5 @@
-//! The buttons, sliders and keys that loaded Mods declare, used through EFMR, EFF and SPF. The game is
-//! asked only when the open overlay asks; nothing polls it.
+//! The buttons, sliders and keys that loaded Mods declare, used through EFMR, EFF, SPF and the engine of the
+//! importers. The game is asked only when the open overlay asks; nothing polls it.
 
 use std::{cell::RefCell, collections::HashMap, fs, path::{Path, PathBuf}};
 
@@ -18,6 +18,7 @@ use crate::{
             efmr_control,
             efmr_control_list::{self, ScriptGroup},
         },
+        engine,
         pak::spf::control as spf_control,
         settings,
     },
@@ -100,11 +101,11 @@ fn groups(source: ControlSource, control: &Control, listed: &Listed) -> Vec<Cont
     let mods = control.root.join("Mods");
     let hidden = listed.status.hidden;
     match source {
-        ControlSource::Efmr => {
+        ControlSource::Efmr | ControlSource::Xxmi => {
             let names = FolderNames::new(&mods);
             let sorted = shelves::is_sorted(&mods);
             let depth = |levels: &[&str]| shelves::mod_depth(levels, sorted);
-            efmr_control_list::organize(&listed.list, hidden, depth, |group| names.title(group))
+            efmr_control_list::organize(&listed.list, source, hidden, depth, |group| names.title(group))
         }
         ControlSource::Eff => eff_control_list::organize(&listed.list, hidden, |item| folder_title(&mods, &item.root, &item.id)),
         ControlSource::Spf => {
@@ -127,7 +128,8 @@ fn active() -> Vec<Source> {
     let efmr = efmr_control::control_for(&game_id).map(|control| (ControlSource::Efmr, control));
     let eff = eff_control::control_for(&game_id).map(|control| (ControlSource::Eff, control));
     let spf = spf_control::control_for(&game_id).map(|control| (ControlSource::Spf, control));
-    efmr.into_iter().chain(eff).chain(spf).collect()
+    let engine = engine::control_for(&game_id).map(|control| (ControlSource::Xxmi, control));
+    efmr.into_iter().chain(eff).chain(spf).chain(engine).collect()
 }
 
 /// Both runtimes' controls in one list. One that is not in this game is left out; one that cannot be
@@ -139,7 +141,7 @@ fn collect(answers: Vec<(Source, ControlResult<Listed>)>) -> Result<ModControls>
         match answer {
             Ok(answer) => {
                 listed = true;
-                truncated |= source == ControlSource::Efmr && answer.list.truncated;
+                truncated |= matches!(source, ControlSource::Efmr | ControlSource::Xxmi) && answer.list.truncated;
                 controls.hidden |= answer.status.hidden;
                 if answer.status.paused {
                     // One without the command only goes on with its key in the game.

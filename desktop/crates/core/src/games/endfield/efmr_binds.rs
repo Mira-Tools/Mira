@@ -394,7 +394,7 @@ mod tests {
             "generation": 5, "files": ["Mods\\a\\main.efvk", "Mods\\a\\menu.efpart"], "menus": [{ "index": 2, "file": 1, "bindings": [] }]
         }))
         .unwrap();
-        let groups = super::super::efmr_control_list::organize(&list, false, |_| 1, |group| group.id.clone());
+        let groups = super::super::efmr_control_list::organize(&list, super::super::controls::ControlSource::Efmr, false, |_| 1, |group| group.id.clone());
         let found = targets(&groups, &list, &files);
         let names: Vec<_> = found.iter().flat_map(|group| &group.targets).map(|target| format!("{} {}", target.label, target.source)).collect();
         assert_eq!(names, ["Wave Mods\\a\\main.efvk", "coat Mods\\a\\menu.efpart", "tint Mods\\a\\menu.efpart"]);

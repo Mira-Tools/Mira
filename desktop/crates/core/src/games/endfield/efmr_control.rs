@@ -1,7 +1,7 @@
 //! EFMR's side of the control pipe, `native/efmr/docs/control.md`.
 
 use super::{
-    control_pipe::{Connection, Control, ControlError, Failure, Spec},
+    control_pipe::{Connection, Control, ControlError, Controls, Failure, Spec},
     efmr_keys::HotkeySnapshot,
 };
 use crate::{games::settings, install::mi_forks, prelude::*};
@@ -15,6 +15,7 @@ pub static SPEC: Spec = Spec {
     read_version: mi_forks::pe_version,
     first_version: [1, 1, 0, 248],
     long: &["reload", "pack enable", "pack disable"],
+    controls: Controls { scripts: true, stop: false, variables: false, switched_animations: false },
     texts: "backend.efmr.control",
 };
 

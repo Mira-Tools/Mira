@@ -19,7 +19,7 @@ pub use crate::games::{
     controllers::{ControllerField, ControllerSettings, ControllerStatus, Sony},
     definitions::LaunchMode,
     launch::{LaunchRequest, LaunchResult},
-    loader_hotkeys::{Chord, HotkeyGroup, HotkeyLoader, HotkeyRow, LoaderHotkeys},
+    loader_hotkeys::{Chord, EngineKeys, HotkeyGroup, HotkeyLoader, HotkeyRow, LoaderHotkeys},
     pak::{Adopted, Check, PakCheck, PakClient, PakLoader, PakMods, PakSession, PakStatus, spf::{SpfMode, SpfStatus}},
     promilia::{ApmiPaths, ApmiStatus, ComponentVersion},
     running_programs::RunningGame,
@@ -493,6 +493,18 @@ pub fn game_set_hotkey(
     let input = json!({ "gameId": game_id, "loader": loader, "id": id, "key": chord.map(|chord| &chord.key) });
     operation_log::run("game:set-hotkey", input, || {
         loader_hotkeys::set(&settings::settings_game(game_id)?.id(), loader, id, chord)
+    })
+}
+
+/// Leaves a key of an importer's engine without one.
+pub fn game_clear_hotkey(game_id: &str, id: &str) -> Result<LoaderHotkeys> {
+    operation_log::run("game:clear-hotkey", json!({ "gameId": game_id, "id": id }), || loader_hotkeys::clear(game_id, id))
+}
+
+/// Whether Mods answer to no keys of theirs, only to menus and the in-game window.
+pub fn game_set_menu_only(game_id: &str, on: bool) -> Result<LoaderHotkeys> {
+    operation_log::run("game:menu-only", json!({ "gameId": game_id, "enabled": on }), || {
+        loader_hotkeys::set_menu_only(game_id, on)
     })
 }
 

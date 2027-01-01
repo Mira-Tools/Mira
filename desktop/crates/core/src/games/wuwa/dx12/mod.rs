@@ -210,6 +210,12 @@ fn launch_args(game_root: &Path, args: &[String]) -> Vec<String> {
     args
 }
 
+/// Where ReShade looks for add-ons: beside itself, unless its settings name a folder.
+fn addon_folder(win64: &Path, settings: &str) -> PathBuf {
+    let configured = ini_setting(settings, "ADDON", "AddonPath");
+    if configured.is_empty() { win64.to_path_buf() } else { paths::resolve(win64.join(configured)) }
+}
+
 /// What the service needs from the configuration, Windows and the game.
 trait Host: Send + Sync {
     fn paths(&self) -> Result<Dx12Paths>;
@@ -341,10 +347,7 @@ impl Service {
         if let Some(folder) = &win64 {
             match read(&folder.join("ReShade.ini")).and_then(|bytes| decode(bytes.as_deref())) {
                 Ok(ini) => {
-                    let configured = ini_setting(&ini.text, "ADDON", "AddonPath");
-                    if !configured.is_empty() {
-                        paths.addon_dir = Some(paths::resolve(folder.join(configured)));
-                    }
+                    paths.addon_dir = Some(addon_folder(folder, &ini.text));
                     let switched_off = ini_setting(&ini.text, "ADDON", "DisabledAddons").to_lowercase();
                     if switched_off.contains("wwmi-dx12") || switched_off.contains("wwmi_dx12") {
                         check("disabled", text!("addonStatusTitle"), false, text!("addonDisabled"));
@@ -660,6 +663,19 @@ fn service() -> &'static Service {
 
 pub fn status() -> Result<Dx12Status> {
     service().status()
+}
+
+/// The add-on's program and its settings, where the game reads them. Either may be missing.
+pub(in crate::games) struct AddonFiles {
+    pub program: PathBuf,
+    pub settings: PathBuf,
+}
+
+/// Nothing without the game's folder.
+pub(in crate::games) fn addon_files() -> Option<AddonFiles> {
+    let win64 = System.paths().ok()?.win64?;
+    let ini = read(&win64.join("ReShade.ini")).and_then(|bytes| decode(bytes.as_deref())).unwrap_or_default();
+    Some(AddonFiles { program: addon_folder(&win64, &ini.text).join(ADDON), settings: win64.join("wwmi_dx12.ini") })
 }
 
 /// Asks for new versions of ReShade, the add-on and its fork. Failures are part of the answer.

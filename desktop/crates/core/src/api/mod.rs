@@ -13,6 +13,7 @@ pub mod developer;
 pub mod downloads;
 pub mod efmr;
 pub mod endfield;
+pub mod engine;
 pub mod games;
 pub mod genshin;
 pub mod graphics;

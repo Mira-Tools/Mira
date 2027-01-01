@@ -21,6 +21,7 @@ use crate::{
             native_runtime::LocalRuntime,
             native_runtime_reader::RuntimeReader,
         },
+        engine,
         loader_hotkeys, pak, settings,
     },
     helpers::keys,
@@ -62,7 +63,7 @@ pub enum Reload {
     None,
     /// The reload key was pressed; nothing reports back.
     Keys,
-    /// EFMR reloaded and answered.
+    /// The loader reloaded and answered.
     Channel(ReloadReport),
     /// Arknights took over what was changed.
     Arknights(ReloadResult),
@@ -79,7 +80,8 @@ impl Reload {
 
 /// Reloads the Mods of a game, the current one without an id. EFMR reloads through its control
 /// pipe and answers when the reload has settled, or fails with the reason it kept the old
-/// scripts, and so does SPF for a game that loads packages. Other loaders, and an EFMR the pipe cannot reach, get the reload key.
+/// scripts, and so do SPF for a game that loads packages and the engine of the importers in our build. Other loaders,
+/// and those the pipe cannot reach, get the reload key.
 pub fn trigger_reload(game_id: Option<&str>) -> Result<Reload> {
     trigger_reload_after(game_id, &|| {})
 }
@@ -105,7 +107,12 @@ pub fn trigger_reload_after(game_id: Option<&str>, before_keys: &dyn Fn()) -> Re
         before_keys();
         reload_by_keys(&game_id, control.as_ref(), with_eff).map(|()| Reload::Keys)
     };
-    let Some(efmr) = &control else { return by_keys(false) };
+    let Some(efmr) = &control else {
+        let Some(engine) = engine::control_for(&game_id) else { return by_keys(false) };
+        // The engine counts harmless notices of scripts as well, so their number says nothing to the player.
+        let report = |reply: ReloadReply| Reload::Channel(ReloadReport { scripts: reply.scripts, ..Default::default() });
+        return prefer_channel(|| engine.reload().map(report), |_| by_keys(false));
+    };
     // EFF can run beside EFMR. The reload keys of the two need not be the same.
     let eff = match eff_control::control_for(&game_id).map(|eff| eff.reload()) {
         Some(Err(error)) if error.failure == Failure::NotRunning => None,

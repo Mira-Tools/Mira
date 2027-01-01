@@ -2,16 +2,22 @@
 //!
 //! 3DMigoto: `d3dx.ini` stays as shipped. A changed key goes into `qaqm/qaqm_hotkeys.ini`, which `d3dx.ini` includes
 //! through the manager's includer; 3DMigoto lets an included file override a global section's values, so `d3dx.ini`'s
-//! own value is the default and removing the override restores it. EFF: its keys live in `data/EFF/eff.ini`
-//! `[Hotkeys]` and are edited there. SPF: `data/SPF/spf.ini`, where a running game reads them again.
+//! own value is the default and removing the override restores it. What the engine has beyond that, `mira-*.ini` beside
+//! `d3dx.ini`, is in the same list (`engine::keys`): none of them may have a key twice. EFF: its keys live in
+//! `data/EFF/eff.ini` `[Hotkeys]` and are edited there. SPF: `data/SPF/spf.ini`, where a running game reads them again.
 
 use std::{collections::HashMap, fs, sync::LazyLock};
 
 use regex::Regex;
 
 use super::{
-    definitions::{self, AZUR_PROMILIA, ENDFIELD, SILVER_PALACE},
+    definitions::{self, AZUR_PROMILIA, ENDFIELD, SILVER_PALACE, WUTHERING_WAVES},
     endfield::{eff_ini, native_settings},
+    engine::{
+        self, Engine,
+        keys::{self as engine_keys, EngineKey, KeyPart, Running},
+        settings::{EngineField, EngineValue},
+    },
     environment::{self, LoaderEnvironment},
     pak::spf::{
         self,
@@ -49,15 +55,32 @@ pub struct Chord {
     pub key: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HotkeyGroup {
+    #[default]
     Common,
+    /// These four are the engine's.
+    Mods,
+    Picture,
+    Camera,
+    Motion,
     Debug,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl From<KeyPart> for HotkeyGroup {
+    fn from(part: KeyPart) -> Self {
+        match part {
+            KeyPart::Mods => Self::Mods,
+            KeyPart::Picture => Self::Picture,
+            KeyPart::Camera => Self::Camera,
+            KeyPart::Motion => Self::Motion,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct HotkeyRow {
     pub id: String,
     /// The name of a key only the file names; the others are `settings.hotkeys.rows.<id>`.
@@ -68,9 +91,28 @@ pub struct HotkeyRow {
     pub customized: bool,
     /// False for a hunting key while hunting is off.
     pub active: bool,
+    /// Why it does nothing now, where it is not for hunting.
+    pub idle: Option<String>,
+    /// It can be without a key.
+    pub clearable: bool,
+    /// It is pressed with Ctrl, Alt or Shift as well.
+    pub takes_modifiers: bool,
+    /// Who has the key in the running game instead.
+    pub taken_by: Option<String>,
+    /// Keys of Mods in the running game that answer as well.
+    pub shared_with: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What the engine has beside rows: the switch that leaves Mods without keys, and keys of the player's own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EngineKeys {
+    pub menu_only: bool,
+    /// Why `mira-options.ini` cannot be changed.
+    pub protected: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoaderHotkeys {
     pub loader: HotkeyLoader,
@@ -80,6 +122,10 @@ pub struct LoaderHotkeys {
     pub overrides: Option<PathBuf>,
     pub hunting: bool,
     pub rows: Vec<HotkeyRow>,
+    /// Only for the importers.
+    pub engine: Option<EngineKeys>,
+    /// What to say of a change, where that is not the usual.
+    pub note: Option<String>,
 }
 
 fn failure(key: &str) -> Error {
@@ -151,6 +197,11 @@ fn find_key(matches: impl Fn(&Key) -> bool) -> Option<&'static Key> {
     KEYS.iter().find(|key| matches(key))
 }
 
+/// A binding of 3DMigoto as the recorder shows it.
+pub(crate) fn label_of(text: &str) -> String {
+    migoto_label(text)
+}
+
 impl Chord {
     /// Fails for a key the loaders do not know.
     fn known(&self) -> Result<&'static Key> {
@@ -210,6 +261,12 @@ impl Chord {
         }
         let word = |held: bool, name: &str| if held { name.to_owned() } else { format!("no_{name}") };
         Ok(format!("{} {} {} {key}", word(self.ctrl, "ctrl"), word(self.alt, "alt"), word(self.shift, "shift")))
+    }
+
+    /// As the engine's own files have it: `ctrl VK_F7`. Modifiers that are not named have to be up there already.
+    pub(crate) fn engine_text(&self) -> Result<String> {
+        let held = [(self.ctrl, "ctrl"), (self.alt, "alt"), (self.shift, "shift")].into_iter().filter(|item| item.0);
+        Ok(held.map(|item| item.1).chain([self.known()?.migoto.as_str()]).collect::<Vec<_>>().join(" "))
     }
 
     /// The chord a binding fires on, nothing when it is more than one key and modifiers. Its text stands for itself
@@ -357,6 +414,17 @@ struct MigotoFiles {
     environment: LoaderEnvironment,
     overrides: PathBuf,
     includer: PathBuf,
+    /// The engine in that folder.
+    engine: Option<Engine>,
+}
+
+/// Two bindings that fire on the same keys.
+fn is_same(left: &str, right: &str) -> bool {
+    match (Chord::from_migoto(left), Chord::from_migoto(right)) {
+        (Some(left), Some(right)) => left == right,
+        (None, None) => left.eq_ignore_ascii_case(right),
+        _ => false,
+    }
 }
 
 /// Games with a `d3dx.ini`: those with an importer, and Azur Promilia with APMI.
@@ -366,7 +434,7 @@ fn has_d3dx(game_id: &str) -> bool {
 
 fn migoto_files(game_id: &str) -> Result<Option<MigotoFiles>> {
     ensure!(has_d3dx(game_id), failure("unknownLoader"));
-    Ok(environment::importer_environment(game_id).map(|environment| MigotoFiles::new(environment)))
+    Ok(environment::importer_environment(game_id).map(|environment| MigotoFiles::new(environment, Engine::of(game_id))))
 }
 
 struct State {
@@ -378,6 +446,8 @@ struct State {
     text: String,
     default: String,
     customized: bool,
+    /// Set for a key that is not in `d3dx.ini`.
+    own: Option<engine_keys::OwnKey>,
 }
 
 struct MigotoState {
@@ -388,8 +458,9 @@ struct MigotoState {
 }
 
 impl MigotoFiles {
-    fn new(environment: LoaderEnvironment) -> Self {
+    fn new(environment: LoaderEnvironment, engine: Option<Engine>) -> Self {
         Self {
+            engine,
             overrides: layout::bridge_file(&environment.root, layout::HOTKEYS_FILE),
             includer: layout::bridge_file(&environment.root, layout::INCLUDER_FILE),
             environment,
@@ -414,8 +485,22 @@ impl MigotoFiles {
                 default,
                 customized: row.keys.iter().any(|key| overrides.get(key).is_some()),
                 keys: row.keys,
+                own: None,
             }
         });
+        let own = self.engine.iter().flat_map(|engine| engine_keys::own(engine, engine.game_id == WUTHERING_WAVES));
+        let own = own.map(|own| State {
+            id: own.key.id(),
+            name: Some(own.label.clone()),
+            group: own.part.into(),
+            keys: Vec::new(),
+            active: own.idle.is_none(),
+            text: own.text.clone(),
+            default: own.default.to_owned(),
+            customized: !is_same(&own.text, own.default),
+            own: Some(own),
+        });
+        let rows = rows.chain(own);
         MigotoState { rows: rows.collect(), base, overrides, hunting }
     }
 
@@ -459,16 +544,26 @@ impl MigotoFiles {
         INCLUDE.is_match(&String::from_utf8_lossy(&text))
     }
 
-    fn set(&self, id: &str, chord: Option<&Chord>) -> Result<()> {
+    /// The answer is what to say of it, where that is not the usual.
+    fn set(&self, id: &str, chord: Option<&Chord>) -> Result<Option<String>> {
         let MigotoState { base, mut overrides, rows, .. } = self.state();
         let row = rows.iter().find(|row| row.id == id).ok_or_else(|| failure("unknownKey"))?;
-        let text = chord.map(Chord::migoto_text).transpose()?;
+        // Going back to the standard key can meet another one as well.
+        let standard = || Chord::from_migoto(&row.default).filter(|_| row.own.is_some());
+        let wanted = chord.cloned().or_else(standard);
         for other in rows.iter().filter(|other| other.id != id && other.active) {
-            if chord.is_some() && Chord::from_migoto(&other.text).as_ref() == chord {
+            if wanted.is_some() && Chord::from_migoto(&other.text) == wanted {
                 let name = other.name.clone().unwrap_or_else(|| t!(format!("settings.hotkeys.rows.{}", other.id)));
                 bail!(t!("backend.hotkeys.conflict", name = name));
             }
         }
+        if let Some(own) = &row.own {
+            ensure!(own.takes_modifiers || chord.is_none_or(|chord| chord.modifiers() == [false; 3]), failure("plainKey"));
+            let text = chord.map(Chord::engine_text).transpose()?;
+            let text = text.or_else(|| Some(row.default.clone()).filter(|text| !text.is_empty()));
+            return self.save_own(own.key, text);
+        }
+        let text = chord.map(Chord::migoto_text).transpose()?;
         for key in &row.keys {
             match &text {
                 Some(text) if Chord::from_migoto(base.get(key).unwrap_or_default()).as_ref() != chord => {
@@ -477,21 +572,58 @@ impl MigotoFiles {
                 _ => overrides.remove(key),
             }
         }
-        self.write(&overrides)
+        self.write(&overrides)?;
+        Ok(None)
+    }
+
+    /// Takes a key of the engine's own away. Those of `d3dx.ini` always have one.
+    fn clear(&self, id: &str) -> Result<Option<String>> {
+        let own = self.state().rows.into_iter().find(|row| row.id == id).and_then(|row| row.own);
+        self.save_own(own.ok_or_else(|| failure("unknownKey"))?.key, None)
+    }
+
+    /// The answer says how the change reached a running game.
+    fn save_own(&self, key: EngineKey, text: Option<String>) -> Result<Option<String>> {
+        let game_id = self.engine.as_ref().map(|engine| engine.game_id.as_str()).unwrap_or_default();
+        let applied = engine_keys::set(game_id, key, text)?;
+        Ok(Some(applied.note.unwrap_or_else(|| {
+            t!(if applied.applied { "desktop.engine.applied" } else { "desktop.engine.saved" })
+        })))
     }
 
     fn status(&self) -> LoaderHotkeys {
         let state = self.state();
-        let row = |row: State| HotkeyRow {
-            value: migoto_label(&row.text),
-            default_value: migoto_label(&row.default),
-            id: row.id,
-            name: row.name,
-            group: row.group,
-            customized: row.customized,
-            active: row.active,
+        let live = self.engine.as_ref().and_then(engine_keys::in_game);
+        let others = |row: &State| match &live {
+            Some(live) if row.active && !row.text.is_empty() => meetings(row, live),
+            _ => Default::default(),
+        };
+        let options = self.engine.as_ref().map(engine::settings::read);
+        let engine = options.map(|options| EngineKeys {
+            menu_only: options.is_on(EngineField::MenuOnly),
+            protected: options.protected(EngineField::MenuOnly).map(str::to_owned),
+        });
+        let row = |row: State| {
+            let (taken_by, shared_with) = others(&row);
+            let idle = row.own.as_ref().and_then(|own| own.idle);
+            HotkeyRow {
+                value: migoto_label(&row.text),
+                default_value: migoto_label(&row.default),
+                group: row.group,
+                customized: row.customized,
+                active: row.active,
+                idle: idle.map(|idle| t!(format!("desktop.engine.keys.idle.{}", idle.name()))),
+                clearable: row.own.is_some(),
+                takes_modifiers: row.own.as_ref().is_none_or(|own| own.takes_modifiers),
+                taken_by,
+                shared_with,
+                id: row.id,
+                name: row.name,
+            }
         };
         LoaderHotkeys {
+            engine,
+            note: None,
             loader: HotkeyLoader::Xxmi,
             available: true,
             file: self.environment.d3dx.clone(),
@@ -500,6 +632,25 @@ impl MigotoFiles {
             rows: state.rows.into_iter().map(row).collect(),
         }
     }
+}
+
+/// Who has the key of a row in the running game instead of it, and which keys of Mods answer beside it.
+fn meetings(row: &State, live: &Running) -> (Option<String>, Vec<String>) {
+    const MOST: usize = 3;
+    let reported = match row.id.as_str() {
+        "mira:mods_key" => "framework:mods_key",
+        "reload" => "framework:reload",
+        "analyseFrame" => "framework:capture",
+        _ => "",
+    };
+    if let Some((_, winner)) = live.taken.iter().find(|(id, _)| id == reported) {
+        return (Some(winner.clone()), Vec::new());
+    }
+    let same = live.keys.iter().filter(|key| key.chords.iter().any(|chord| is_same(chord, &row.text)));
+    let mut names: Vec<String> = same.map(|key| key.title.clone()).collect();
+    names.dedup();
+    names.truncate(MOST);
+    (None, names)
 }
 
 const EFF_DEFAULTS: [(&str, &str); 3] = [("reload", "F10"), ("gui", "INSERT"), ("toggle_mods", "F11")];
@@ -551,6 +702,8 @@ fn eff_status(file: &Path) -> LoaderHotkeys {
             value: chord.map_or(row.text, |chord| chord.label()),
             default_value: standard.map(|chord| chord.label()).unwrap_or_default(),
             active: true,
+            takes_modifiers: true,
+            ..Default::default()
         }
     };
     LoaderHotkeys {
@@ -560,6 +713,8 @@ fn eff_status(file: &Path) -> LoaderHotkeys {
         overrides: None,
         hunting: false,
         rows: if available { eff_rows(&read_eff(file)).into_iter().map(row).collect() } else { Vec::new() },
+        engine: None,
+        note: None,
     }
 }
 
@@ -591,6 +746,8 @@ fn spf_status(root: &Path) -> LoaderHotkeys {
             customized: SpfValue::Key(key.clone()) != standard,
             default_value: if let SpfValue::Key(standard) = &standard { label(standard.as_ref()) } else { String::new() },
             active: true,
+            takes_modifiers: true,
+            ..Default::default()
         }
     };
     LoaderHotkeys {
@@ -600,6 +757,8 @@ fn spf_status(root: &Path) -> LoaderHotkeys {
         overrides: None,
         hunting: false,
         rows: spf_keys::FRAMEWORK.map(row).into(),
+        engine: None,
+        note: None,
     }
 }
 
@@ -631,6 +790,8 @@ pub fn status(game_id: &str, loader: HotkeyLoader) -> Result<LoaderHotkeys> {
                 overrides: None,
                 hunting: false,
                 rows: Vec::new(),
+                engine: None,
+                note: None,
             },
         }),
     }
@@ -638,6 +799,7 @@ pub fn status(game_id: &str, loader: HotkeyLoader) -> Result<LoaderHotkeys> {
 
 /// Binds a key, or restores the loader's own one.
 pub fn set(game_id: &str, loader: HotkeyLoader, id: &str, chord: Option<&Chord>) -> Result<LoaderHotkeys> {
+    let mut note = None;
     match loader {
         HotkeyLoader::Spf => {
             ensure!(game_id == SILVER_PALACE, failure("unknownLoader"));
@@ -649,14 +811,29 @@ pub fn set(game_id: &str, loader: HotkeyLoader, id: &str, chord: Option<&Chord>)
         }
         HotkeyLoader::Xxmi => {
             let files = migoto_files(game_id)?.ok_or_else(|| failure("xxmiMissing"))?;
-            files.set(id, chord)?;
+            note = files.set(id, chord)?;
             // The next launch adds the include for a game that is not active.
             if !files.is_included() && game_id == settings::active_game_id() {
                 keypress::ensure_bridge_for_active_game()?;
             }
         }
     }
-    status(game_id, loader)
+    Ok(LoaderHotkeys { note, ..status(game_id, loader)? })
+}
+
+/// Leaves a key of an importer's engine without one.
+pub fn clear(game_id: &str, id: &str) -> Result<LoaderHotkeys> {
+    let files = migoto_files(game_id)?.ok_or_else(|| failure("xxmiMissing"))?;
+    let note = files.clear(id)?;
+    Ok(LoaderHotkeys { note, ..files.status() })
+}
+
+/// Whether Mods answer only to menus and the in-game window.
+pub fn set_menu_only(game_id: &str, on: bool) -> Result<LoaderHotkeys> {
+    let saved = engine::set(game_id, &[(EngineField::MenuOnly, Some(EngineValue::Switch(on)))])?.applied;
+    let said = || t!(if saved.applied { "desktop.engine.applied" } else { "desktop.engine.saved" });
+    let note = Some(saved.note.clone().unwrap_or_else(said));
+    Ok(LoaderHotkeys { note, ..status(game_id, HotkeyLoader::Xxmi)? })
 }
 
 /// The keys that reload the game's Mods in 3DMigoto's words, when they are not plain F10, which is pressed by default.
@@ -678,7 +855,7 @@ pub fn custom_reload_keys(game_id: &str, loaded_key: Option<&str>) -> Result<Opt
     if !has_d3dx(game_id) || primary.is_some_and(|loader| loader.data_root.is_some()) {
         return Ok(None);
     }
-    let files = environment::importer_environment(game_id).map(MigotoFiles::new);
+    let files = environment::importer_environment(game_id).map(|environment| MigotoFiles::new(environment, None));
     let text = files.and_then(|files| files.state().rows.into_iter().find(|row| row.id == "reload")).map(|row| row.text);
     let plain = Chord { key: "F10".into(), ..Default::default() };
     Ok(text.filter(|text| !text.is_empty() && Chord::from_migoto(text).as_ref() != Some(&plain)))
@@ -729,7 +906,7 @@ mod tests {
         let text = "[Include]\ninclude = qaqm\\qaqm_includer.ini\n\n[Hunting]\nhunting = 0\nreload_fixes = no_modifiers VK_F10\nreload_config = no_modifiers VK_F10\nwipe_user_config = ctrl alt no_shift VK_F10\nshow_original = ctrl no_shift no_alt VK_F11\nnext_pixelshader = no_modifiers NO_VK_DECIMAL VK_NUMPAD2\n\n[Input]\ntoggle_input = ctrl alt shift VK_END\n";
         let d3dx = write(root, "d3dx.ini", text);
         let includer = write(root, "qaqm/qaqm_includer.ini", "[IncludeKeypress]\ninclude = qaqm_keypress.ini\n");
-        let files = MigotoFiles::new(LoaderEnvironment { root: root.into(), d3dx: d3dx.clone() });
+        let files = MigotoFiles::new(LoaderEnvironment { root: root.into(), d3dx: d3dx.clone() }, None);
         let read = |file: &Path| fs::read_to_string(file).unwrap();
         assert!(files.is_included());
         let state = files.status();

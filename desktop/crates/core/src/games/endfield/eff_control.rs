@@ -1,7 +1,7 @@
 //! EFF's side of the control pipe, `native/eff/docs/control-pipe.md`.
 
 use super::{
-    control_pipe::{Control, Spec},
+    control_pipe::{Control, Controls, Spec},
     eff,
 };
 use crate::{games::definitions::ENDFIELD, prelude::*};
@@ -20,6 +20,7 @@ pub static SPEC: Spec = Spec {
     first_version: [2, 0, 35, 14],
     // Hiding and showing go through a reload in EFF.
     long: &["reload", "mods"],
+    controls: Controls { scripts: false, stop: false, variables: false, switched_animations: false },
     texts: "backend.eff.control",
 };
 

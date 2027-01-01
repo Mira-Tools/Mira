@@ -1,6 +1,8 @@
-//! EFMR's `list` reply as controls of the in-game window: the script keys and native menus of each Mod,
-//! with a name a player can recognise. A control without one, or one that cannot be used from outside
-//! the game, is left out.
+//! The `list` reply of EFMR and of the importers' engine as controls of the in-game window: the script keys, tracks
+//! and menus of each Mod, with a name a player can recognise. A control without one, or one that cannot be used from
+//! outside the game, is left out.
+
+use std::collections::HashSet;
 
 use super::controls::{
     ControlGroup, ControlItem, ControlKind, ControlSource, ControlTarget, KeyTrigger, TargetKind,
@@ -24,6 +26,17 @@ pub struct ScriptKey {
     pub on: bool,
     /// The place of its file in the snapshot's list.
     pub file: Option<usize>,
+    /// What its steps assign, where the runtime lets them be set.
+    pub variables: Vec<ScriptVariable>,
+}
+
+/// A variable of script keys. One of several keys has the same index in each.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScriptVariable {
+    pub index: u32,
+    pub name: String,
+    pub value: Option<f64>,
 }
 
 /// An assignment a button makes.
@@ -84,6 +97,9 @@ pub struct AnimationTrack {
     /// Empty for one without a section of its own, and for older runtimes.
     #[serde(default)]
     pub section: String,
+    /// It has a length of its own and can be ended.
+    #[serde(default)]
+    pub driven: bool,
 }
 
 /// The Mod a script belongs to.
@@ -141,13 +157,16 @@ impl MenuAction {
     }
 }
 
-fn key_item(key: &ScriptKey) -> Option<(String, ControlKind)> {
-    // A key without a chord is not one the player knows.
-    if key.trigger == KeyTrigger::Hold || key.keys.is_empty() {
+/// Those of the importers' engine have no chord where the player took it away, and work from here all the same.
+fn key_item(key: &ScriptKey, is_engine: bool) -> Option<(String, ControlKind)> {
+    // Otherwise a key without a chord is not one the player knows.
+    if key.trigger == KeyTrigger::Hold || key.keys.is_empty() && !is_engine {
         return None;
     }
+    // That engine gives them as they are written, with the modifiers that must be up.
+    let pressed = |chord: &String| chord.split(' ').filter(|word| !word.starts_with("no_")).collect::<Vec<_>>().join(" ");
     let kind = ControlKind::Key {
-        chords: key.keys.clone(),
+        chords: if is_engine { key.keys.iter().map(pressed).collect() } else { key.keys.clone() },
         trigger: key.trigger,
         steps: key.steps,
         current: key.current,
@@ -187,19 +206,22 @@ fn slider_item(control: &MenuControl) -> Option<(String, ControlKind)> {
     Some((label.to_owned(), ControlKind::Slider { value: control.value?, min: min.min(max), max: min.max(max), step: None }))
 }
 
-/// `depth` is how many levels a path in the library has down to its Mod and `title` gives a group's
+/// `source` is the runtime that answered. `depth` is how many levels a path in the library has down to its Mod and `title` gives a group's
 /// name. `hidden` greys out everything because hidden Mods take no input.
 pub fn organize(
     list: &super::control_pipe::ControlListReply,
+    source: ControlSource,
     hidden: bool,
     depth: impl Fn(&[&str]) -> usize,
     title: impl Fn(&ScriptGroup) -> String,
 ) -> Vec<ControlGroup> {
+    let is_engine = source == ControlSource::Xxmi;
     let mut groups: Vec<ControlGroup> = Vec::new();
     let mut add = |scope: &str, named: Option<(String, ControlKind)>, enabled: bool, menu: Option<String>, target, indices| {
         let (Some((label, kind)), Some(group)) = (named, group_of(scope, &depth)) else { return };
-        let target = ControlTarget { source: ControlSource::Efmr, generation: list.generation, kind: target, indices };
-        let item = ControlItem { label, kind, enabled: enabled && !hidden, menu, section: Vec::new(), target };
+        let section = if target == TargetKind::Variable { vec![t!("desktop.engine.controls.values")] } else { Vec::new() };
+        let target = ControlTarget { source, generation: list.generation, kind: target, indices };
+        let item = ControlItem { label, kind, enabled: enabled && !hidden, menu, section, target };
         match groups.iter_mut().find(|known| known.id == group.id) {
             Some(known) => known.items.push(item),
             None => groups.push(ControlGroup { title: title(&group), id: group.id, items: vec![item], ..Default::default() }),
@@ -218,12 +240,12 @@ pub fn organize(
             speed: track.speed,
             group: track.group.clone(),
             place: None,
-            stops: false,
+            stops: is_engine && track.driven,
         };
         add(&source, Some((track.name.clone(), kind)), true, None, TargetKind::Animation, vec![track.index]);
     }
     for key in list.keys.iter().flatten() {
-        add(&key.scope, key_item(key), true, None, TargetKind::Key, vec![key.index]);
+        add(&key.scope, key_item(key, is_engine), true, None, TargetKind::Key, vec![key.index]);
     }
     for menu in &list.menus {
         let name = without_prefix(&menu.section, "nativemenu").to_owned();
@@ -235,6 +257,16 @@ pub fn organize(
             };
             let enabled = menu.active && control.enabled;
             add(&menu.scope, named, enabled, Some(name.clone()), target, vec![menu.index, control.id]);
+        }
+    }
+    let mut known = HashSet::new();
+    for key in list.keys.iter().flatten() {
+        for variable in key.variables.iter().filter(|variable| known.insert(variable.index)) {
+            let label = variable_name(&variable.name).to_owned();
+            let named = variable.value.filter(|_| !label.is_empty()).map(|value| {
+                (label, ControlKind::Number { value, min: None, max: None, step: None })
+            });
+            add(&key.scope, named, true, None, TargetKind::Variable, vec![variable.index]);
         }
     }
     groups

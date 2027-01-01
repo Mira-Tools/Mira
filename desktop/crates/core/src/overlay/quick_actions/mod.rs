@@ -5,7 +5,8 @@
 //! them again. The manager asks it through its control pipe, which also reports the real state, and
 //! presses its shortcut only when the pipe cannot be reached. SPF does the same for what the manifests
 //! of Silver Palace's Mods declare, and for single Mods. Their packages are read when the game starts,
-//! so folders are not touched while it runs. For every other loader the enabled
+//! so folders are not touched while it runs. The engine of the importers hides everything as EFMR does,
+//! in a build that has the pipe and while the game runs. For every other loader the enabled
 //! Mods are switched off through the regular Mod switch after the list of them was written down, and
 //! a restore switches on exactly those again. A list that is still there when the manager starts (it
 //! quit or crashed while paused) is restored then; what cannot be restored stays listed and the
@@ -52,7 +53,7 @@ const EFMR: &str = "efmr";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PauseMode {
-    /// EFMR hides them and reports the state.
+    /// The runtime hides them and reports the state.
     Channel,
     /// EFMR's key is pressed; the state is not known.
     Key,
@@ -79,7 +80,7 @@ pub struct QuickStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuickOutcome {
-    /// EFMR or SPF hides or shows its Mods now. What `packages` of them replace stays until the next start.
+    /// EFMR, SPF or the engine of the importers hides or shows its Mods now. What `packages` of them replace stays until the next start.
     Channel { paused: bool, packages: usize },
     /// The switches of a character's Mods were paused in the running game, or go on.
     Character { paused: bool, count: usize, packages: usize },
@@ -94,7 +95,7 @@ pub enum QuickOutcome {
 #[derive(Clone, Debug, Default)]
 struct Info {
     loader_id: Option<String>,
-    /// SPF may be in the game, which lists what the Mods offer.
+    /// SPF or an engine that lists what the Mods offer may be in the game.
     controls: bool,
     /// EFMR's shortcut that hides all Mods, or nothing when its options cannot be read.
     mods_key: Option<String>,
@@ -151,7 +152,7 @@ trait Environment {
     fn set_mods(&self, game_id: &str, mods: &[PausedMod], enable: bool, owner: Option<&str>) -> Result<Switched>;
     fn reload(&self, game_id: &str) -> Result<()>;
     fn press_key(&self, key: &str) -> Result<()>;
-    /// EFMR, when it is the game's loader, or SPF in the running game.
+    /// EFMR, when it is the game's loader, or SPF or the engine of an importer in the running game.
     fn control(&self, game_id: &str) -> Option<Self::Runtime>;
     /// How many Mods of the running game replace its files, which no hiding undoes.
     fn packages(&self, _game_id: &str) -> usize {

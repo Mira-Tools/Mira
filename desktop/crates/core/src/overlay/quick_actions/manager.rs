@@ -17,6 +17,7 @@ use crate::{
     games::{
         definitions,
         endfield::{control_pipe::Control, eff_control, efmr_control, efmr_shortcuts::Shortcut, native_settings},
+        engine,
         pak::{self, spf::{control as spf_control, running}},
         settings,
     },
@@ -74,6 +75,11 @@ fn spf_in_game(game_id: &str) -> Option<Control> {
     spf_control::control_for(game_id).filter(Control::is_running)
 }
 
+/// The engine of the importer, while it answers from the game. Otherwise folders are switched as ever.
+fn engine_in_game(game_id: &str) -> Option<Control> {
+    engine::control_for(game_id).filter(|control| control.status().is_ok_and(|status| status.ready))
+}
+
 fn packages_of(folders: &[PathBuf]) -> usize {
     folders.iter().filter(|folder| pak::files::has_packages(folder)).count()
 }
@@ -93,7 +99,8 @@ impl Environment for Manager {
         let loader = settings::primary_loader(game_id);
         let mut info = Info {
             loader_id: loader.map(|loader| loader.id.to_owned()),
-            controls: game_id == definitions::SILVER_PALACE && pak::spf::mode() != pak::spf::SpfMode::Off,
+            controls: game_id == definitions::SILVER_PALACE && pak::spf::mode() != pak::spf::SpfMode::Off
+                || engine::control_for(game_id).is_some(),
             keeps_state: game_id == definitions::ARKNIGHTS
                 || definitions::is_pak_game(game_id)
                 || tracking::is_persist_bridge_enabled(game_id),
@@ -198,7 +205,7 @@ impl Environment for Manager {
     }
 
     fn control(&self, game_id: &str) -> Option<Control> {
-        efmr_control::control_for(game_id).or_else(|| spf_in_game(game_id))
+        efmr_control::control_for(game_id).or_else(|| spf_in_game(game_id)).or_else(|| engine_in_game(game_id))
     }
 
     fn packages(&self, game_id: &str) -> usize {
