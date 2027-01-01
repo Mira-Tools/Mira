@@ -52,6 +52,8 @@ pub struct CameraState {
     /// It looks where the game draws nothing.
     pub beyond: bool,
     pub keyframes: u32,
+    /// The characters on screen stand still in one pose.
+    pub pose: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +71,10 @@ pub enum CameraCommand {
     SaveKeyframes,
     LoadKeyframes,
     Shot,
+    /// A quarter of the way around the character.
+    Around,
+    /// Keeps the characters on screen in their pose, or lets them go on.
+    Pose(bool),
 }
 
 /// Answers with the state after the command.
@@ -86,6 +92,9 @@ pub fn camera(control: &Control, command: CameraCommand) -> Answer<CameraState> 
         CameraCommand::SaveKeyframes => &["path", "save"],
         CameraCommand::LoadKeyframes => &["path", "load"],
         CameraCommand::Shot => &["shot"],
+        CameraCommand::Around => &["around"],
+        CameraCommand::Pose(true) => &["pose", "hold"],
+        CameraCommand::Pose(false) => &["pose", "release"],
     };
     control.session(|connection| {
         if !words.is_empty() {

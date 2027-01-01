@@ -136,7 +136,7 @@ pub fn own(engine: &Engine, in_wuwa: bool) -> Vec<OwnKey> {
 }
 
 fn of_camera(engine: &Engine) -> Vec<OwnKey> {
-    let camera = camera::ENGINE.keys(&engine.root, None);
+    let camera = camera::keys(engine);
     // The keys that start something come first, the others only move the camera.
     let first = [CameraAction::Toggle, CameraAction::Hold];
     let moving = CameraAction::ALL.into_iter().filter(|action| !first.contains(action));

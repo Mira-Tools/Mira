@@ -242,13 +242,13 @@ fn reread(engine: &Engine, file: EngineFile) -> Applied {
 
 pub fn set_camera(game_id: &str, changes: &[(CameraField, CameraValue)]) -> Result<Saved<CameraSettings>> {
     let engine = Engine::required(game_id)?;
-    let had_file = camera::read(&engine.root).exists;
-    camera::write(&engine.root, changes)?;
+    let had_file = camera::read(&engine).exists;
+    camera::write(&engine, changes)?;
     let way = match changes {
         [(CameraField::Fov, fov)] if had_file => Handover::Lens(fov.clone()),
         _ => Handover::Settings(vec![camera::FILE]),
     };
-    Ok(Saved { settings: camera::read(&engine.root), applied: hand_over(&engine.control(), way) })
+    Ok(Saved { settings: camera::read(&engine), applied: hand_over(&engine.control(), way) })
 }
 
 /// Puts dancers, and the stage as 0, elsewhere, or back without a spot: at once while a performance plays, otherwise

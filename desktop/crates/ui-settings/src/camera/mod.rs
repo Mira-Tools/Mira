@@ -42,6 +42,10 @@ pub trait CameraHost: Sized + 'static {
     fn bar(this: &Entity<Self>, head: Head, cx: &App) -> Head;
     /// What the page shows while there is nothing to set.
     fn instead(this: &Entity<Self>, cx: &App) -> Option<AnyElement>;
+    /// The input can be kept from the game as a whole or not at all, and never that of a gamepad.
+    fn shares_pad(&self, _: &App) -> bool {
+        false
+    }
     /// What stands above the settings.
     fn above(_: &Entity<Self>, _: &App) -> Vec<AnyElement> {
         Vec::new()
@@ -189,6 +193,40 @@ impl<H: CameraHost> CameraPage<H> {
         Some(Self::row(field).disabled(locked).control(self.slider(field, value, range, unit, locked, cx)))
     }
 
+    /// The camera has the keys and the mouse for itself while it flies. Nothing where there is no choice.
+    fn takes_input(&self, camera: &CameraSettings, cx: &App) -> Option<bool> {
+        let shares_pad = self.host.read(cx).shares_pad(cx);
+        camera.word(CameraField::TakeInput).map(|word| word == "on" || word == "keys" && shares_pad)
+    }
+
+    /// What the game does without while the camera flies.
+    fn input(&self, camera: &CameraSettings, cx: &mut Context<Self>) -> Option<SettingRow> {
+        let shares_pad = self.host.read(cx).shares_pad(cx);
+        if !shares_pad {
+            return self.choice(CameraField::TakeInput, camera, &[("on", "takeAll"), ("keys", "takeKeys"), ("off", "takeNothing")], cx);
+        }
+        let (on, locked) = (self.takes_input(camera, cx)?, !camera.exists);
+        let set = cx.listener(|page, on: &bool, _, cx| page.set(CameraField::TakeInput, *on, cx));
+        let row = Self::row(CameraField::TakeInput).description(text::<H>("hints.takeNoPad")).disabled(locked);
+        Some(row.control(Switch::new("take_input", on).disabled(locked).on_change(set)))
+    }
+
+    /// One of a few words, when the runtime has the setting. Each has its name in the texts.
+    fn choice(
+        &self,
+        field: CameraField,
+        camera: &CameraSettings,
+        options: &[(&'static str, &str)],
+        cx: &mut Context<Self>,
+    ) -> Option<SettingRow> {
+        let (word, locked) = (camera.word(field)?.to_owned(), !camera.exists);
+        let choices = options.iter().fold(Segmented::new(field.name(), word), |choices, (word, name)| {
+            choices.option((*word).to_owned(), text::<H>(name)).disabled(locked)
+        });
+        let choices = choices.on_change(cx.listener(move |page, word: &String, _, cx| page.set(field, word.as_str(), cx)));
+        Some(Self::row(field).disabled(locked).control(choices))
+    }
+
     fn flight(&self, camera: &CameraSettings, cx: &mut Context<Self>) -> SettingGroup {
         let locked = !camera.exists;
         let key = |action| camera.word(CameraField::Action(action)).unwrap_or("off").to_owned();
@@ -222,13 +260,26 @@ impl<H: CameraHost> CameraPage<H> {
             (CameraField::TurnSpeed, [10., 360., 5.], "°/s".to_owned()),
             (CameraField::RollSpeed, [5., 180., 5.], "°/s".to_owned()),
         ];
+        // The wheel and the mouse are the game's unless they were taken from it.
+        let takes = self.takes_input(camera, cx);
+        let mouse = takes.unwrap_or(true);
+        let more = more.into_iter().filter(|(field, ..)| mouse || *field != CameraField::WheelZoom);
         let mut more: Vec<_> =
-            more.into_iter().filter_map(|(field, range, unit)| self.number_row(field, camera, range, unit, cx)).collect();
+            more.filter_map(|(field, range, unit)| self.number_row(field, camera, range, unit, cx)).collect();
+        more.extend(camera.number(CameraField::Shake).map(|shake| {
+            let field = CameraField::Shake;
+            let set = cx.listener(move |page, value: &f64, _, cx| page.set(field, *value / 100., cx));
+            let slider = Slider::new("shake-value", shake * 100.).range(0., 100.).step(5.).unit("%").field();
+            Self::row(field).disabled(locked).control(div().w(px(280.)).child(slider.disabled(locked).on_commit(set)))
+        }));
         more.extend(self.own_switch(CameraField::InvertY, camera, cx));
         let turn = (TURN, [1., 180., 1.]);
         more.extend(self.or_off(CameraField::MaxTurn, camera, turn, "°", ["unlimited", "limited"], cx));
         let distance = (DISTANCE, [1., 100., 0.5]);
         let limits = ["unlimited", "limited"];
+        let alone = takes.is_some() && !self.host.read(cx).shares_pad(cx);
+        let pad = self.own_switch(CameraField::PadOn, camera, cx);
+        let pad = pad.map(|row| if alone { row.description(text::<H>("hints.padAlone")) } else { row });
         SettingGroup::new(text::<H>("groups.flight"))
             .child(enabled)
             .when(camera.exists, |group| {
@@ -236,12 +287,13 @@ impl<H: CameraHost> CameraPage<H> {
                     SettingRow::new("keys", t!("desktop.efmr.takeOff")).control(keys.child(keys_button::<H>())),
                 )
             })
+            .children(self.input(camera, cx))
             .child(self.switch(CameraField::Follow, camera, locked, cx))
             .children(self.number_row(CameraField::MoveSpeed, camera, [0.5, 50., 0.5], text::<H>("metresPerSecond"), cx))
-            .children(self.number_row(CameraField::MouseTurn, camera, [0.01, 1., 0.01], "°", cx))
+            .children(mouse.then(|| self.number_row(CameraField::MouseTurn, camera, [0.01, 1., 0.01], "°", cx)).flatten())
             .children(self.or_off(CameraField::MaxDistance, camera, distance, text::<H>("metres"), limits, cx))
-            .children(self.own_switch(CameraField::TurnWithGame, camera, cx))
-            .children(self.own_switch(CameraField::PadOn, camera, cx))
+            .children((takes != Some(true)).then(|| self.own_switch(CameraField::TurnWithGame, camera, cx)).flatten())
+            .children(pad)
             .when(!more.is_empty(), |group| {
                 let toggle = cx.listener(|page, open: &bool, _, cx| {
                     page.more = *open;
@@ -369,6 +421,25 @@ impl<H: CameraHost> CameraPage<H> {
         Some(SettingGroup::new("").child(row.control(keys_button::<H>())))
     }
 
+    /// What becomes of the characters while the camera looks at them, where the runtime can do anything about it.
+    fn figures(&self, camera: &CameraSettings, cx: &mut Context<Self>) -> Option<SettingGroup> {
+        let whole = [("off", "fadeGame"), ("camera", "fadeCamera"), ("on", "fadeNever")];
+        let fade = self.choice(CameraField::NoFade, camera, &whole, cx)?;
+        let quiet = cx.tokens().fg3;
+        let unset = || div().text_color(quiet).child(t!("common.status.unset")).into_any_element();
+        // There the shaders can be looked at while the game runs.
+        let at_once = self.host.read(cx).shares_pad(cx);
+        let fade = if at_once { fade.description(text::<H>("hints.fadeAtOnce")) } else { fade };
+        let keys = [CameraAction::FreezePose, CameraAction::Around].into_iter().filter_map(|action| {
+            let key = camera.word(CameraField::Action(action))?;
+            let row = SettingRow::new(action.name(), text::<H>(&format!("keys.{}", action.name())))
+                .description(text::<H>(&format!("hints.{}", action.name())));
+            Some(row.control(if key == "off" { unset() } else { Key::new(H::key_name(key)).into_any_element() }))
+        });
+        let keys: Vec<_> = keys.collect();
+        Some(SettingGroup::new(text::<H>("groups.figures")).action(keys_button::<H>()).child(fade).children(keys))
+    }
+
     fn gamepad(camera: &CameraSettings) -> Option<SettingGroup> {
         if camera.get(CameraField::PadOn).is_some() && !camera.is_on(CameraField::PadOn) {
             return None;
@@ -416,6 +487,7 @@ impl<H: CameraHost> Render for CameraPage<H> {
             .child(self.lens(&camera, cx))
             .children(camera.has(CameraFeature::Path).then(|| self.path(&camera, cx)))
             .children(camera.has(CameraFeature::Shot).then(|| self.shot(&camera, cx)))
+            .children(self.figures(&camera, cx))
             .children(Self::freeze(&camera))
             .children(Self::gamepad(&camera).filter(|_| camera.exists))
     }

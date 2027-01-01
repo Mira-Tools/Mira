@@ -116,6 +116,8 @@ pub struct EngineKeys {
     pub protected: Option<String>,
     /// The game has a change at once, or with its next start when it does not run.
     pub applies: bool,
+    /// The game does not hear the keys of the camera while that flies.
+    pub flies_alone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -643,6 +645,7 @@ impl MigotoFiles {
             menu_only: options.is_on(EngineField::MenuOnly),
             protected: options.protected(EngineField::MenuOnly).map(str::to_owned),
             applies: options.is_on(EngineField::ControlPipe),
+            flies_alone: self.engine.as_ref().is_some_and(engine::camera::takes_input),
         });
         let row = |row: State| {
             let (taken_by, shared_with) = others(&row);

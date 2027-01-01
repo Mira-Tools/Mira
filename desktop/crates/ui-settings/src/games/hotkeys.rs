@@ -233,7 +233,8 @@ impl Render for LoaderHotkeysPage {
         });
         let engine = ENGINE.into_iter().filter_map(|(group, name)| {
             let rows: Vec<_> = of(group).map(|row| self.row(row, cx)).collect();
-            let hint = format!("desktop.engine.keys.{name}Hint");
+            let alone = group == HotkeyGroup::Camera && keys.engine.as_ref().is_some_and(|engine| engine.flies_alone);
+            let hint = format!("desktop.engine.keys.{name}{}Hint", if alone { "Alone" } else { "" });
             let switch = keys.engine.as_ref().filter(|_| group == HotkeyGroup::Mods).map(|engine| {
                 let locked = engine.protected.is_some() || self.acting.is_busy();
                 let row = SettingRow::new("menu-only", t!("desktop.engine.keys.menuOnly"))

@@ -177,10 +177,14 @@ pub enum CameraAction {
     PathSave,
     PathLoad,
     Shot,
+    /// A quarter of the way around the character.
+    Around,
+    /// Keeps the characters on screen in their pose while the game goes on.
+    FreezePose,
 }
 
 impl CameraAction {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
         Self::Forward,
         Self::Back,
         Self::Left,
@@ -211,13 +215,15 @@ impl CameraAction {
         Self::PathSave,
         Self::PathLoad,
         Self::Shot,
+        Self::Around,
+        Self::FreezePose,
     ];
 
     const fn is_of_importers(self) -> bool {
         use CameraAction::*;
         matches!(
             self,
-            Slow | TurnLeft | TurnRight | TurnUp | TurnDown | ZoomIn | ZoomOut | PathSave | PathLoad | Shot
+            Slow | TurnLeft | TurnRight | TurnUp | TurnDown | ZoomIn | ZoomOut | PathSave | PathLoad | Shot | Around | FreezePose
         )
     }
 
@@ -254,6 +260,8 @@ impl CameraAction {
             Self::PathSave => "path_save",
             Self::PathLoad => "path_load",
             Self::Shot => "shot_key",
+            Self::Around => "around",
+            Self::FreezePose => "freeze_pose",
         }
     }
 
@@ -371,6 +379,12 @@ pub enum CameraField {
     ShotSeconds,
     ShotHeight,
     SubjectDistance,
+    /// What the game does without while the camera flies: `on` for everything, `keys` or `off`.
+    TakeInput,
+    /// 0 to 1, as if it were held by hand.
+    Shake,
+    /// When characters stay whole though the camera comes close: `off`, `camera` or `on`.
+    NoFade,
 }
 
 /// The entries of a file without the groups, in the order of a new one.
@@ -408,7 +422,7 @@ const OF_SPF: [CameraField; 6] = [
     CameraField::DofForeground,
 ];
 
-const OF_IMPORTERS: [CameraField; 12] = [
+const OF_IMPORTERS: [CameraField; 15] = [
     CameraField::TurnWithGame,
     CameraField::InvertY,
     CameraField::Smoothing,
@@ -421,6 +435,9 @@ const OF_IMPORTERS: [CameraField; 12] = [
     CameraField::ShotSeconds,
     CameraField::ShotHeight,
     CameraField::SubjectDistance,
+    CameraField::TakeInput,
+    CameraField::Shake,
+    CameraField::NoFade,
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -549,6 +566,9 @@ impl CameraField {
             Self::ShotSeconds => "shot_seconds",
             Self::ShotHeight => "shot_height",
             Self::SubjectDistance => "subject_distance",
+            Self::TakeInput => "take_input",
+            Self::Shake => "shake",
+            Self::NoFade => "no_fade",
         }
     }
 
@@ -596,6 +616,9 @@ impl CameraField {
             Self::ShotSpeed => 15.0.into(),
             Self::ShotHeight => 1.2.into(),
             Self::SubjectDistance => 4.0.into(),
+            Self::TakeInput => true.into(),
+            Self::Shake => 0.0.into(),
+            Self::NoFade => false.into(),
         }
     }
 
@@ -614,7 +637,9 @@ impl CameraField {
         match self {
             Self::Enabled | Self::PadToggle | Self::Follow | Self::Dof | Self::Path | Self::PathLoop | Self::PathEase
             | Self::DofForeground | Self::TurnWithGame | Self::InvertY | Self::PadOn => value.one_of(&SWITCH),
-            Self::Smoothing => value.between(0., 1.),
+            Self::Smoothing | Self::Shake => value.between(0., 1.),
+            Self::TakeInput => value.one_of(&["on", "keys", "off"]),
+            Self::NoFade => value.one_of(&["off", "camera", "on"]),
             Self::MaxDistance => value.one_of(&["off"]).or_else(|| value.between(0.1, 1000.)),
             Self::MaxTurn => value.one_of(&["off"]).or_else(|| value.between(1., 180.)),
             Self::FovOffset => value.one_of(&["off"]).or_else(|| value.between(-90., 90.)),
@@ -952,9 +977,10 @@ impl CameraProfile {
             (feature, off.then(|| self.feature_conflict(feature, &values, &bound, beside.as_ref())).flatten())
         });
         let features = features.collect();
-        // The page of the camera shows this one beside those that turn it on.
-        let freeze = CameraField::Action(CameraAction::Freeze);
-        values.insert(freeze, self.key_of(CameraAction::Freeze, &values, &bound).as_str().into());
+        // The page of the camera shows these beside those that turn it on.
+        for action in [CameraAction::Freeze, CameraAction::FreezePose, CameraAction::Around] {
+            values.insert(CameraField::Action(action), self.key_of(action, &values, &bound).as_str().into());
+        }
         values.retain(|field, _| (self.has)(*field, version));
         CameraSettings { read_only: false, exists: !missing || !self.needs_file, values, features }
     }

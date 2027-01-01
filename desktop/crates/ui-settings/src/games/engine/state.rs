@@ -456,6 +456,9 @@ impl CameraHost for Engine {
     fn camera(&self, cx: &App) -> Option<CameraSettings> {
         Some(self.held(cx)?.camera.clone())
     }
+    fn shares_pad(&self, cx: &App) -> bool {
+        self.held(cx).is_some_and(|held| held.status.backend == Backend::Dx12)
+    }
     fn set_camera(&mut self, changes: Vec<(CameraField, CameraValue)>, cx: &mut Context<Self>) {
         send(self, changes, cx);
     }
@@ -473,6 +476,7 @@ pub fn camera_words(camera: &CameraState) -> (String, bool) {
         CameraState { enabled: false, .. } => (text("camera.disabled"), false),
         CameraState { ready: false, .. } => (text("camera.waiting"), false),
         CameraState { on: true, held: true, .. } => (text("camera.held"), true),
+        CameraState { on: true, pose: true, .. } => (text("camera.posed"), true),
         CameraState { on: true, beyond: true, .. } => (text("camera.beyond"), true),
         CameraState { on: true, away, .. } => (t!("desktop.engine.camera.flying", away = format!("{away:.1}")), true),
         _ => (text("camera.ready"), true),

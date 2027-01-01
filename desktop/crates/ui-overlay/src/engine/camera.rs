@@ -32,6 +32,7 @@ fn words(camera: &CameraState) -> (String, bool) {
         CameraState { enabled: false, .. } => (text("camera.disabled"), false),
         CameraState { ready: false, .. } => (text("camera.waiting"), false),
         CameraState { on: true, held: true, .. } => (text("camera.held"), true),
+        CameraState { on: true, pose: true, .. } => (text("camera.posed"), true),
         CameraState { on: true, beyond: true, .. } => (text("camera.beyond"), true),
         CameraState { on: true, away, .. } => (t!("desktop.engine.camera.flying", away = format!("{away:.1}")), true),
         _ => (text("camera.ready"), true),
@@ -77,7 +78,8 @@ impl CameraPage {
     }
 
     /// Taking off and landing, with why it cannot be done now.
-    fn flight(&self, camera: &CameraSettings, live: Option<&CameraState>, tokens: &Tokens) -> SettingGroup {
+    fn flight(&self, camera: &CameraSettings, live: Option<&CameraState>, tokens: &Tokens, cx: &App) -> SettingGroup {
+        let [turns, poses] = ["camera_around", "freeze_pose"].map(|word| self.engine.read(cx).can(word));
         let group = SettingGroup::new("");
         if camera.read_only {
             return group.child(Notice::new(Tone::Warning, text("camera.cameraProtected")));
@@ -124,6 +126,21 @@ impl CameraPage {
             .filled()
             .disabled(!now.on)
             .on_click(self.command(CameraCommand::Reset));
+        let around = IconButton::new("around", Lucide::Orbit, camera_label(CameraAction::Around))
+            .size(BUTTON)
+            .filled()
+            .disabled(!now.on)
+            .on_click(self.command(CameraCommand::Around));
+        let pose = IconButton::new(
+            "pose",
+            Lucide::PersonStanding,
+            if now.pose { text("overlay.releasePose") } else { camera_label(CameraAction::FreezePose) },
+        )
+        .size(BUTTON)
+        .filled()
+        .active(now.pose)
+        .disabled(!now.on)
+        .on_click(self.command(CameraCommand::Pose(!now.pose)));
         let keys: Vec<String> = [CameraAction::Toggle, CameraAction::Hold].into_iter().filter_map(key).collect();
         group.child(
             div()
@@ -132,7 +149,17 @@ impl CameraPage {
                 .flex_col()
                 .gap(px(10.))
                 .children(words.map(|words| div().text_color(if ready { tokens.fg } else { tokens.fg2 }).child(words)))
-                .child(div().flex().items_center().gap(px(8.)).child(div().flex_1().child(main.wide())).child(hold).child(reset))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().child(main.wide()))
+                        .child(hold)
+                        .children(poses.then_some(pose))
+                        .children(turns.then_some(around))
+                        .child(reset),
+                )
                 .when(!keys.is_empty(), |place| {
                     place.child(div().text_size(text::SMALL).text_color(tokens.fg3).child(keys.join(" · ")))
                 }),
@@ -254,7 +281,7 @@ impl Render for CameraPage {
                     .flex_col()
                     .gap(px(18.))
                     .children(notice)
-                    .child(self.flight(&camera, live.as_ref(), &tokens))
+                    .child(self.flight(&camera, live.as_ref(), &tokens, cx))
                     .when(is_usable, |page| {
                         page.child(self.path(&camera, live.as_ref())).child(self.shot(&camera, live.as_ref()))
                     })

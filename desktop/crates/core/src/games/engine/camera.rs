@@ -1,12 +1,15 @@
 //! The engine's free camera, `mira-camera.ini`. Without the file there is none, and the engine refuses it for a line it
 //! does not know. The entries are those of EFMR's and a few more.
 
-use super::settings::{TEXTS, writing};
+use super::{
+    Engine,
+    settings::{TEXTS, writing},
+};
 use crate::{
     games::{
         endfield::{
             efmr_camera_pad::PadField,
-            native_camera::{CameraAction, CameraField, CameraProfile, CameraSettings, CameraValue, Loaded},
+            native_camera::{CameraAction, CameraField, CameraKeys, CameraProfile, CameraSettings, CameraValue, Loaded},
         },
         ini_file::{Dialect, Ini, Wins},
         loader_hotkeys,
@@ -20,19 +23,33 @@ const SECTION: &str = "camera";
 const DIALECT: Dialect = Dialect { wins: Wins::Last, trailing_comments: false, max_bytes: 16384, texts: TEXTS };
 /// Entries for those who write the file.
 const OTHERS: [&str; 1] = ["path_place"];
+/// What the profile calls a build that leaves the input to the game. It refuses a file with one of [`is_of_flight`].
+const BEFORE_FLIGHT: &str = "0";
+
+/// What came with a camera that takes the keys, the mouse and the gamepad from the game.
+fn is_of_flight(field: CameraField) -> bool {
+    use CameraField::*;
+    matches!(field, TakeInput | Shake | NoFade | Action(CameraAction::Around | CameraAction::FreezePose))
+}
+
+fn version(engine: &Engine) -> Option<&'static str> {
+    (!engine.support().flight).then_some(BEFORE_FLIGHT)
+}
 
 pub static ENGINE: CameraProfile = CameraProfile {
-    has: |field, _| {
+    has: |field, version| {
         use CameraField::*;
+        let takes_input = version != Some(BEFORE_FLIGHT);
         match field {
+            field if is_of_flight(field) => takes_input,
             Action(action) => {
                 let blurs = action.feature() == Some(crate::games::endfield::native_camera::CameraFeature::Dof);
                 !blurs && action != CameraAction::Freeze
             }
             Enabled | PadToggle | Follow | Fov | MoveSpeed | TurnSpeed | RollSpeed | Path | PathSegment | PathLoop
             | PathEase | PathMode | PathSubjectDistance | PathTargetFov | Pad(_) => true,
-            // The mouse turns the game's camera, and this one with it.
-            MouseTurn | WheelZoom => false,
+            // Without the input the mouse turns the game's camera, and this one with it.
+            MouseTurn | WheelZoom => takes_input,
             field => field.is_of_importers(),
         }
     },
@@ -44,6 +61,8 @@ pub static ENGINE: CameraProfile = CameraProfile {
     parse: |field, value| match field {
         CameraField::MoveSpeed => value.between(0.001, 1000.),
         CameraField::TurnSpeed | CameraField::RollSpeed => value.between(0., 720.),
+        CameraField::MouseTurn => value.between(0., 10.),
+        CameraField::WheelZoom => value.between(1., 10.),
         CameraField::Fov => value.one_of(&["off"]).or_else(|| value.between(10., 150.)),
         field => field.parse(value),
     },
@@ -115,8 +134,7 @@ fn load(root: &Path) -> Loaded {
     let [(SECTION, entries)] = &sections[..] else { return Loaded::Unusable };
     let mut known: Vec<(String, String)> = Vec::new();
     for entry in entries {
-        let is_known = CameraField::from_name(entry.key)
-            .is_some_and(|field| (ENGINE.has)(field, None) || matches!(field, CameraField::MouseTurn | CameraField::WheelZoom));
+        let is_known = CameraField::from_name(entry.key).is_some_and(|field| (ENGINE.has)(field, None));
         if !(is_known || OTHERS.contains(&entry.key)) || known.iter().any(|(name, _)| name == entry.key) {
             return Loaded::Unusable;
         }
@@ -144,12 +162,36 @@ fn save(root: &Path, changes: &[(CameraField, CameraValue)], every: &dyn Fn(Came
     ini.write(&file)
 }
 
-pub fn read(root: &Path) -> CameraSettings {
-    ENGINE.settings(root, None)
+pub fn read(engine: &Engine) -> CameraSettings {
+    ENGINE.settings(&engine.root, version(engine))
 }
 
-pub(super) fn write(root: &Path, changes: &[(CameraField, CameraValue)]) -> Result<()> {
-    ENGINE.set(root, changes, None)
+/// The keys are kept from the game while the camera flies.
+pub fn takes_input(engine: &Engine) -> bool {
+    read(engine).word(CameraField::TakeInput).is_some_and(|word| word != "off")
+}
+
+pub(super) fn keys(engine: &Engine) -> CameraKeys {
+    ENGINE.keys(&engine.root, version(engine))
+}
+
+pub(super) fn write(engine: &Engine, changes: &[(CameraField, CameraValue)]) -> Result<()> {
+    ENGINE.set(&engine.root, changes, version(engine))?;
+    if version(engine).is_some() { drop_newer(&engine.root) } else { Ok(()) }
+}
+
+/// A build from before the camera took the input refuses the whole file for an entry that a newer one left there.
+fn drop_newer(root: &Path) -> Result<()> {
+    let _writing = writing();
+    let file = root.join(FILE);
+    let Some(mut ini) = Ini::read(&file, DIALECT)? else { return Ok(()) };
+    let keys: Vec<String> = ini.section(SECTION).iter().map(|entry| entry.key.to_owned()).collect();
+    let newer: Vec<String> = keys.into_iter().filter(|key| CameraField::from_name(key).is_some_and(is_of_flight)).collect();
+    if newer.is_empty() {
+        return Ok(());
+    }
+    newer.iter().for_each(|key| ini.remove(SECTION, key));
+    ini.write(&file)
 }
 
 /// The values a pad has at first, for going back to them.
@@ -161,10 +203,18 @@ pub fn standard_pad() -> Vec<(CameraField, CameraValue)> {
 mod tests {
     use std::fs;
 
-    use super::*;
+    use super::{super::tests::newest, *};
     use crate::games::endfield::native_camera::CameraFeature;
-    use CameraAction::{Forward, Hold, PathAdd, Toggle, TurnLeft};
+    use CameraAction::{Forward, FreezePose, Hold, PathAdd, Toggle, TurnLeft};
     use CameraField::*;
+
+    fn read(root: &std::path::Path) -> CameraSettings {
+        super::read(&newest(root))
+    }
+
+    fn write(root: &std::path::Path, changes: &[(CameraField, CameraValue)]) -> Result<()> {
+        super::write(&newest(root), changes)
+    }
 
     fn text(folder: &tempfile::TempDir) -> String {
         fs::read_to_string(folder.path().join(FILE)).unwrap()
@@ -182,7 +232,7 @@ mod tests {
         write(folder.path(), &changes).unwrap();
         let saved = read(folder.path());
         assert_eq!((saved.number(FovOffset), saved.number(MaxDistance), saved.word(MaxDistance)), (Some(-12.5), None, Some("off")));
-        assert_eq!((saved.number(TurnSpeed), saved.get(MouseTurn), saved.get(DofFocus)), (Some(90.), None, None));
+        assert_eq!((saved.number(TurnSpeed), saved.number(MouseTurn), saved.get(DofFocus)), (Some(90.), Some(0.1), None));
         assert!(saved.has(CameraFeature::Shot) && !saved.has(CameraFeature::Dof) && !saved.is_on(Shot));
     }
 
@@ -234,5 +284,23 @@ mod tests {
         fs::write(folder.path().join(FILE), own).unwrap();
         write(folder.path(), &[(Fov, 75.5.into())]).unwrap();
         assert_eq!(text(&folder), own.replace("60", "75.5"));
+    }
+
+    #[test]
+    fn a_build_that_leaves_the_input_to_the_game_gets_nothing_it_refuses() {
+        let folder = tempfile::tempdir().unwrap();
+        let changes = [(Enabled, true.into()), (TakeInput, "keys".into()), (Shake, 0.3.into()), (Action(FreezePose), "p".into())];
+        write(folder.path(), &changes).unwrap();
+        write(folder.path(), &[(NoFade, "camera".into())]).unwrap();
+        assert_eq!(text(&folder), "[camera]\r\ntoggle=f7\r\nenabled=on\r\ntake_input=keys\r\nshake=0.3\r\nfreeze_pose=p\r\nno_fade=camera\r\n");
+        assert!(write(folder.path(), &[(NoFade, "always".into())]).is_err() && write(folder.path(), &[(Shake, 2.0.into())]).is_err());
+        // No program, so nothing of it is known.
+        let older = super::super::tests::engine(folder.path());
+        let settings = super::read(&older);
+        assert!(settings.is_on(Enabled) && settings.get(TakeInput).is_none() && settings.get(MouseTurn).is_none());
+        assert!(!keys(&older).actions.contains_key(&FreezePose) && keys(&newest(folder.path())).actions.contains_key(&FreezePose));
+        assert!(super::write(&older, &[(Shake, 0.5.into())]).is_err());
+        super::write(&older, &[(Follow, true.into())]).unwrap();
+        assert_eq!(text(&folder), "[camera]\r\ntoggle=f7\r\nenabled=on\r\nfollow=on\r\n");
     }
 }

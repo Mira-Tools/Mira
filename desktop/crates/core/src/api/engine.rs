@@ -78,7 +78,7 @@ pub fn set(game_id: &str, changes: &[(EngineField, Option<EngineValue>)]) -> Res
 }
 
 pub fn camera(game_id: &str) -> CameraSettings {
-    Engine::of(game_id).map(|engine| engine::camera::read(&engine.root)).unwrap_or_default()
+    Engine::of(game_id).map(|engine| engine::camera::read(&engine)).unwrap_or_default()
 }
 
 pub fn set_camera(game_id: &str, changes: &[(CameraField, CameraValue)]) -> Result<Saved<CameraSettings>> {
