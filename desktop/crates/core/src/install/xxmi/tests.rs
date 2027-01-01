@@ -13,6 +13,7 @@ use ImporterPart::{Core, Runtime};
 struct Fork {
     held: Mutex<Bundle>,
     next: Bundle,
+    released: Arc<AtomicBool>,
 }
 
 impl ComponentPackage for Fork {
@@ -21,9 +22,11 @@ impl ComponentPackage for Fork {
     }
     fn check(&self, _force: bool) {}
     fn state(&self, _current: Option<&str>) -> PackageUpdates {
-        PackageUpdates { latest: self.next.manifest.version.clone(), update_available: true, ..Default::default() }
+        let update_available = self.released.load(Ordering::SeqCst);
+        PackageUpdates { latest: self.next.manifest.version.clone(), update_available, ..Default::default() }
     }
     fn update(&self, _current: Option<&str>) -> Result<InstalledPackage> {
+        ensure!(self.released.load(Ordering::SeqCst), "nothing newer");
         *self.held.lock().unwrap() = self.next.clone();
         let version = self.next.manifest.version.clone().unwrap();
         Ok(InstalledPackage { version, source_commit: self.next.manifest.source_commit.clone() })
@@ -34,6 +37,7 @@ struct Fixture {
     importers: Importers,
     root: PathBuf,
     running: Arc<AtomicBool>,
+    released: Arc<AtomicBool>,
     _folder: tempfile::TempDir,
 }
 
@@ -52,7 +56,10 @@ fn fixture(core: &'static str) -> Fixture {
         let extra = json!({ "activityProtocol": 1, "compatibleRuntimeHashes": [] });
         bundle(&base.join(format!("fork/{version}")), Some(&format!("1.4.{version}.0")), &files, extra)
     };
-    let fork = |held: Bundle, next: Bundle| -> &'static Fork { Box::leak(Box::new(Fork { held: Mutex::new(held), next })) };
+    let released = Arc::new(AtomicBool::new(true));
+    let fork = |held: Bundle, next: Bundle| -> &'static Fork {
+        Box::leak(Box::new(Fork { held: Mutex::new(held), next, released: released.clone() }))
+    };
     let core_fork = core_repair(&base.join("fork/core"));
     let forks = [fork(runtime(6), runtime(7)), fork(core_fork.clone(), core_fork)];
 
@@ -91,7 +98,7 @@ fn fixture(core: &'static str) -> Fixture {
             core: Box::new(move || forks[1].active()),
         },
     };
-    Fixture { importers, root, running, _folder: folder }
+    Fixture { importers, root, running, released, _folder: folder }
 }
 
 impl Fixture {
@@ -165,6 +172,33 @@ fn a_new_repair_replaces_the_one_in_use_and_nothing_else() {
     assert!(!test.importers.update_fork(ENDFIELD, &test.entry(Runtime)).unwrap().applied);
     assert_eq!(test.local(Runtime), (LocalKind::Official, "1.4.6".into()));
     assert_eq!(test.entry(Runtime).fork.unwrap().version.as_deref(), Some("1.4.7.0"));
+}
+
+#[test]
+fn an_older_repair_in_use_goes_along_with_the_one_at_hand_without_a_release() {
+    let _alone = crate::support::testing::exclusive();
+    let test = fixture("1.4.8");
+    test.importers.install(ENDFIELD).unwrap();
+    test.released.store(false, Ordering::SeqCst);
+    assert!(test.importers.update_fork(ENDFIELD, &test.entry(Runtime)).is_err(), "it is the one at hand");
+    let older = || fs::write(test.root.join(RUNTIME), repaired(5)).unwrap();
+    older();
+    assert!(test.entry(Runtime).is_behind() && test.importers.followers(ENDFIELD) == [Runtime]);
+    let updated = test.importers.update_fork(ENDFIELD, &test.entry(Runtime)).unwrap();
+    assert_eq!(updated, ForkUpdate { version: "1.4.6.0".into(), applied: true });
+    assert_eq!(test.local(Runtime), (LocalKind::Fork, "1.4.6.0".into()));
+
+    older();
+    test.running.store(true, Ordering::SeqCst);
+    assert!(test.importers.follow_forks(ENDFIELD).is_err());
+    test.running.store(false, Ordering::SeqCst);
+    test.importers.follow_forks(ENDFIELD).unwrap();
+    assert_eq!(test.local(Runtime).0, LocalKind::Fork);
+    // A later build than the one at hand stays, and so does the official one.
+    fs::write(test.root.join(RUNTIME), repaired(9)).unwrap();
+    assert!(!test.entry(Runtime).is_behind() && test.importers.followers(ENDFIELD).is_empty());
+    test.change(Runtime, Variant::Official);
+    assert!(test.importers.followers(ENDFIELD).is_empty());
 }
 
 #[test]

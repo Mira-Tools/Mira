@@ -2,13 +2,13 @@
 //! and switching between the official and QAQ-Revival's repaired builds. The files are in the importer's folder, the
 //! parent of the game's Mods folder.
 
-use std::{fs, sync::LazyLock};
+use std::{cmp::Ordering, fs, sync::LazyLock};
 
 pub use crate::games::importers::service::importer_root;
 
 use super::{
     component_packages::{Component, component_package},
-    component_updates::{ComponentPackage, PackageUpdates},
+    component_updates::{ComponentPackage, PackageUpdates, compare_versions},
     mi_forks::{self, Bundle, Replacement},
     official_packages::{OfficialPackage, official_package},
     variants::{OfficialRuntime, Variants},
@@ -166,6 +166,27 @@ pub struct ImporterComponent {
     pub fork_updates: Option<PackageUpdates>,
 }
 
+impl ImporterComponent {
+    /// How the repair at hand compares with an older one in use. The repair of a Core has no number in its files.
+    fn held_against_used(&self) -> Option<Ordering> {
+        let held = self.fork.as_ref().filter(|_| self.local.kind == LocalKind::Outdated)?.version.as_deref()?;
+        Some(match (self.id, self.local.version.as_deref()) {
+            (ImporterPart::Runtime, Some(used)) => compare_versions(held, used),
+            _ => Ordering::Greater,
+        })
+    }
+
+    /// The repair in use is older than the one at hand, or another build of the same number.
+    pub fn is_behind(&self) -> bool {
+        self.held_against_used().is_some_and(Ordering::is_ge)
+    }
+
+    /// The repair at hand can take its place without a question. That of a Core has to be made for the one installed.
+    fn follows(&self) -> bool {
+        self.held_against_used() == Some(Ordering::Greater) && self.can_use_fork && !self.confirm_replace && self.note.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImporterStatus {
@@ -238,7 +259,19 @@ pub fn update_official(game_id: &str, part: ImporterPart) -> Result<OfficialUpda
     operate(game_id, || IMPORTERS.update_official(game_id, &entry))
 }
 
-/// Takes the repaired build released last, in place of an older one in use. The official one in use stays as it is.
+/// Before a start: repaired builds in use go along with those at hand, which a newer manager brings. An older one still
+/// works, so a failure only goes to the log.
+pub fn follow_forks(game_id: &str) {
+    if is_busy() || IMPORTERS.followers(game_id).is_empty() {
+        return;
+    }
+    if let Err(error) = operate(game_id, || IMPORTERS.follow_forks(game_id)) {
+        warn!("[{game_id}] the repair in use stays: {error:#}");
+    }
+}
+
+/// Takes the repaired build released last, or else the one at hand, in place of an older one in use. The official one in
+/// use stays as it is.
 pub fn update_fork(game_id: &str, part: ImporterPart) -> Result<ForkUpdate> {
     let entry = IMPORTERS.entry(game_id, part)?;
     ensure!(entry.switchable, t!("settings.mi.unsupported"));
@@ -524,7 +557,17 @@ impl Importers {
             self.assert_closed(game_id)?;
         }
         let held = entry.fork.as_ref().and_then(|fork| fork.version.as_deref());
-        let installed = (self.fork)(entry.id).update(held)?;
+        let (package, behind) = ((self.fork)(entry.id), entry.is_behind());
+        let released = match package.state(held).update_available || !behind {
+            true => package.update(held).map(|installed| Some(installed.version)),
+            false => Ok(None),
+        };
+        let version = released.or_else(|error| {
+            ensure!(behind, error);
+            warn!("[{game_id}] the repair at hand is used instead of the released one: {error:#}");
+            Ok(None)
+        })?;
+        let version = version.or_else(|| held.map(str::to_owned)).unwrap_or_default();
         // It took a while, and the game may run by now. The download stays then, and the page offers it.
         let apply = || {
             self.assert_closed(game_id)?;
@@ -532,7 +575,16 @@ impl Importers {
         };
         let applied = is_used
             && apply().inspect_err(|error| warn!("[{game_id}] the new repair is not in use yet: {error:#}")).is_ok();
-        Ok(ForkUpdate { version: installed.version, applied })
+        Ok(ForkUpdate { version, applied })
+    }
+
+    fn followers(&self, game_id: &str) -> Vec<ImporterPart> {
+        self.components(game_id).iter().filter(|component| component.follows()).map(|component| component.id).collect()
+    }
+
+    fn follow_forks(&self, game_id: &str) -> Result<()> {
+        self.assert_closed(game_id)?;
+        self.followers(game_id).into_iter().try_for_each(|part| self.variants.change(game_id, part, Variant::Fork, false))
     }
 }
 

@@ -64,6 +64,8 @@ pub fn importer_root(game_id: &str) -> Result<PathBuf> {
 struct Host {
     root: Box<dyn Fn(&str) -> Result<PathBuf> + Send + Sync>,
     install: Box<dyn Fn(&str) -> Result<()> + Send + Sync>,
+    /// Brings repaired builds in use up to those at hand.
+    follow: fn(&str),
     /// The first of these programs that runs.
     running: Box<dyn Fn(&[&str]) -> Result<Option<String>> + Send + Sync>,
     adjust: Box<dyn Fn(&str, &Path) -> Result<()> + Send + Sync>,
@@ -74,6 +76,7 @@ struct Host {
 static HOST: LazyLock<Host> = LazyLock::new(|| Host {
     root: Box::new(importer_root),
     install: Box::new(xxmi::install),
+    follow: xxmi::follow_forks,
     running: Box::new(|names| Ok(running_programs(names)?.into_iter().next().map(|program| program.name))),
     adjust: Box::new(game_settings::adjust),
     screen: main_screen,
@@ -100,6 +103,8 @@ impl Host {
         let root = (self.root)(&id)?;
         if !files::is_installed(&root, &id) {
             (self.install)(&id)?;
+        } else {
+            (self.follow)(&id);
         }
         let runtime = fs::read(root.join(RUNTIME)).ok();
         let tier = game.text("wuwaResourceTier");
@@ -183,6 +188,7 @@ mod tests {
                     Ok(())
                 }
             }),
+            follow: |_| {},
             running: Box::new(move |_| Ok(running.map(str::to_owned))),
             adjust: Box::new({
                 let calls = calls.clone();

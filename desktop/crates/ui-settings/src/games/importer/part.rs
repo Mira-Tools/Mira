@@ -125,7 +125,7 @@ impl ImporterPage {
         let kind = part.local.kind;
         let outdated = kind == LocalKind::Outdated;
         let held = part.fork.as_ref().and_then(|fork| fork.version.clone());
-        let behind = if part.fork.is_some() && outdated { VersionState::Update } else { VersionState::Current };
+        let behind = if part.is_behind() { VersionState::Update } else { VersionState::Current };
         let release = ForkRelease::new(part.fork_updates.as_ref(), held.as_deref(), behind);
         let switch = (!preview && kind != LocalKind::Fork && !outdated).then(|| {
             let target = part.clone();
@@ -144,7 +144,7 @@ impl ImporterPage {
         let update = if release.released {
             let download = cx.listener(move |page, _, _, cx| page.update_fork(&target, cx));
             Some(update("downloadForkHint").on_click(download))
-        } else if outdated && part.can_use_fork {
+        } else if part.is_behind() && part.can_use_fork {
             // Without a newer release the build at hand replaces the older one in use.
             let replace = cx.listener(move |page, _, window, cx| page.use_variant(&target, Variant::Fork, window, cx));
             Some(update("updateForkHint").on_click(replace))

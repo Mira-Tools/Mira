@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     install::external::{AURORA, DLSS5, Package, newer},
-    install::xxmi::{self, ComponentSource, ImporterPart, ImporterStatus, LocalKind, OfficialRelease, Variant},
+    install::xxmi::{self, ComponentSource, ImporterPart, ImporterStatus, OfficialRelease, Variant},
     json_store,
     prelude::*,
     support::hash::sha256,
@@ -333,7 +333,7 @@ fn importer_items(game_id: &str) -> Result<Vec<UpdateItem>> {
         if release.update_available && !release.installed.is_empty() {
             items.push(item(Variant::Official, filled(&release.installed), filled(&release.latest), true));
         }
-        let outdated = component.local.kind == LocalKind::Outdated;
+        let outdated = component.is_behind();
         let released = component.fork_updates.as_ref().filter(|updates| updates.update_available);
         if component.switchable && (outdated || released.is_some()) {
             let held = component.fork.as_ref().and_then(|fork| fork.version.clone());
@@ -970,13 +970,8 @@ pub fn update(game_id: &str, item: &str) -> Result<()> {
     if item.ends_with("official") {
         return xxmi::update_official(game_id, part).map(drop);
     }
-    let status = xxmi::status(game_id)?;
-    let component = status.components.iter().find(|component| component.id == part);
-    let released = component.and_then(|component| component.fork_updates.as_ref());
-    if released.is_some_and(|updates| updates.update_available) {
-        return xxmi::update_fork(game_id, part).map(drop);
-    }
-    xxmi::change(game_id, part, Variant::Fork, false)
+    // Without a newer release the build at hand replaces the older one in use.
+    xxmi::update_fork(game_id, part).map(drop)
 }
 
 #[cfg(test)]
