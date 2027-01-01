@@ -21,7 +21,7 @@ pub mod works;
 
 use self::{
     pipe::RefusedFile,
-    settings::{EngineField, EngineFile, EngineSettings, EngineValue},
+    settings::{EngineField, EngineFile, EngineSettings, EngineValue, WidgetRule},
     support::Support,
 };
 use super::{
@@ -182,14 +182,14 @@ fn hand_over(control: &Control, way: Handover) -> Applied {
     }
 }
 
-fn way_of(engine: &Engine, changes: &[(EngineField, Option<EngineValue>)]) -> Handover {
+/// `settings` are those after the changes.
+fn way_of(engine: &Engine, settings: &EngineSettings, changes: &[(EngineField, Option<EngineValue>)]) -> Handover {
     let file = |field: EngineField| field.file(engine.backend);
     if changes.iter().all(|(field, _)| file(*field) == Some(EngineFile::Addon)) {
         return Handover::NextStart;
     }
-    let of_movement = |(field, value): &(EngineField, Option<EngineValue>)| {
-        let value = value.clone().unwrap_or_else(|| field.default_value());
-        Some((*field, field.movement_option(&value)?))
+    let of_movement = |(field, _): &(EngineField, Option<EngineValue>)| {
+        Some((*field, field.movement_option(&settings.get(*field))?))
     };
     if let Some(changes) = changes.iter().map(of_movement).collect::<Option<Vec<_>>>() {
         return Handover::Movement(changes);
@@ -217,8 +217,27 @@ fn set_in(
     changes: &[(EngineField, Option<EngineValue>)],
 ) -> Result<Saved<EngineSettings>> {
     settings::write(engine, changes)?;
-    let applied = hand_over(control, way_of(engine, changes));
-    Ok(Saved { settings: settings::read(engine), applied })
+    let settings = settings::read(engine);
+    let applied = hand_over(control, way_of(engine, &settings, changes));
+    Ok(Saved { settings, applied })
+}
+
+/// Changes what single controls of the game's interface do. `None` leaves one to its group.
+pub fn set_widgets(game_id: &str, rules: &[(String, Option<WidgetRule>)]) -> Result<Saved<EngineSettings>> {
+    let engine = Engine::required(game_id)?;
+    settings::write_widgets(&engine, rules)?;
+    Ok(Saved { settings: settings::read(&engine), applied: reread(&engine, EngineFile::Game) })
+}
+
+/// Has a running game read a file again that is as it was, which ends the pause after a crash.
+pub fn retry_game(game_id: &str) -> Result<Applied> {
+    let engine = Engine::required(game_id)?;
+    settings::touch(&engine, EngineFile::Game)?;
+    Ok(reread(&engine, EngineFile::Game))
+}
+
+fn reread(engine: &Engine, file: EngineFile) -> Applied {
+    hand_over(&engine.control(), Handover::Settings(vec![file.name()]))
 }
 
 pub fn set_camera(game_id: &str, changes: &[(CameraField, CameraValue)]) -> Result<Saved<CameraSettings>> {
@@ -254,7 +273,7 @@ fn place_in(engine: &Engine, control: &Control, moves: &[(u32, Option<Spot>)]) -
 
 /// Has a running game list the works again, with the faces that are written down beside them.
 pub(crate) fn reload_works(engine: &Engine) -> Applied {
-    hand_over(&engine.control(), Handover::Settings(vec![EngineFile::Stage.name()]))
+    reread(engine, EngineFile::Stage)
 }
 
 /// Has a running game read the files again after something beside the settings changed.
@@ -277,11 +296,20 @@ pub(super) mod tests {
 
     /// An engine that can do everything.
     pub fn newest(root: &Path) -> Engine {
-        let names = ["XXMI.Control.", "mira-match.ini", "mira-camera.ini", "mira-display.ini", "mira-video.ini", "mira-media.ini"];
+        let names = [
+            "XXMI.Control.",
+            "mira-match.ini",
+            "mira-camera.ini",
+            "mira-display.ini",
+            "mira-video.ini",
+            "mira-media.ini",
+            "mira-game.ini",
+        ];
         let entries = EngineField::ALL.iter().filter_map(|field| field.addon_key());
         let wide = names.into_iter().chain(entries).flat_map(|name| name.encode_utf16().chain([0])).flat_map(u16::to_le_bytes);
         let runtime = root.join("engine.dll");
-        std::fs::write(&runtime, wide.chain(*b"mira-rigs\0place_turn_left\0").collect::<Vec<u8>>()).unwrap();
+        let later = b"mira-rigs\0place_turn_left\0guess_faces\0take_input\0outline_width\0mip chains\0hitches\0missing_pack\0";
+        std::fs::write(&runtime, wide.chain(later.iter().copied()).collect::<Vec<u8>>()).unwrap();
         Engine { runtime: Some(runtime), ..engine(root) }
     }
 
@@ -306,6 +334,7 @@ pub(super) mod tests {
         let options = ["motion option volume 0.35", "motion option cloth stable", "motion option squad off"];
         assert_eq!(sent(&volume), (options.map(String::from).into(), done.clone()));
         assert_eq!(sent(&[(Stage, Some(false.into()))]), (vec!["motion off".into()], done.clone()));
+        assert_eq!(sent(&[(Speed, Some(1.5.into())), (AudioOffset, None)]).0, ["motion option speed 1.5", "motion option audio_offset 0"]);
         // A key is only read with everything else.
         assert_eq!(sent(&[(PlayKey, Some(EngineValue::Key(Some("VK_F6".into()))))]).0, ["status", "reload"]);
         assert_eq!(sent(&[(MenuOnly, Some(true.into()))]).0, ["reload"]);
@@ -330,6 +359,7 @@ pub(super) mod tests {
         // Only what changed is named, once.
         let changes = [(HideUid, None), (HideOutlines, Some(true.into())), (Budget, Some(false.into()))];
         assert_eq!(sent(&changes), (vec!["status".into(), "settings display video".into()], done.clone()));
+        assert_eq!(sent(&[(OutlineWidth, Some(0.5.into())), (Bloom, Some("off".into()))]).0, ["status", "settings display game"]);
         assert_eq!(sent(&[(Videos, Some(false.into()))]).0, ["status", "settings media", "reload"]);
         assert!(sent(&[(Remap, Some(false.into()))]).1.note.is_some(), "a build without that part");
         let camera = hand_over(&control, Handover::Settings(vec![camera::FILE]));

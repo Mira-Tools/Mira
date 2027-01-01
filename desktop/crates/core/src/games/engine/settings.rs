@@ -1,6 +1,7 @@
 //! What a player can set of the engine, in the files it reads beside `d3dx.ini`: the picture, movements and where the
-//! dancers stand, video memory, sounds, matches and its own keys. They can be changed with and without the game. An entry a file leaves out has the engine's default, so
-//! a new file holds only what was set. The camera has rules of its own (`camera`).
+//! dancers stand, video memory, sounds, matches, its own keys and how Wuthering Waves itself looks. They can be changed
+//! with and without the game. An entry a file leaves out has the engine's default, so a new file holds only what was set.
+//! The camera has rules of its own (`camera`).
 //!
 //! The add-on for Direct3D 12 had switches for some of this before. There they stay in its own file, `wwmi_dx12.ini`,
 //! under the same setting here, beside a few that it alone has, and what it does by itself is no setting at all.
@@ -11,7 +12,7 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use super::{Backend, Engine};
+use super::{Backend, Engine, support::Support};
 use crate::{
     games::{
         ini_file::{Dialect, Entry, Ini, Wins},
@@ -35,18 +36,27 @@ pub enum EngineFile {
     Options,
     Video,
     Media,
+    /// What the game itself shows, through its objects. Only in Wuthering Waves.
+    Game,
     /// The add-on's for Direct3D 12.
     Addon,
 }
 
 const ADDON_SECTION: &str = "wwmi-dx12";
 const STAGE_SECTION: &str = "stage";
+const HUD_SECTION: &str = "hud";
+/// Before the id of a single control of the game's interface.
+const WIDGET: &str = "widget:";
+/// The engine keeps no more rules for controls.
+const MOST_WIDGETS: usize = 200;
+/// Leaves something of the game as the game has it, like no entry at all.
+const GAME: &str = "game";
 /// The engine has a place for no more.
 const MOST_DANCERS: u32 = 8;
 
 impl EngineFile {
-    pub const ALL: [Self; 7] =
-        [Self::Display, Self::Stage, Self::Match, Self::Options, Self::Video, Self::Media, Self::Addon];
+    pub const ALL: [Self; 8] =
+        [Self::Display, Self::Stage, Self::Match, Self::Options, Self::Video, Self::Media, Self::Game, Self::Addon];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -56,13 +66,14 @@ impl EngineFile {
             Self::Options => "mira-options.ini",
             Self::Video => "mira-video.ini",
             Self::Media => "mira-media.ini",
+            Self::Game => "mira-game.ini",
             Self::Addon => "wwmi_dx12.ini",
         }
     }
 
-    /// The engine refuses the file for a line it does not know.
+    /// The engine refuses the file for a line it does not know, or the section that has it.
     const fn is_strict(self) -> bool {
-        matches!(self, Self::Display | Self::Stage)
+        matches!(self, Self::Display | Self::Stage | Self::Game)
     }
 
     /// Windows reads it: by the first entry, and a switch as a number.
@@ -80,6 +91,11 @@ impl EngineFile {
         Dialect { wins, trailing_comments: false, max_bytes, texts: TEXTS }
     }
 
+    /// The one of the game has comments behind its values, and colours that begin with a `#`.
+    fn reading(self, ini: Ini) -> Ini {
+        if self == Self::Game { ini.spaced_comments() } else { ini }
+    }
+
     fn path(self, engine: &Engine) -> Option<PathBuf> {
         if self == Self::Addon { engine.addon.clone() } else { Some(engine.root.join(self.name())) }
     }
@@ -87,7 +103,8 @@ impl EngineFile {
     fn read(self, engine: &Engine) -> Result<Option<Loaded>> {
         let Some(path) = self.path(engine) else { return Ok(None) };
         if self != Self::Addon {
-            return Ok(Ini::read(&path, self.dialect())?.map(|ini| Loaded { ini, encoding: IniFile::default() }));
+            let ini = Ini::read(&path, self.dialect())?;
+            return Ok(ini.map(|ini| Loaded { ini: self.reading(ini), encoding: IniFile::default() }));
         }
         let broken = |reason: &str| Error::msg(t!(format!("{TEXTS}.{reason}"), file = self.name()));
         let bytes = match fs::read(&path) {
@@ -109,7 +126,7 @@ impl Loaded {
     fn new(file: EngineFile) -> Self {
         // Windows reads paths and names outside the system's code page only from UTF-16.
         let wide = (file == EngineFile::Addon).then(|| IniFile::decode(Some(&[0xff, 0xfe])).unwrap_or_default());
-        Self { ini: Ini::new(file.dialect()), encoding: wide.unwrap_or_default() }
+        Self { ini: file.reading(Ini::new(file.dialect())), encoding: wide.unwrap_or_default() }
     }
 
     fn write(&self, file: EngineFile, path: &Path) -> Result<()> {
@@ -128,6 +145,12 @@ impl Loaded {
 enum Kind {
     Switch(bool),
     Number { low: f64, high: f64, default: f64 },
+    /// A factor, 1 at first, that the file has in percent.
+    Percent { low: f64, high: f64 },
+    /// The game's own at first. Otherwise a number, and `off` where that is something else than none.
+    Own { low: f64, high: f64, off: bool },
+    /// The game's own at first, or `#rrggbb`.
+    Colour,
     /// A number, or `off` at first.
     Limit { low: f64, high: f64 },
     /// The first is the default.
@@ -172,6 +195,11 @@ macro_rules! fields {
         impl EngineField {
             pub const ALL: &'static [Self] = &[$(Self::$name),*];
 
+            /// Section and entry together, for a file whose sections have entries of the same name.
+            const fn path(self) -> &'static str {
+                match self { $(Self::$name => concat!($section, ".", $key)),* }
+            }
+
             const fn entry(self) -> (EngineFile, &'static str, &'static str, Kind, Addon) {
                 match self { $(Self::$name => (EngineFile::$file, $section, $key, $kind, $addon)),* }
             }
@@ -179,7 +207,18 @@ macro_rules! fields {
     };
 }
 
-use Kind::{Key, Limit, Number, Switch, Words};
+use Kind::{Colour, Key, Limit, Number, Own, Percent, Switch, Words};
+
+/// An effect of the game's, which a number makes weaker or stronger.
+const fn up_to(high: f64) -> Kind {
+    Own { low: 0., high, off: true }
+}
+
+const fn between(low: f64, high: f64) -> Kind {
+    Own { low, high, off: false }
+}
+
+const OR_OFF: Kind = Words(&[GAME, OFF]);
 
 /// One key, without modifiers.
 const PLAIN: Kind = Key { chord: false };
@@ -202,7 +241,7 @@ fields! {
     HudKey Display "hide" "hud_key" Key { chord: true }, Addon::Key("hud_key");
     CharacterLights Display "light" "characters" Switch(false), Addon::Flag("char_lights", false);
     LightBrightness Display "light" "brightness" Number { low: 0., high: 10., default: 1. }, Addon::Percent("char_lights_strength", 0., 300.);
-    OutlineWidth Addon "" "outline_width" Number { low: 0.25, high: 3., default: 1. }, Addon::Percent("outline_width", 25., 300.);
+    OutlineWidth Display "outlines" "width" Percent { low: 0.25, high: 3. }, Addon::Percent("outline_width", 25., 300.);
     /// Mods without a mesh stay while the game traces rays.
     RayTracedMods Addon "" "rt_textures" Switch(false), Addon::Flag("rt_textures", false);
 
@@ -212,12 +251,24 @@ fields! {
     Camera Stage "stage" "camera" Switch(true), Addon::None;
     Music Stage "stage" "music" Switch(true), Addon::None;
     Volume Stage "stage" "volume" Number { low: 0., high: 1., default: 0.6 }, Addon::None;
+    /// What is left of the game's own sound while the music of a performance plays.
+    GameVolume Stage "stage" "game_volume" Number { low: 0., high: 1., default: 0.25 }, Addon::None;
+    Speed Stage "stage" "speed" Number { low: 0.25, high: 2., default: 1. }, Addon::None;
+    /// Milliseconds the dance waits for a sound that reaches the player late.
+    AudioOffset Stage "stage" "audio_offset" Number { low: -2000., high: 2000., default: 0. }, Addon::None;
+    Stride Stage "stage" "stride" Number { low: 0., high: 2., default: 1. }, Addon::None;
+    Spacing Stage "stage" "spacing" Number { low: 0.25, high: 4., default: 1. }, Addon::None;
+    /// Seconds from one pose to the next where a performance jumps.
+    Blend Stage "stage" "blend" Number { low: 0., high: 2., default: 0.25 }, Addon::None;
     /// A motion for one is danced by everybody on screen.
     Squad Stage "stage" "squad" Switch(false), Addon::None;
     StopOnMove Stage "stage" "stop_on_move" Switch(true), Addon::None;
-    Cloth Stage "stage" "cloth" Words(&["live", "stable", "frozen"]), Addon::None;
+    /// Without an entry `swing` in a build that has it, and `live` before.
+    Cloth Stage "stage" "cloth" Words(&["swing", "live", "stable", "frozen"]), Addon::None;
     Legs Stage "stage" "legs" Switch(true), Addon::None;
     Faces Stage "stage" "faces" Switch(true), Addon::None;
+    /// Finds out by itself which shape keys show which expression.
+    GuessFaces Stage "stage" "guess_faces" Switch(true), Addon::None;
     /// Seconds.
     Fade Stage "stage" "fade" Number { low: 0., high: 5., default: 0.4 }, Addon::None;
     CameraDistance Stage "stage" "camera_distance" Number { low: 0.25, high: 4., default: 1. }, Addon::None;
@@ -251,6 +302,10 @@ fields! {
     /// Megabytes.
     CardLimit Video "VideoMemory" "card_limit" Limit { low: 512., high: 131_072. }, Addon::None;
     TextureSize Video "VideoMemory" "texture_max_size" Words(&["off", "4096", "2048", "1024"]), Addon::Words("tex_max_size", &SIZES);
+    /// The smaller levels a texture lacks are made on the card.
+    AllMips Video "VideoMemory" "mips" Switch(false), Addon::Flag("tex_mips", false);
+    /// Textures whose files are the same are in memory once.
+    ShareTextures Addon "" "tex_share" Switch(true), Addon::Flag("tex_share", true);
     FollowDistance Addon "" "tex_distance" Switch(false), Addon::Flag("tex_distance", false);
     LoadBehind Video "VideoMemory" "background_load" Switch(false), Addon::Flag("tex_background", true);
 
@@ -267,9 +322,72 @@ fields! {
     /// Mods are switched from here alone.
     MenuOnly Options "mira" "menu_only" Switch(false), Addon::None;
     ControlPipe Options "mira" "control_pipe" Switch(true), Addon::None;
+
+    /// The engine may read and change objects of the game. Nothing below works without it.
+    GameObjects Game "game" "objects" Switch(false), Addon::None;
+
+    MotionBlur Game "picture" "motion_blur" up_to(1.), Addon::None;
+    RadialBlur Game "picture" "radial_blur" up_to(1.), Addon::None;
+    Vignette Game "picture" "vignette" up_to(1.), Addon::None;
+    Aberration Game "picture" "chromatic_aberration" up_to(5.), Addon::None;
+    LensFlare Game "picture" "lens_flare" up_to(8.), Addon::None;
+    Bloom Game "picture" "bloom" up_to(8.), Addon::None;
+    DepthOfField Game "picture" "depth_of_field" OR_OFF, Addon::None;
+    FilmGrain Game "picture" "film_grain" up_to(1.), Addon::None;
+    AllFog Game "picture" "fog" OR_OFF, Addon::None;
+    /// Only console variables, for when nothing else has an effect.
+    PictureBy Game "picture" "by" Words(&[GAME, "console"]), Addon::None;
+
+    WeatherLook Game "weather" "look" Words(&[GAME, "clear", "dusk", "night", "overcast", "mist"]), Addon::None;
+    WeatherAmount Game "weather" "amount" Number { low: 0., high: 1., default: 1. }, Addon::None;
+    /// Seconds.
+    WeatherBlend Game "weather" "blend" Number { low: 0., high: 30., default: 3. }, Addon::None;
+    Sun Game "weather" "sun" up_to(10.), Addon::None;
+    SunColour Game "weather" "sun_colour" Colour, Addon::None;
+    SunHeight Game "weather" "sun_height" between(-10., 90.), Addon::None;
+    SunTurn Game "weather" "sun_turn" between(-360., 360.), Addon::None;
+    Sky Game "weather" "sky" up_to(10.), Addon::None;
+    Fog Game "weather" "fog" up_to(50.), Addon::None;
+    FogColour Game "weather" "fog_colour" Colour, Addon::None;
+    FogStart Game "weather" "fog_start" between(0., 5000.), Addon::None;
+    Haze Game "weather" "haze" up_to(20.), Addon::None;
+    Clouds Game "weather" "clouds" OR_OFF, Addon::None;
+    /// Stops.
+    Brightness Game "weather" "brightness" between(-4., 4.), Addon::None;
+    /// Kelvin.
+    Warmth Game "weather" "warmth" between(1500., 15_000.), Addon::None;
+    Saturation Game "weather" "saturation" up_to(2.), Addon::None;
+    Rain Game "weather" "rain" up_to(1.), Addon::None;
+    Snow Game "weather" "snow" up_to(1.), Addon::None;
+    Wetness Game "weather" "wetness" up_to(1.), Addon::None;
+
+    /// Percent of the effects that are shown, here and for the interface.
+    OwnEffects Game "effects" "own" up_to(100.), Addon::None;
+    SceneryEffects Game "effects" "scenery" up_to(100.), Addon::None;
+
+    HudAll Game "hud" "all" up_to(100.), Addon::None;
+    Minimap Game "hud" "minimap" up_to(100.), Addon::None;
+    Quests Game "hud" "quests" up_to(100.), Addon::None;
+    Chat Game "hud" "chat" up_to(100.), Addon::None;
+    Team Game "hud" "team" up_to(100.), Addon::None;
+    Hints Game "hud" "hints" up_to(100.), Addon::None;
+    Damage Game "hud" "damage" up_to(100.), Addon::None;
+
+    VoiceLanguage Game "voice" "language" Words(&[GAME, "zh", "en", "ja", "ko"]), Addon::None;
+    /// Plays a line of a voice after a change.
+    VoiceConfirm Game "voice" "confirm" Switch(true), Addon::None;
+
+    /// Characters stay whole near the camera, as with `no_fade` of the camera, which needs no objects of the game. This one
+    /// is for those who write the file.
+    CloseUp Game "closeup" "fade" Words(&[GAME, OFF, "always"]), Addon::None;
 }
 
 const OFF: &str = "off";
+
+/// `#rrggbb`.
+fn is_colour(text: &str) -> bool {
+    text.strip_prefix('#').is_some_and(|digits| digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -324,9 +442,23 @@ impl EngineField {
         self == Self::DragKey || self.entry().2.starts_with("place_")
     }
 
+    /// It came with the pace, the steps and the hair of performances, which is later still.
+    pub(super) const fn needs_pace(self) -> bool {
+        matches!(
+            self,
+            Self::GameVolume | Self::Speed | Self::AudioOffset | Self::Stride | Self::Spacing | Self::Blend | Self::GuessFaces
+        )
+    }
+
     /// The name in the engine's file.
     pub const fn key(self) -> &'static str {
         self.entry().2
+    }
+
+    /// The section it is in, for an entry of this file.
+    pub(super) fn section(self, file: EngineFile) -> Option<&'static str> {
+        let (own, section, ..) = self.entry();
+        (own == file).then_some(section)
     }
 
     /// The name of its text: the one in the file, unless another entry has it as well.
@@ -334,6 +466,9 @@ impl EngineField {
         match self {
             Self::Sounds => "sounds",
             Self::Videos => "videos",
+            Self::OutlineWidth => "outline_width",
+            Self::AllMips => "all_mips",
+            _ if matches!(self.entry().0, EngineFile::Game) => self.path(),
             _ => self.key(),
         }
     }
@@ -351,6 +486,19 @@ impl EngineField {
         matches!(self.entry().3, Key { .. })
     }
 
+    /// The smallest and the largest number it takes in the engine's file.
+    pub const fn range(self) -> Option<[f64; 2]> {
+        match self.entry().3 {
+            Number { low, high, .. } | Percent { low, high } | Own { low, high, .. } | Limit { low, high } => Some([low, high]),
+            _ => None,
+        }
+    }
+
+    /// Something of the game that can also be taken away as a whole.
+    pub const fn turns_off(self) -> bool {
+        matches!(self.entry().3, Own { off: true, .. })
+    }
+
     /// Whether the key can be pressed with others.
     pub(super) fn takes_modifiers(self, backend: Backend) -> bool {
         self.file(backend) != Some(EngineFile::Addon) && self.entry().3 == Key { chord: true }
@@ -360,7 +508,9 @@ impl EngineField {
         match self.entry().3 {
             Switch(on) => on.into(),
             Number { default, .. } => default.into(),
+            Percent { .. } => 1.0.into(),
             Words(words) => words[0].into(),
+            Own { .. } | Colour => GAME.into(),
             Limit { .. } => OFF.into(),
             Key { .. } => EngineValue::Key(None),
         }
@@ -384,6 +534,13 @@ impl EngineField {
                 _ => None,
             },
             Number { low, high, .. } => text.parse().ok().filter(|value| (low..=high).contains(value)).map(EngineValue::Number),
+            Percent { low, high } => {
+                let factor = text.parse::<f64>().ok()? / 100.;
+                (low..=high).contains(&factor).then(|| factor.into())
+            }
+            Own { off: true, .. } if text.eq_ignore_ascii_case(OFF) => Some(OFF.into()),
+            Own { low, high, .. } => text.parse().ok().filter(|value| (low..=high).contains(value)).map(EngineValue::Number),
+            Colour => is_colour(text).then(|| text.to_ascii_lowercase().as_str().into()),
             Words(words) => words.iter().find(|word| word.eq_ignore_ascii_case(text)).map(|word| (*word).into()),
             Limit { .. } if text.eq_ignore_ascii_case(OFF) || text == "0" => Some(OFF.into()),
             // A smaller one than is offered here still counts.
@@ -400,7 +557,12 @@ impl EngineField {
                 u8::from(*on).to_string()
             }
             (Switch(_), EngineValue::Switch(on)) => if *on { "on" } else { OFF }.to_owned(),
-            (Number { low, high, .. }, EngineValue::Number(number)) if (low..=high).contains(number) => number_text(*number),
+            (Number { low, high, .. } | Own { low, high, .. }, EngineValue::Number(number)) if (low..=high).contains(number) => {
+                number_text(*number)
+            }
+            (Percent { low, high }, EngineValue::Number(number)) if (low..=high).contains(number) => number_text(number * 100.),
+            (Own { off: true, .. }, EngineValue::Word(word)) if word == OFF => word.clone(),
+            (Colour, EngineValue::Word(word)) if is_colour(word) => word.to_ascii_lowercase(),
             (Words(words), EngineValue::Word(word)) if words.contains(&word.as_str()) => word.clone(),
             (Limit { .. }, EngineValue::Word(word)) if word == OFF => word.clone(),
             (Limit { low, high }, EngineValue::Number(number)) if (low..=high).contains(number) => number_text(number.round()),
@@ -458,7 +620,41 @@ fn is_key_text(text: &str) -> bool {
     !text.trim().is_empty() && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b' '))
 }
 
-/// A line the engine cannot use. In a strict file it makes the whole of it void.
+/// What a single control of the game's interface does whatever group it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WidgetRule {
+    /// It stays when its group goes.
+    Show,
+    /// Percent of its opacity, 0 to hide it.
+    Opacity(f64),
+}
+
+impl WidgetRule {
+    fn parse(text: &str) -> Option<Self> {
+        match text.to_ascii_lowercase().as_str() {
+            "show" => Some(Self::Show),
+            OFF => Some(Self::Opacity(0.)),
+            text => text.parse().ok().filter(|percent| (0.0..=100.).contains(percent)).map(Self::Opacity),
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            Self::Show => "show".into(),
+            Self::Opacity(percent) if percent < 0.5 => OFF.into(),
+            Self::Opacity(percent) => number_text(percent.min(100.).round()),
+        }
+    }
+}
+
+/// The control an entry of the interface is about.
+fn widget_of(key: &str) -> Option<&str> {
+    let is_one = key.get(..WIDGET.len()).is_some_and(|start| start.eq_ignore_ascii_case(WIDGET));
+    is_one.then(|| key[WIDGET.len()..].trim()).filter(|id| !id.is_empty())
+}
+
+/// A line the engine cannot use. In a strict file it makes the whole of it void, or the section it is in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineProblem {
@@ -482,6 +678,10 @@ pub struct EngineSettings {
     protected: BTreeMap<EngineFile, String>,
     /// Who was put elsewhere for every performance.
     pub places: Vec<Placed>,
+    /// Single controls of the game's interface, by their ids.
+    pub widgets: BTreeMap<String, WidgetRule>,
+    /// Hair and clothes swing on springs of the engine's own unless the file says otherwise.
+    swings: bool,
     pub problems: Vec<EngineProblem>,
 }
 
@@ -503,6 +703,7 @@ impl EngineSettings {
         match (field.file(self.backend), field.entry().4) {
             (Some(EngineFile::Addon), Addon::Flag(_, on)) => on.into(),
             (Some(EngineFile::Addon), Addon::Words(_, words)) => words[0].0.into(),
+            _ if field == EngineField::Cloth && !self.swings => "live".into(),
             (Some(file), _) if file != EngineFile::Addon && !self.files.contains(&file) => field.default_without_file(),
             _ => field.default_value(),
         }
@@ -545,6 +746,9 @@ impl EngineSettings {
 
 /// Lines of a strict file beside those the engine knows, and entries that are there twice.
 fn strangers(file: EngineFile, ini: &Ini) -> Vec<EngineProblem> {
+    if file == EngineFile::Game {
+        return strangers_of_game(ini);
+    }
     let problem = |line: usize, text: String| EngineProblem { file, line: line + 1, text, field: None };
     let mut found: Vec<_> = ini.strangers().into_iter().map(|(line, text)| problem(line, text.to_owned())).collect();
     let mut seen = BTreeSet::new();
@@ -566,8 +770,40 @@ fn strangers(file: EngineFile, ini: &Ini) -> Vec<EngineProblem> {
     found
 }
 
+/// The same for what the game itself shows, where the last of two entries counts, and a newer build may have sections
+/// that are not known here.
+fn strangers_of_game(ini: &Ini) -> Vec<EngineProblem> {
+    let file = EngineFile::Game;
+    let problem = |line: usize, text: String| EngineProblem { file, line: line + 1, text, field: None };
+    let mut found: Vec<_> = ini.strangers().into_iter().map(|(line, text)| problem(line, text.to_owned())).collect();
+    let of = |section: &str| {
+        let fields = EngineField::ALL.iter().map(|field| field.entry());
+        fields.filter(move |(own, name, ..)| *own == file && section.eq_ignore_ascii_case(name)).map(|entry| entry.2).collect::<Vec<_>>()
+    };
+    for (section, entries) in ini.sections() {
+        let known = of(section);
+        let is_hud = section.eq_ignore_ascii_case(HUD_SECTION);
+        let is_known = |key: &str| known.iter().any(|own| key.eq_ignore_ascii_case(own)) || is_hud && widget_of(key).is_some();
+        let strange = entries.into_iter().filter(|entry| !known.is_empty() && !is_known(entry.key));
+        found.extend(strange.map(|entry| problem(entry.line, format!("{}={}", entry.key, entry.value))));
+    }
+    found
+}
+
+/// Entries the build is too old for. It would refuse the whole file because of one.
+fn is_too_new(field: EngineField, value: &EngineValue, backend: Backend, support: Support) -> bool {
+    let takes_file = match field.file(backend) {
+        Some(EngineFile::Stage) => support.motion,
+        Some(EngineFile::Display) => support.display,
+        _ => false,
+    };
+    let swings = field == EngineField::Cloth && *value == EngineValue::from("swing");
+    takes_file && (!support.takes(field, backend) || swings && !support.pace)
+}
+
 pub fn read(engine: &Engine) -> EngineSettings {
-    let mut settings = EngineSettings { backend: engine.backend, ..Default::default() };
+    let support = engine.support();
+    let mut settings = EngineSettings { backend: engine.backend, swings: support.pace, ..Default::default() };
     for file in EngineFile::ALL {
         let loaded = match file.read(engine) {
             Ok(Some(loaded)) => loaded,
@@ -594,8 +830,11 @@ pub fn read(engine: &Engine) -> EngineSettings {
                 }
                 continue;
             };
+            if file == EngineFile::Game && entry.value.eq_ignore_ascii_case(GAME) {
+                continue;
+            }
             let value = if file == EngineFile::Addon { field.parse_addon(entry.value) } else { field.parse(entry.value) };
-            match value {
+            match value.filter(|value| !is_too_new(*field, value, engine.backend, support)) {
                 Some(value) => drop(settings.values.insert(*field, value)),
                 None => settings.problems.push(EngineProblem {
                     file,
@@ -620,6 +859,19 @@ pub fn read(engine: &Engine) -> EngineSettings {
                 }
             }
             settings.places.sort_by_key(|placed| placed.dancer);
+        }
+        if file == EngineFile::Game {
+            for entry in loaded.ini.section(HUD_SECTION) {
+                let Some(id) = widget_of(entry.key) else { continue };
+                if entry.value.eq_ignore_ascii_case(GAME) {
+                    settings.widgets.remove(&id.to_ascii_lowercase());
+                } else if let Some(rule) = WidgetRule::parse(entry.value) {
+                    settings.widgets.insert(id.to_ascii_lowercase(), rule);
+                } else {
+                    let text = format!("{}={}", entry.key, entry.value);
+                    settings.problems.push(EngineProblem { file, line: entry.line + 1, text, field: None });
+                }
+            }
         }
         if file.is_strict() && !(file == EngineFile::Display && engine.backend == Backend::Dx12) {
             settings.problems.extend(strangers(file, &loaded.ini));
@@ -672,6 +924,38 @@ pub(super) fn write_places(engine: &Engine, places: &[(u32, Option<Spot>)]) -> R
     loaded.write(file, &path)
 }
 
+/// Writes what single controls of the game's interface do. Nothing leaves one to its group.
+pub(super) fn write_widgets(engine: &Engine, rules: &[(String, Option<WidgetRule>)]) -> Result<()> {
+    let _writing = writing();
+    let file = EngineFile::Game;
+    let mut loaded = match file.read(engine)? {
+        Some(loaded) => loaded,
+        None if rules.iter().all(|(_, rule)| rule.is_none()) => return Ok(()),
+        None => Loaded::new(file),
+    };
+    for (id, rule) in rules {
+        // As the engine writes an id: one word, without what an entry or a comment begins with.
+        let is_id = !id.is_empty() && !id.contains([' ', '\t', '\r', '\n', '=', ';']);
+        ensure!(is_id, t!("desktop.engine.file.invalidValue"));
+        let key = format!("{WIDGET}{id}");
+        match rule {
+            Some(rule) => loaded.ini.set(HUD_SECTION, &key, &rule.text()),
+            None => loaded.ini.remove(HUD_SECTION, &key),
+        }
+    }
+    let count = loaded.ini.section(HUD_SECTION).iter().filter(|entry| widget_of(entry.key).is_some()).count();
+    ensure!(count <= MOST_WIDGETS, t!("desktop.engine.game.widgets.tooMany", count = MOST_WIDGETS));
+    let path = file.path(engine).ok_or_else(|| Error::msg(t!("desktop.engine.notes.gameMissing")))?;
+    loaded.write(file, &path)
+}
+
+/// The same file once more. The engine leaves the game's objects alone after a crash until it is saved again.
+pub(super) fn touch(engine: &Engine, file: EngineFile) -> Result<()> {
+    let _writing = writing();
+    let (Some(loaded), Some(path)) = (file.read(engine)?, file.path(engine)) else { return Ok(()) };
+    loaded.write(file, &path)
+}
+
 /// The engine reads the two entries of its matches wherever they stand.
 fn anywhere<'a>(ini: &'a Ini, key: &str) -> Option<Entry<'a>> {
     ini.entries().into_iter().rfind(|entry| entry.key == key)
@@ -698,6 +982,8 @@ pub(super) fn write(engine: &Engine, changes: &[(EngineField, Option<EngineValue
         }
         let Some((loaded, _)) = files.get_mut(&file) else { continue };
         let (_, section, key, _, addon) = field.entry();
+        // Leaving something to the game and having no entry for it are the same.
+        let value = value.as_ref().filter(|value| **value != EngineValue::from(GAME));
         let (section, key, text) = match (file, addon.key(), value) {
             (EngineFile::Addon, Some(key), Some(value)) => (ADDON_SECTION, key, field.addon_text(value).ok_or_else(refused)?),
             (EngineFile::Addon, Some(key), None) => (ADDON_SECTION, key, None),
@@ -724,7 +1010,11 @@ pub(super) fn write(engine: &Engine, changes: &[(EngineField, Option<EngineValue
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::engine, EngineField::*, *};
+    use super::{
+        super::tests::{engine, newest},
+        EngineField::*,
+        *,
+    };
 
     #[test]
     fn a_file_holds_what_was_set_and_keeps_the_rest() {
@@ -823,7 +1113,7 @@ mod tests {
     fn nothing_the_engine_refuses_is_written_and_what_it_refuses_is_told() {
         let folder = tempfile::tempdir().unwrap();
         let engine = engine(folder.path());
-        let refused: [(EngineField, EngineValue); 7] = [
+        let refused: [(EngineField, EngineValue); 14] = [
             (LightBrightness, 11.0.into()),
             (Volume, f64::NAN.into()),
             (Cloth, "soft".into()),
@@ -831,6 +1121,13 @@ mod tests {
             (ModsKey, EngineValue::Key(Some("ctrl; x".into()))),
             (ModsKey, EngineValue::Key(Some(" ".into()))),
             (CameraFov, 61.0.into()),
+            (Speed, 0.2.into()),
+            (OutlineWidth, 3.5.into()),
+            (Bloom, 8.5.into()),
+            (Bloom, "none".into()),
+            (SunHeight, "off".into()),
+            (SunColour, "#ff88".into()),
+            (WeatherLook, "storm".into()),
         ];
         for (field, value) in refused {
             assert!(write(&engine, &[(field, Some(value.clone()))]).is_err(), "{field:?} {value:?}");
@@ -843,6 +1140,68 @@ mod tests {
         assert_eq!(found, [(1, None), (3, Some(Loop)), (4, None), (6, None)]);
         fs::write(folder.path().join("mira-stage.ini"), "x\n".repeat(5000)).unwrap();
         assert!(read(&engine).protected(Volume).is_some() && write(&engine, &[(Volume, None)]).is_err());
+    }
+
+    #[test]
+    fn what_a_build_is_too_old_for_is_told_and_can_be_taken_out() {
+        let folder = tempfile::tempdir().unwrap();
+        let newer = newest(folder.path());
+        write(&newer, &[(Stage, Some(true.into())), (Speed, Some(1.25.into())), (OutlineWidth, Some(1.5.into()))]).unwrap();
+        assert!(folder.path().join("mira-display.ini").exists() && read(&newer).problems.is_empty());
+        assert_eq!((read(&newer).word(Cloth).as_str(), read(&newer).number(OutlineWidth)), ("swing", 1.5));
+        write(&newer, &[(Cloth, Some("swing".into()))]).unwrap();
+        let wide: Vec<u8> = "mira-display.ini".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        fs::write(folder.path().join("d3d11.dll"), [wide, b"mira-rigs".to_vec()].concat()).unwrap();
+        let older = Engine { runtime: Some(folder.path().join("d3d11.dll")), ..newer.clone() };
+        let settings = read(&older);
+        let told: Vec<_> = settings.problems.iter().filter_map(|problem| problem.field).collect();
+        assert_eq!(told, [OutlineWidth, Speed, Cloth]);
+        assert_eq!((settings.word(Cloth).as_str(), settings.number(Speed)), ("live", 1.));
+        write(&older, &told.iter().map(|field| (*field, None)).collect::<Vec<_>>()).unwrap();
+        assert!(read(&older).problems.is_empty() && read(&older).is_on(Stage));
+        assert_eq!(read(&newer).word(Cloth), "swing");
+    }
+
+    #[test]
+    fn how_the_game_looks_is_written_as_the_engine_reads_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = newest(folder.path());
+        let file = folder.path().join("mira-game.ini");
+        let changes = [
+            (GameObjects, Some(true.into())),
+            (Bloom, Some("off".into())),
+            (LensFlare, Some(2.5.into())),
+            (WeatherLook, Some("mist".into())),
+            (SunColour, Some("#FF8800".into())),
+            (HudAll, Some("game".into())),
+        ];
+        write(&engine, &changes).unwrap();
+        write_widgets(&engine, &[("wbp_main_c|wbp_map_c".into(), Some(WidgetRule::Show)), ("wbp_x".into(), Some(WidgetRule::Opacity(0.)))]).unwrap();
+        let expected = "[game]\r\nobjects=on\r\n\r\n[picture]\r\nbloom=off\r\nlens_flare=2.5\r\n\r\n[weather]\r\nlook=mist\r\n\
+            sun_colour=#ff8800\r\n\r\n[hud]\r\nwidget:wbp_main_c|wbp_map_c=show\r\nwidget:wbp_x=off\r\n";
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+        let saved = read(&engine);
+        assert!(saved.is_on(GameObjects) && saved.word(Bloom) == "off" && saved.number(LensFlare) == 2.5 && saved.word(Vignette) == "game");
+        assert_eq!((saved.word(SunColour).as_str(), saved.number(WeatherAmount), saved.widgets.len()), ("#ff8800", 1., 2));
+        // Back to the game's own is the same as no entry.
+        write(&engine, &[(Bloom, Some("game".into())), (WeatherLook, None)]).unwrap();
+        write_widgets(&engine, &[("wbp_x".into(), None)]).unwrap();
+        assert!(read(&engine).saved(Bloom).is_none() && read(&engine).word(WeatherLook) == "game");
+        assert_eq!(read(&engine).widgets, BTreeMap::from([("wbp_main_c|wbp_map_c".to_owned(), WidgetRule::Show)]));
+        assert!(write_widgets(&engine, &[("two words".into(), Some(WidgetRule::Show))]).is_err());
+
+        // The names of two sections are the same, a comment needs a blank, and a newer build may have more sections.
+        let own = "[Game]\nobjects = on ; mine\n[picture]\nFog = off\nbloom=12\n[weather]\nfog=2\nsun_colour=#00ff00 ; green\n\
+            glow=1\n[hud]\nwidget:a=50\nwidget:b=loud\nminimap=game\n[guests]\ncount=2\nnonsense\n";
+        fs::write(&file, own).unwrap();
+        let settings = read(&engine);
+        assert!(settings.is_on(GameObjects) && settings.word(AllFog) == "off" && settings.number(Fog) == 2.);
+        assert_eq!((settings.word(SunColour).as_str(), settings.saved(Minimap)), ("#00ff00", None));
+        assert_eq!(settings.widgets, BTreeMap::from([("a".to_owned(), WidgetRule::Opacity(50.))]));
+        let found: Vec<_> = settings.problems.iter().map(|problem| (problem.line, problem.field)).collect();
+        assert_eq!(found, [(5, Some(Bloom)), (9, None), (12, None), (16, None)]);
+        write(&engine, &[(SunColour, Some("#0000ff".into()))]).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), own.replace("#00ff00", "#0000ff"));
     }
 
     #[test]

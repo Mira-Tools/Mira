@@ -28,6 +28,7 @@ pub(in crate::games) struct Ini {
     lines: Vec<String>,
     dialect: Dialect,
     exact: bool,
+    spaced: bool,
 }
 
 /// A line of a section.
@@ -57,6 +58,12 @@ pub(in crate::games) fn without_comment(text: &str) -> &str {
     text[..end.unwrap_or(text.len())].trim()
 }
 
+/// Only a `;` behind a blank starts a comment.
+fn without_spaced_comment(text: &str) -> &str {
+    let end = [" ;", "\t;"].into_iter().filter_map(|mark| text.find(mark)).min();
+    text[..end.unwrap_or(text.len())].trim()
+}
+
 fn parse(line: &str, trailing_comments: bool) -> Line<'_> {
     let line = line.trim_start_matches('\u{feff}').trim();
     if line.starts_with([';', '#']) {
@@ -75,16 +82,23 @@ fn parse(line: &str, trailing_comments: bool) -> Line<'_> {
 
 impl Ini {
     pub fn new(dialect: Dialect) -> Self {
-        Self { lines: Vec::new(), dialect, exact: false }
+        Self { lines: Vec::new(), dialect, exact: false, spaced: false }
     }
 
     pub fn from_text(text: &str, dialect: Dialect) -> Self {
-        Self { lines: text.split('\n').map(str::to_owned).collect(), dialect, exact: false }
+        Self { lines: text.split('\n').map(str::to_owned).collect(), dialect, exact: false, spaced: false }
     }
 
     /// The reader tells entries apart that differ in capitals alone.
     pub fn exact(mut self) -> Self {
         self.exact = true;
+        self
+    }
+
+    /// The reader takes a `;` behind a value for a comment when a blank goes before it, and for a part of the value
+    /// otherwise. The dialect has no trailing comments then.
+    pub fn spaced_comments(mut self) -> Self {
+        self.spaced = true;
         self
     }
 
@@ -116,7 +130,10 @@ impl Ini {
     }
 
     fn parse<'a>(&self, line: &'a str) -> Line<'a> {
-        parse(line, self.dialect.trailing_comments)
+        match parse(line, self.dialect.trailing_comments) {
+            Line::Entry(key, value) if self.spaced => Line::Entry(key, without_spaced_comment(value)),
+            line => line,
+        }
     }
 
     /// Lines that are neither blank, a comment, a section nor an entry, by their number from 0. So is an entry above the
@@ -398,6 +415,12 @@ mod tests {
         assert_eq!(file.strangers(), [(0, "a=0"), (3, "nonsense")]);
         file.set("hide", "uid", "off");
         assert_eq!(file.text(), "a=0\n[hide]\nuid = off\nnonsense\n# fine\n");
+        // A colour and a name may have what starts a comment elsewhere.
+        let text = "[a]\ncolour = #ff8800 ; warm\nx;y=1;2\t; three\n";
+        let mut file = Ini::from_text(text, Dialect { trailing_comments: false, ..with(Wins::Last) }).spaced_comments();
+        assert_eq!((file.get("a", "colour"), file.get("a", "x;y")), (Some("#ff8800"), Some("1;2")));
+        file.set("a", "colour", "#0088ff");
+        assert_eq!(file.text(), text.replace("ff8800", "0088ff"));
     }
 
     #[test]
