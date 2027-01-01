@@ -2713,9 +2713,22 @@
         "pause": "暂停动作",
         "next": "下一个动作",
         "previous": "上一个动作",
-        "lead": "换人领舞"
+        "lead": "换人领舞",
+        "drag": "按住拖动舞者",
+        "place_next": "选择要移动的对象",
+        "place_left": "向左移",
+        "place_right": "向右移",
+        "place_forward": "向前移",
+        "place_back": "向后移",
+        "place_up": "升高",
+        "place_down": "降低",
+        "place_turn_left": "向左转",
+        "place_turn_right": "向右转",
+        "place_reset": "复位"
       },
       "hints": {
+        "drag": "要游戏显示鼠标光标：指向舞者的手、脚、头或身体，按住拖动，松开后恢复",
+        "place_next": "依次选择整个舞台和每位舞者",
         "mods_key": "再次按下或重新加载 Mod 即可恢复",
         "hud_key": "再次按下或按 Esc 恢复",
         "toggle": "开启或关闭自由镜头",
@@ -2727,8 +2740,12 @@
       "idle": {
         "cameraOff": "自由镜头已关闭",
         "groupOff": "对应功能开启后可用",
-        "motionOff": "动作播放已关闭"
+        "motionOff": "动作播放已关闭",
+        "plainOnly": "DX12 模式下只能用单个按键，不带 Ctrl、Alt 或 Shift"
       },
+      "stage": "站位",
+      "stageHint": "播放动作时按住，连续移动舞台或舞者",
+      "mouse": "使用鼠标按键",
       "menuOnly": "只用悬浮窗操作 Mod",
       "menuOnlyHint": "Mod 自带的按键不再响应，改在悬浮窗的「控件」里操作",
       "takenBy": "「{{name}}」优先使用这个键，这里不会响应",

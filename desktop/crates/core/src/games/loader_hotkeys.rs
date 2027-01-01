@@ -14,7 +14,7 @@ use super::{
     definitions::{self, AZUR_PROMILIA, ENDFIELD, SILVER_PALACE, WUTHERING_WAVES},
     endfield::{eff_ini, native_settings},
     engine::{
-        self, Engine,
+        self, Backend, Engine,
         keys::{self as engine_keys, EngineKey, KeyPart, Running},
         settings::{EngineField, EngineValue},
     },
@@ -60,11 +60,12 @@ pub struct Chord {
 pub enum HotkeyGroup {
     #[default]
     Common,
-    /// These four are the engine's.
+    /// These five are the engine's.
     Mods,
     Picture,
     Camera,
     Motion,
+    Stage,
     Debug,
 }
 
@@ -75,6 +76,7 @@ impl From<KeyPart> for HotkeyGroup {
             KeyPart::Picture => Self::Picture,
             KeyPart::Camera => Self::Camera,
             KeyPart::Motion => Self::Motion,
+            KeyPart::Stage => Self::Stage,
         }
     }
 }
@@ -93,6 +95,8 @@ pub struct HotkeyRow {
     pub active: bool,
     /// Why it does nothing now, where it is not for hunting.
     pub idle: Option<String>,
+    /// A button of the mouse can have it, which the recorder does not take.
+    pub takes_mouse: bool,
     /// It can be without a key.
     pub clearable: bool,
     /// It is pressed with Ctrl, Alt or Shift as well.
@@ -110,6 +114,8 @@ pub struct EngineKeys {
     pub menu_only: bool,
     /// Why `mira-options.ini` cannot be changed.
     pub protected: Option<String>,
+    /// The game has a change at once, or with its next start when it does not run.
+    pub applies: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,6 +193,10 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
             ("Backslash", "\\", "BACKSLASH", "VK_OEM_5"),
             ("BracketRight", "]", "RIGHTBRACKET", "VK_OEM_6"),
             ("Quote", "'", "QUOTE", "VK_OEM_7"),
+            // Buttons of the mouse have names in the player's language. No recorder takes them, and EFF has none.
+            ("MouseMiddle", "", "", "VK_MBUTTON"),
+            ("MouseX1", "", "", "VK_XBUTTON1"),
+            ("MouseX2", "", "", "VK_XBUTTON2"),
         ]
         .map(|(code, label, eff, migoto)| key(code, label, eff, migoto)),
     );
@@ -222,7 +232,8 @@ impl Chord {
     /// `Ctrl+Shift+R`, as EFF writes it.
     fn eff_text(&self) -> Result<String> {
         let held = [(self.ctrl, "Ctrl"), (self.shift, "Shift"), (self.alt, "Alt")].into_iter().filter(|item| item.0);
-        Ok(held.map(|item| item.1).chain([self.known()?.eff.as_str()]).collect::<Vec<_>>().join("+"))
+        let key = Some(self.known()?.eff.as_str()).filter(|key| !key.is_empty()).ok_or_else(|| failure("unsupportedKey"))?;
+        Ok(held.map(|item| item.1).chain([key]).collect::<Vec<_>>().join("+"))
     }
 
     fn from_eff(text: &str) -> Option<Self> {
@@ -239,7 +250,7 @@ impl Chord {
                         "GRAVE" => "TILDE",
                         name => name,
                     };
-                    if !chord.key.is_empty() {
+                    if name.is_empty() || !chord.key.is_empty() {
                         return None;
                     }
                     chord.key = find_key(|key| key.eff.eq_ignore_ascii_case(name))?.code.clone();
@@ -303,8 +314,8 @@ fn migoto_label(text: &str) -> String {
         "ALT" | "MENU" => "Alt".to_owned(),
         "SHIFT" => "Shift".to_owned(),
         name => match find_key(|key| bare(&key.migoto) == name) {
-            Some(key) => key.label.clone(),
-            None => {
+            Some(key) if !key.label.is_empty() => key.label.clone(),
+            _ => {
                 let label = hotkey_expression::parse(word).display_label;
                 if label.is_empty() { word.to_owned() } else { label }
             }
@@ -367,6 +378,8 @@ struct MigotoRow {
     group: HotkeyGroup,
 }
 
+const SHOW_ORIGINAL: &str = "showOriginal";
+
 fn migoto_rows() -> Vec<MigotoRow> {
     let row = |id: &str, keys: &[&str], hunting, group| MigotoRow {
         id: id.into(),
@@ -380,7 +393,7 @@ fn migoto_rows() -> Vec<MigotoRow> {
         row("reload", &["hunting/reload_config", "hunting/reload_fixes"], false, Common),
         row("wipe", &["hunting/wipe_user_config"], false, Common),
         row("input", &["input/toggle_input"], false, Common),
-        row("showOriginal", &["hunting/show_original"], true, Common),
+        row(SHOW_ORIGINAL, &["hunting/show_original"], true, Common),
         row("toggleHunting", &["hunting/toggle_hunting"], true, Debug),
         row("analyseFrame", &["hunting/analyse_frame"], true, Debug),
         row("monitorPerformance", &["hunting/monitor_performance"], false, Debug),
@@ -448,6 +461,8 @@ struct State {
     customized: bool,
     /// Set for a key that is not in `d3dx.ini`.
     own: Option<engine_keys::OwnKey>,
+    /// The add-on for Direct3D 12 takes a key alone.
+    plain: bool,
 }
 
 struct MigotoState {
@@ -474,14 +489,20 @@ impl MigotoFiles {
         let bound = |key: &str| base.get(key).is_some() || overrides.get(key).is_some();
         let extra = hunting_keys().into_iter().map(|key| (format!("hunting/{key}"), key)).filter(|(key, _)| bound(key));
         let extra = extra.map(|(key, id)| MigotoRow { id, named: true, keys: vec![key], hunting: true, group: HotkeyGroup::Debug });
+        // The add-on shows the game without Mods by itself, whether or not hunting is on.
+        let is_dx12 = self.engine.as_ref().is_some_and(|engine| engine.backend == Backend::Dx12);
         let rows = migoto_rows().into_iter().chain(extra).map(|row| {
             let default = base.get(&row.keys[0]).unwrap_or_default().to_owned();
+            let text = overrides.get(&row.keys[0]).map_or_else(|| default.clone(), str::to_owned);
+            let plain = is_dx12 && row.id == SHOW_ORIGINAL;
+            let is_plain = Chord::from_migoto(&text).is_some_and(|chord| chord.modifiers() == [false; 3]);
             State {
+                plain,
                 name: row.named.then(|| row.id.clone()),
                 id: row.id,
                 group: row.group,
-                active: !row.hunting || hunting,
-                text: overrides.get(&row.keys[0]).map_or_else(|| default.clone(), str::to_owned),
+                active: if plain { is_plain } else { !row.hunting || hunting },
+                text,
                 default,
                 customized: row.keys.iter().any(|key| overrides.get(key).is_some()),
                 keys: row.keys,
@@ -498,6 +519,7 @@ impl MigotoFiles {
             text: own.text.clone(),
             default: own.default.to_owned(),
             customized: !is_same(&own.text, own.default),
+            plain: !own.takes_modifiers,
             own: Some(own),
         });
         let rows = rows.chain(own);
@@ -551,14 +573,17 @@ impl MigotoFiles {
         // Going back to the standard key can meet another one as well.
         let standard = || Chord::from_migoto(&row.default).filter(|_| row.own.is_some());
         let wanted = chord.cloned().or_else(standard);
-        for other in rows.iter().filter(|other| other.id != id && other.active) {
+        // The engine refuses a file that has a key twice, whether or not it listens to it now.
+        let is_of_stage = |row: &State| matches!(row.group, HotkeyGroup::Motion | HotkeyGroup::Stage);
+        let meets = |other: &&State| other.id != id && (other.active || is_of_stage(row) && is_of_stage(other));
+        for other in rows.iter().filter(meets) {
             if wanted.is_some() && Chord::from_migoto(&other.text) == wanted {
                 let name = other.name.clone().unwrap_or_else(|| t!(format!("settings.hotkeys.rows.{}", other.id)));
                 bail!(t!("backend.hotkeys.conflict", name = name));
             }
         }
+        ensure!(!row.plain || chord.is_none_or(|chord| chord.modifiers() == [false; 3]), failure("plainKey"));
         if let Some(own) = &row.own {
-            ensure!(own.takes_modifiers || chord.is_none_or(|chord| chord.modifiers() == [false; 3]), failure("plainKey"));
             let text = chord.map(Chord::engine_text).transpose()?;
             let text = text.or_else(|| Some(row.default.clone()).filter(|text| !text.is_empty()));
             return self.save_own(own.key, text);
@@ -573,7 +598,21 @@ impl MigotoFiles {
             }
         }
         self.write(&overrides)?;
-        Ok(None)
+        Ok(self.hand_over())
+    }
+
+    /// Has the running game take over a key of `d3dx.ini`. Nothing where the player has to.
+    fn hand_over(&self) -> Option<String> {
+        let engine = self.engine.as_ref().filter(|engine| engine.support().control)?;
+        let control = engine.control();
+        if !control.is_running() {
+            return Some(t!("desktop.engine.saved"));
+        }
+        if !self.is_included() || control.status().is_err() {
+            return None;
+        }
+        let applied = engine::reload(engine);
+        Some(applied.note.unwrap_or_else(|| t!("desktop.engine.applied")))
     }
 
     /// Takes a key of the engine's own away. Those of `d3dx.ini` always have one.
@@ -602,19 +641,22 @@ impl MigotoFiles {
         let engine = options.map(|options| EngineKeys {
             menu_only: options.is_on(EngineField::MenuOnly),
             protected: options.protected(EngineField::MenuOnly).map(str::to_owned),
+            applies: options.is_on(EngineField::ControlPipe) && self.engine.as_ref().is_some_and(|engine| engine.support().control),
         });
         let row = |row: State| {
             let (taken_by, shared_with) = others(&row);
-            let idle = row.own.as_ref().and_then(|own| own.idle);
+            let idle = row.own.as_ref().and_then(|own| own.idle).map(|idle| t!(format!("desktop.engine.keys.idle.{}", idle.name())));
+            let idle = idle.or_else(|| (row.plain && row.own.is_none() && !row.active).then(|| t!("desktop.engine.keys.idle.plainOnly")));
             HotkeyRow {
                 value: migoto_label(&row.text),
                 default_value: migoto_label(&row.default),
                 group: row.group,
                 customized: row.customized,
                 active: row.active,
-                idle: idle.map(|idle| t!(format!("desktop.engine.keys.idle.{}", idle.name()))),
+                idle,
+                takes_mouse: row.own.as_ref().is_some_and(|own| own.key == EngineKey::Setting(EngineField::DragKey)),
                 clearable: row.own.is_some(),
-                takes_modifiers: row.own.as_ref().is_none_or(|own| own.takes_modifiers),
+                takes_modifiers: !row.plain,
                 taken_by,
                 shared_with,
                 id: row.id,
@@ -933,6 +975,28 @@ mod tests {
         assert_eq!(row(&files.status(), "reload").unwrap().value, "F10");
         assert!(!files.overrides.exists());
         assert!(!read(&includer).contains("IncludeHotkeys"), "no include of a missing file is left behind");
+    }
+
+    #[test]
+    fn on_direct3d_12_the_original_shows_without_hunting_and_keys_of_the_stage_stay_distinct() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let d3dx = write(root, "d3dx.ini", "[Hunting]\nhunting = 0\nshow_original = ctrl no_shift no_alt VK_F11\n");
+        let with = |engine| MigotoFiles::new(LoaderEnvironment { root: root.into(), d3dx: d3dx.clone() }, Some(engine));
+        let mut engine = engine::tests::engine(root);
+        assert!(!row(&with(engine.clone()).status(), "showOriginal").unwrap().active);
+        engine.backend = Backend::Dx12;
+        let files = with(engine);
+        let original = |state: &LoaderHotkeys| row(state, "showOriginal").map(|row| (row.active, row.takes_modifiers, row.idle.is_some()));
+        assert_eq!(original(&files.status()), Some((false, false, true)), "only a key alone");
+        assert!(files.set("showOriginal", Some(&chord("F9", "c"))).is_err());
+        files.set("showOriginal", Some(&chord("F9", ""))).unwrap();
+        assert_eq!(original(&files.status()), Some((true, false, false)));
+        // The movements are off, but a key that is there twice would void their file.
+        write(root, "mira-stage.ini", "[stage]\nenabled=off\nplay=F4\npause=VK_XBUTTON1\n");
+        assert!(files.set("mira:next", Some(&chord("F4", ""))).is_err());
+        assert!(files.set("mira:next", Some(&chord("MouseX1", ""))).is_err());
+        assert!(!row(&files.status(), "mira:pause").unwrap().value.contains("VK"));
     }
 
     #[test]

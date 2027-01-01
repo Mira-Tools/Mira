@@ -31,6 +31,8 @@ pub enum KeyPart {
     Picture,
     Camera,
     Motion,
+    /// Where the dancers stand.
+    Stage,
 }
 
 /// Why a key does nothing now.
@@ -80,6 +82,18 @@ impl EngineKey {
 
 const MOTION: [EngineField; 5] =
     [EngineField::PlayKey, EngineField::PauseKey, EngineField::PreviousKey, EngineField::NextKey, EngineField::LeadKey];
+const STAGE: [EngineField; 10] = [
+    EngineField::PlaceNextKey,
+    EngineField::PlaceLeftKey,
+    EngineField::PlaceRightKey,
+    EngineField::PlaceForwardKey,
+    EngineField::PlaceBackKey,
+    EngineField::PlaceUpKey,
+    EngineField::PlaceDownKey,
+    EngineField::PlaceTurnLeftKey,
+    EngineField::PlaceTurnRightKey,
+    EngineField::PlaceResetKey,
+];
 
 fn of_settings(settings: &EngineSettings, field: EngineField, part: KeyPart, idle: Option<Idle>) -> OwnKey {
     OwnKey {
@@ -121,6 +135,11 @@ pub fn own(engine: &Engine, in_wuwa: bool) -> Vec<OwnKey> {
     }));
     let off = (!settings.is_on(EngineField::Stage)).then_some(Idle::MotionOff);
     keys.extend(MOTION.map(|field| of_settings(&settings, field, KeyPart::Motion, off)));
+    // An older build would refuse the whole file for one of these.
+    if engine.support().places {
+        keys.push(of_settings(&settings, EngineField::DragKey, KeyPart::Motion, off));
+        keys.extend(STAGE.map(|field| of_settings(&settings, field, KeyPart::Stage, off)));
+    }
     keys
 }
 
@@ -221,6 +240,11 @@ mod tests {
         assert_eq!((key("mira:play").idle, key("mira:play").text.as_str()), (Some(Idle::MotionOff), ""));
         assert!(keys.iter().all(|key| !key.label.contains('.')), "{keys:?}");
         assert_eq!(own(&engine, false).len(), 1);
+        assert!(!keys.iter().any(|key| key.part == KeyPart::Stage || key.key == EngineKey::Setting(EngineField::DragKey)));
+        write(folder.path(), "d3d11.dll", "place_turn_left");
+        let engine = Engine { runtime: Some(folder.path().join("d3d11.dll")), ..engine };
+        let keys = own(&engine, true);
+        assert_eq!(keys.iter().filter(|key| key.part == KeyPart::Stage && !key.label.contains('.')).count(), STAGE.len());
     }
 
     #[test]

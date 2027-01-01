@@ -57,6 +57,7 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.hotkeys.rows.input",
                 "desktop.engine.keys.names.mods_key",
                 "desktop.engine.keys.menuOnly",
+                "desktop.engine.keys.stage",
                 "desktop.engine.binds.title",
             ],
         ),

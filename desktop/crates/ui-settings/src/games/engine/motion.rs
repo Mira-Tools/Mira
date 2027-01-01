@@ -470,7 +470,14 @@ impl MotionPage {
 
     fn settings(&self, rows: &Rows<Engine>, held: &Held, cx: &mut Context<Self>) -> SettingGroup {
         let settings = &held.settings;
-        let keys = [EngineField::PlayKey, EngineField::PauseKey, EngineField::PreviousKey, EngineField::NextKey, EngineField::LeadKey];
+        let keys = [
+            EngineField::PlayKey,
+            EngineField::PauseKey,
+            EngineField::PreviousKey,
+            EngineField::NextKey,
+            EngineField::LeadKey,
+            EngineField::DragKey,
+        ];
         let shown = keys.into_iter().filter_map(|field| {
             let key = settings.key(field)?;
             let name = div().flex().items_center().gap(px(6.)).text_size(text::SMALL);

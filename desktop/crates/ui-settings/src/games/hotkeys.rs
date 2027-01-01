@@ -2,6 +2,7 @@
 //! the player's own for Mods.
 
 use qaqr_core::{
+    api::engine,
     api::games::{self, Chord as LoaderChord, GameInfo, HotkeyGroup, HotkeyLoader, HotkeyRow, LoaderHotkeys},
     i18n, task,
 };
@@ -43,6 +44,9 @@ const ENGINE: [(HotkeyGroup, &str); 4] = [
     (HotkeyGroup::Motion, "motion"),
 ];
 
+/// Buttons of the mouse the game leaves free, with their names in the engine.
+const MOUSE: [(&str, &str); 3] = [("MouseX1", "VK_XBUTTON1"), ("MouseX2", "VK_XBUTTON2"), ("MouseMiddle", "VK_MBUTTON")];
+
 fn hint(loader: HotkeyLoader, row: &HotkeyRow) -> Option<String> {
     // `mira:mods_key` and `camera:toggle` are the engine's.
     if let Some((_, name)) = row.id.split_once(':') {
@@ -50,7 +54,7 @@ fn hint(loader: HotkeyLoader, row: &HotkeyRow) -> Option<String> {
         return row.idle.clone().or_else(|| i18n::exists(&hint).then(|| t!(hint)));
     }
     if !row.active {
-        return Some(t!("settings.hotkeys.huntingOnly"));
+        return Some(row.idle.clone().unwrap_or_else(|| t!("settings.hotkeys.huntingOnly")));
     }
     let loader = if loader == HotkeyLoader::Eff { "eff" } else { "xxmi" };
     let key = format!("settings.hotkeys.hints.{loader}.{}", row.id);
@@ -126,7 +130,11 @@ impl LoaderHotkeysPage {
         if restores {
             capture = capture.on_restore(handler(cx, move |page, _, cx| page.save(restored.clone(), None, cx)));
         }
-        let mut setting = SettingRow::new(SharedString::from(row.id.clone()), title(row)).control(capture);
+        let mut setting = SettingRow::new(SharedString::from(row.id.clone()), title(row));
+        if row.takes_mouse {
+            setting = setting.control(self.mouse_button(row, cx));
+        }
+        let mut setting = setting.control(capture);
         if let Some(hint) = hint(self.loader, row) {
             setting = setting.description(hint);
         }
@@ -143,9 +151,35 @@ impl LoaderHotkeysPage {
     }
 }
 
+impl LoaderHotkeysPage {
+    /// The recorder takes keys alone.
+    fn mouse_button(&self, row: &HotkeyRow, cx: &mut Context<Self>) -> IconButton {
+        let (page, id) = (cx.weak_entity(), row.id.clone());
+        let button = IconButton::new("mouse-button", Lucide::Mouse, t!("desktop.engine.keys.mouse")).disabled(self.acting.is_busy());
+        button.menu(move |_, _| {
+            Menu::new().items(MOUSE.map(|(code, name)| {
+                let (page, id) = (page.clone(), id.clone());
+                MenuItem::new(engine::key_label(name)).on_click(move |_, _, cx| {
+                    let chord = LoaderChord { key: code.into(), ..Default::default() };
+                    let _ = page.update(cx, |page, cx| page.save(id.clone(), Some(chord), cx));
+                })
+            }))
+        })
+    }
+
+    /// The keys that put dancers elsewhere. Few want them, so they are folded.
+    fn stage_keys(rows: Vec<SettingRow>) -> Option<Disclosure> {
+        let keys = Disclosure::new("stage-keys", t!("desktop.engine.keys.stage")).detail(t!("desktop.engine.keys.stageHint"));
+        (!rows.is_empty()).then(|| keys.children(rows))
+    }
+}
+
 impl SettingsPart for LoaderHotkeysPage {
-    fn head(&mut self, head: Head, _: &mut Window, _: &mut Context<Self>) -> Head {
-        head.description(t!("settings.hotkeys.description"))
+    fn head(&mut self, head: Head, _: &mut Window, cx: &mut Context<Self>) -> Head {
+        let keys = self.status.read(cx).value();
+        // A game that takes changes over by itself needs no word about it.
+        let applies = keys.is_none_or(|keys| keys.engine.as_ref().is_some_and(|engine| engine.applies));
+        if self.loader == HotkeyLoader::Xxmi && applies { head } else { head.description(t!("settings.hotkeys.description")) }
     }
 
     fn shown(&mut self, shown: bool, _: Option<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
@@ -214,10 +248,14 @@ impl Render for LoaderHotkeysPage {
                     None => row,
                 }
             });
+            let stage = (group == HotkeyGroup::Motion)
+                .then(|| of(HotkeyGroup::Stage).map(|row| self.row(row, cx)).collect::<Vec<_>>())
+                .and_then(Self::stage_keys);
             (!rows.is_empty()).then(|| {
                 SettingGroup::new(t!(format!("desktop.engine.keys.groups.{name}")))
                     .when(i18n::exists(&hint), |group| group.description(t!(hint)))
                     .children(rows)
+                    .children(stage)
                     .children(switch)
             })
         });
