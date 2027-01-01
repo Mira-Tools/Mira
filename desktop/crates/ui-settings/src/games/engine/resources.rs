@@ -55,6 +55,7 @@ impl ResourcesPage {
                     .when(has(EngineField::FollowDistance) && plan != "original", |group| {
                         group.child(rows.switch(EngineField::FollowDistance))
                     })
+                    .when(has(EngineField::ShareTextures), |group| group.child(rows.switch(EngineField::ShareTextures)))
             }
         };
         group

@@ -60,7 +60,7 @@ impl ViewPage {
         let copies = || rows.choice(EngineField::Copies, &copies.map(|(word, name)| (word, text(&format!("view.{name}")))));
         part("view.figures", [
             has(EngineField::HideOutlines).then(|| rows.switch(EngineField::HideOutlines)),
-            width.then(|| rows.percent(EngineField::OutlineWidth, [0.25, 3., 0.25])),
+            width.then(|| rows.percent(EngineField::OutlineWidth, [0.25, 3., 0.05])),
             has(EngineField::RayTracedMods).then(|| rows.switch(EngineField::RayTracedMods)),
             has(EngineField::Copies).then(copies),
         ])
@@ -96,9 +96,13 @@ impl Render for ViewPage {
         }
         let Some(Held { status, settings, .. }) = self.engine.read(cx).held(cx).cloned() else { return groups() };
         let rows = Rows::new(&self.engine, &settings, "view");
-        let file = if status.backend == Backend::Dx12 { EngineFile::Addon } else { EngineFile::Display };
+        // The levels of textures are a matter of their memory to the engine.
+        let files: &[EngineFile] = match status.backend {
+            Backend::Dx11 => &[EngineFile::Display, EngineFile::Video],
+            Backend::Dx12 => &[EngineFile::Addon],
+        };
         groups()
-            .children(Engine::notes(&self.engine, &[file], "", cx))
+            .children(Engine::notes(&self.engine, files, "", cx))
             .children(is_old(&status).then(|| {
                 Notice::new(Tone::Info, text("view.oldAddon")).action(versions_button(text("notes.update")))
             }))
@@ -107,7 +111,8 @@ impl Render for ViewPage {
             .children(Self::lights(&rows, &settings, &status))
             .children(part(
                 "view.textures",
-                [EngineField::Mips, EngineField::Look].map(|field| status.takes(field).then(|| rows.switch(field))),
+                [EngineField::Mips, EngineField::Look, EngineField::AllMips]
+                    .map(|field| status.takes(field).then(|| rows.switch(field))),
             ))
             .child(self.hdr.clone())
     }

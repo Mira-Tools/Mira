@@ -452,8 +452,12 @@ impl MotionPage {
     }
 
     /// What only some works need.
-    fn more(&self, rows: &Rows<Engine>, cx: &mut Context<Self>) -> Disclosure {
-        let cloth = ["live", "stable", "frozen"].map(|word| (word, text(&format!("motion.{word}"))));
+    fn more(&self, rows: &Rows<Engine>, held: &Held, cx: &mut Context<Self>) -> Disclosure {
+        let paced = held.status.takes(EngineField::Speed);
+        let words = EngineField::Cloth.words(held.settings.backend).into_iter().filter(|word| paced || *word != "swing");
+        let cloth: Vec<_> = words.map(|word| (word, text(&format!("motion.{word}")))).collect();
+        let cloth = rows.choice(EngineField::Cloth, &cloth);
+        let cloth = if paced { cloth.description(text("motion.clothSwings")) } else { cloth };
         let toggle = cx.listener(|page, open: &bool, _, cx| {
             page.more = *open;
             cx.notify();
@@ -463,8 +467,14 @@ impl MotionPage {
             return entry;
         }
         entry
-            .child(rows.choice(EngineField::Cloth, &cloth))
+            .child(cloth)
             .child(rows.switch(EngineField::Legs))
+            .when(paced, |more| {
+                more.child(rows.percent(EngineField::Stride, [0., 2., 0.05]))
+                    .child(rows.percent(EngineField::Spacing, [0.25, 4., 0.05]))
+                    .child(rows.slider(EngineField::AudioOffset, [-2000., 2000., 10.], text("motion.milliseconds")))
+                    .child(rows.slider(EngineField::Blend, [0., 2., 0.05], text("motion.seconds")))
+            })
             .child(rows.slider(EngineField::Fade, [0., 5., 0.1], text("motion.seconds")))
             .child(rows.slider(EngineField::CameraDistance, [0.25, 4., 0.05], text("motion.times")))
             .child(rows.slider(EngineField::CameraHeight, [-2., 2., 0.05], text("motion.metres")))
@@ -498,18 +508,24 @@ impl MotionPage {
                     .on_click(|_, _, cx| session::open(Route::GameSettings(Some("engine-camera".into())), cx)),
             );
         }
+        let paced = held.status.takes(EngineField::Speed);
+        let faces = rows.switch(EngineField::Faces);
+        let faces = if paced { faces.description(text("motion.facesGuessed")) } else { faces };
         SettingGroup::new(text("motion.settings"))
             .child(rows.switch(EngineField::Music))
             .when(settings.is_on(EngineField::Music), |group| {
-                group.child(rows.percent(EngineField::Volume, [0., 1., 0.05]))
+                group
+                    .child(rows.percent(EngineField::Volume, [0., 1., 0.05]))
+                    .when(paced, |group| group.child(rows.percent(EngineField::GameVolume, [0., 1., 0.05])))
             })
+            .when(paced, |group| group.child(rows.slider(EngineField::Speed, [0.25, 2., 0.05], text("motion.times"))))
             .child(camera)
             .child(rows.switch(EngineField::Loop))
             .child(rows.switch(EngineField::Squad))
-            .child(rows.switch(EngineField::Faces))
+            .child(faces)
             .child(rows.switch(EngineField::StopOnMove))
             .child(keys)
-            .child(self.more(rows, cx))
+            .child(self.more(rows, held, cx))
     }
 }
 
