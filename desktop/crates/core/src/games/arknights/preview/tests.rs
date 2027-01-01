@@ -89,6 +89,11 @@ impl Host for Fake {
         "1".into()
     }
     fn ask(&self, request: Value, priority: Priority) -> Result<Value> {
+        // The tools refuse this.
+        if let (Some(source), Some(output)) = (request["source"].as_str(), request["output"].as_str()) {
+            let (source, output) = (Path::new(source), Path::new(output));
+            assert!(!source.starts_with(output) && !output.starts_with(source), "{output:?} and {source:?} lie in each other");
+        }
         (self.ask)(&request, priority)
     }
     fn is_warm(&self) -> bool {

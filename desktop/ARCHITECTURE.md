@@ -106,6 +106,10 @@ The code is in `core/games/arknights`. `plan.rs` reads the enabled Mods: every f
 
 Only what is in use is enlarged: the version of a part that is switched on, or the game's own where there is none and the user wants those too. Another choice of mode has a library build list all pages. After any other change `reload::look` compares the digests of the plan with those of the last build and has the tools make only the bundles that differ. They are kept for the next build, and their pages go first. What is finished is never searched for on the disk: the tools note it in `Textures/index.tsv`, which the manager reads for the size in use and, after a restart, for how far the list has come.
 
+An enlarged page is stored in two sizes, but the engine reads the whole chain of mip levels of any texture with more than one, whatever `m_MipCount` says. `textures.bytes_read` in the tools is that length, and every build checks for it. A shorter texture at the end of a bundle's stream file stays empty in the game, with `async texture load: failed to load` in its `Player.log`.
+
+The game with its Mods is previewed from a merged bundle. It and what is unpacked of it lie beside each other in the folder of the result (`bundle`, `items`), since the tools refuse to write into a folder that holds what they read.
+
 `runtime.rs` talks to the runtime in the game over its pipe. `preview_worker.rs` keeps the tools running, one process each for previews, the game's originals, imports and comparisons, patches, and the enlarger.
 
 `service/real_tools.rs` is an ignored test that runs the service with the real tools on the installed game, which is only read.

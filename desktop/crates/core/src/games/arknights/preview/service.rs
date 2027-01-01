@@ -150,6 +150,8 @@ pub(super) struct Opening {
 struct Group<'a> {
     source: &'a PreviewSource,
     resolved: &'a Resolved,
+    /// Where the items go, each into a folder of its own.
+    folder: PathBuf,
     ids: &'a [String],
     priority: Priority,
     repair: bool,
@@ -587,7 +589,8 @@ impl<H: Host> Previews<H> {
         if resolved.key != *key {
             return Err(error("changed"));
         }
-        self.extract_group(&Group { source, resolved, ids, priority: *priority, repair: *repair })
+        let folder = self.root().join(&resolved.key);
+        self.extract_group(&Group { source, resolved, folder, ids, priority: *priority, repair: *repair })
     }
 
     /// Unpacks what the game shows with its Mods: bundles nothing replaces from the game, the
@@ -615,10 +618,12 @@ impl<H: Host> Previews<H> {
                 continue;
             }
             let stamp = digest(&[json!("merged"), json!(request.key), json!(bundle)]);
-            let folder = self.root().join(&stamp).join("bundle");
+            // The tools refuse to write into a folder that holds what they read, so the bundle and
+            // what is unpacked of it lie beside each other.
+            let result = self.root().join(&stamp);
             let file = self.merges.once(&stamp, || {
                 self.host.merge(Merge {
-                    folder: &folder,
+                    folder: &result.join("bundle"),
                     bundle: &bundle,
                     entries: mods.iter().map(|own| own.entry.clone()).collect(),
                     quality: &state.quality,
@@ -650,6 +655,7 @@ impl<H: Host> Previews<H> {
             let mut loaded = self.extract_group(&Group {
                 source: &source,
                 resolved: &merged,
+                folder: result.join("items"),
                 ids: &mapped,
                 priority: request.priority,
                 repair: request.repair,
@@ -663,9 +669,9 @@ impl<H: Host> Previews<H> {
         if let Some(loose) = self.loose(group.resolved) {
             return Ok(self.extract_loose(&loose, group));
         }
-        let folder = self.root().join(&group.resolved.key);
+        let folder = &group.folder;
         let game = self.host.paths().game;
-        files::assert_outside_game(&folder, game.as_deref())?;
+        files::assert_outside_game(folder, game.as_deref())?;
         let marker = |id: &str| folder.join(id).join("result.json");
         let read = |id: &str| -> Option<ItemFiles> { serde_json::from_slice(&fs::read(marker(id)).ok()?).ok() };
         let mut found = HashMap::new();
