@@ -22,6 +22,10 @@ const ANY_SHORTCUT: Version = [1, 1, 0, 260];
 /// From here `outline_key` switches the option and saves it, so the key acts with the outline off too.
 const OUTLINE_SAVED: Version = [1, 1, 0, 278];
 const CONTROLLERS: Version = [1, 1, 0, 302];
+/// The outline can be translucent or glow.
+const OUTLINE_LIGHT: Version = [1, 1, 0, 372];
+/// The game's own ink versions show.
+const INK: Version = [1, 1, 0, 376];
 
 /// Whether something of the profile shows. The game's own setting decides for `Inherit`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +113,7 @@ macro_rules! options {
                 Self::Shortcut(Shortcut::HudKey),
                 Self::Shortcut(Shortcut::ModsKey),
                 Self::Shortcut(Shortcut::OutlineKey),
+                Self::Shortcut(Shortcut::PerfKey),
                 Self::Shortcut(Shortcut::ReloadKey),
                 Self::Shortcut(Shortcut::CaptureKey),
                 Self::Shortcut(Shortcut::SkipKey),
@@ -141,6 +146,7 @@ macro_rules! options {
             const fn since(self) -> Option<Version> {
                 match self {
                     Self::Shortcut(Shortcut::OutlineKey) => Some([1, 1, 0, 256]),
+                    Self::Shortcut(Shortcut::PerfKey) => Some([1, 1, 0, 396]),
                     Self::Shortcut(Shortcut::ReloadKey | Shortcut::CaptureKey | Shortcut::SkipKey) => Some(ANY_SHORTCUT),
                     Self::Shortcut(_) => None,
                     $(Self::$variant => $since),*
@@ -159,9 +165,12 @@ enum Kind {
     Strength,
     Color,
     Width,
+    /// How much brighter the colour is, up to 20.
+    Intensity,
     /// The global colour unless the slot has its own, a link that a change of the global one keeps.
     SlotColor,
     SlotWidth,
+    SlotIntensity,
 }
 
 options! {
@@ -194,6 +203,20 @@ options! {
     DualSenseEdge "dualsense_edge" "on" Switch Some(CONTROLLERS),
     SteamController "steam_controller" "off" Switch Some(CONTROLLERS),
     SteamInput "steam_input" "on" Switch Some(CONTROLLERS),
+    DamageText "damage_text" "on" Switch Some([1, 1, 0, 371]),
+    OutlineOpacity "outline_opacity" "1" Width Some(OUTLINE_LIGHT),
+    OutlineIntensity "outline_intensity" "1" Intensity Some(OUTLINE_LIGHT),
+    OutlineOpacity1 "outline_opacity_1" "inherit" SlotWidth Some(OUTLINE_LIGHT),
+    OutlineIntensity1 "outline_intensity_1" "inherit" SlotIntensity Some(OUTLINE_LIGHT),
+    OutlineOpacity2 "outline_opacity_2" "inherit" SlotWidth Some(OUTLINE_LIGHT),
+    OutlineIntensity2 "outline_intensity_2" "inherit" SlotIntensity Some(OUTLINE_LIGHT),
+    OutlineOpacity3 "outline_opacity_3" "inherit" SlotWidth Some(OUTLINE_LIGHT),
+    OutlineIntensity3 "outline_intensity_3" "inherit" SlotIntensity Some(OUTLINE_LIGHT),
+    OutlineOpacity4 "outline_opacity_4" "inherit" SlotWidth Some(OUTLINE_LIGHT),
+    OutlineIntensity4 "outline_intensity_4" "inherit" SlotIntensity Some(OUTLINE_LIGHT),
+    InkWeapon "ink_weapon" "off" Switch Some(INK),
+    InkCharacter "ink_character" "off" Switch Some(INK),
+    InkEffects "ink_effects" "off" Switch Some(INK),
 }
 
 /// The sizes `texture_max_size` takes.
@@ -210,7 +233,7 @@ impl OptionField {
         Self::ALL.iter().copied().find(|field| field.name() == name)
     }
 
-    /// The colour or width of the outline for one place in the squad, 1 to 4.
+    /// The colour, width, opacity or intensity of the outline for one place in the squad, 1 to 4.
     pub fn outline_slot(base: Self, slot: usize) -> Option<Self> {
         Self::from_name(&format!("{}_{slot}", base.name()))
     }
@@ -218,16 +241,18 @@ impl OptionField {
     /// Whether the runtime reads `value` here. The rules are those of its options parser.
     fn accepts(self, value: &str, any_shortcut: bool) -> bool {
         let color = || value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let width = || number(value).is_some_and(|width| width > 0. && width <= 1.);
+        let up_to = |most: f64| number(value).is_some_and(|amount| amount > 0. && amount <= most);
         match self.kind() {
             Kind::Shortcut(shortcut) => shortcut.accepts(value, any_shortcut),
             Kind::Switch => matches!(value, "on" | "off"),
             Kind::TextureSize => TEXTURE_SIZES.contains(&value),
             Kind::Strength => value == "off" || number(value).is_some_and(|strength| strength <= 1.),
             Kind::Color => color(),
-            Kind::Width => width(),
+            Kind::Width => up_to(1.),
+            Kind::Intensity => up_to(20.),
             Kind::SlotColor => value == "inherit" || color(),
-            Kind::SlotWidth => value == "inherit" || width(),
+            Kind::SlotWidth => value == "inherit" || up_to(1.),
+            Kind::SlotIntensity => value == "inherit" || up_to(20.),
         }
     }
 
@@ -585,6 +610,36 @@ mod tests {
         let added = "outline_width=.5\r\nsquad_rain=0\r\nsquad_wet=0.25\r\n";
         assert_eq!(fs::read_to_string(root.join(OPTIONS_FILE)).unwrap(), text + added);
         assert!(!native_options(root, Some("1.1.0.277")).outline_saved && native_options(root, Some("1.1.0.278")).outline_saved);
+    }
+
+    #[test]
+    fn newer_options_are_kept_from_older_runtimes() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let set = |field, value: &str, version: &str| set_native_options(root, &[(field, value.into())], Some(version));
+        for (field, value, before, since) in [
+            (OptionField::DamageText, "off", "1.1.0.370", "1.1.0.371"),
+            (OptionField::OutlineOpacity, "0.4", "1.1.0.371", "1.1.0.372"),
+            (OptionField::OutlineIntensity2, "20", "1.1.0.371", "1.1.0.372"),
+            (OptionField::InkCharacter, "on", "1.1.0.375", "1.1.0.376"),
+            (OptionField::Shortcut(Shortcut::PerfKey), "f9", "1.1.0.395", "1.1.0.396"),
+        ] {
+            assert!(!native_options(root, Some(before)).has(field) && set(field, value, before).is_err(), "{field}");
+            set(field, value, since).unwrap();
+            assert_eq!(native_options(root, Some(since)).get(field), Some(value));
+        }
+        let text = fs::read_to_string(root.join(OPTIONS_FILE)).unwrap();
+        assert!(text.ends_with("damage_text=off\r\noutline_opacity=0.4\r\noutline_intensity_2=20\r\nink_character=on\r\nperf_key=f9\r\n"), "{text}");
+        for (field, value) in [
+            (OptionField::OutlineOpacity, "0"),
+            (OptionField::OutlineIntensity, "20.5"),
+            (OptionField::OutlineOpacity1, "1.1"),
+            (OptionField::OutlineIntensity, "inherit"),
+            (OptionField::Shortcut(Shortcut::PerfKey), "ctrl f9"),
+        ] {
+            assert!(set(field, value, "1.1.0.414").is_err(), "{field}={value}");
+        }
+        assert_eq!(OptionField::outline_slot(OptionField::OutlineIntensity, 3), Some(OptionField::OutlineIntensity3));
     }
 
     #[test]

@@ -57,8 +57,14 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.efmr.options.outline",
                 "settings.efmr.options.outline_color",
                 "settings.efmr.options.outline_width",
+                "settings.efmr.options.outline_opacity",
+                "settings.efmr.options.outline_intensity",
                 "settings.efmr.options.groups.weather",
+                "settings.efmr.options.groups.ink",
+                "settings.efmr.options.ink_weapon",
+                "settings.efmr.options.ink_character",
                 "settings.efmr.options.radial_blur",
+                "settings.efmr.options.damage_text",
                 "settings.efmr.uid.title",
                 "settings.efmr.uid.watermark",
                 "settings.efmr.uid.menuName",
@@ -98,6 +104,7 @@ pub fn pages() -> Vec<PageDef> {
                     "settings.efmrKeys.actions.hud_key",
                     "settings.efmrKeys.actions.mods_key",
                     "settings.efmrKeys.actions.outline_key",
+                    "settings.efmrKeys.actions.perf_key",
                     "settings.efmrKeys.actions.capture",
                 ],
             )
@@ -135,7 +142,11 @@ fn switch_row<P>(efmr: &Entity<Efmr>, field: OptionField, options: &NativeOption
     let efmr = efmr.downgrade();
     let explain = !matches!(
         field,
-        OptionField::Glow | OptionField::Outline | OptionField::RadialBlur | OptionField::BlockLogUpload
+        OptionField::Glow
+            | OptionField::Outline
+            | OptionField::RadialBlur
+            | OptionField::BlockLogUpload
+            | OptionField::InkEffects
     );
     SettingRow::new(name, t!(format!("settings.efmr.options.{name}")))
         .when(explain, |row| row.description(t!(format!("settings.efmr.options.hints.{name}"))))

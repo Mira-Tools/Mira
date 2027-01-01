@@ -230,7 +230,8 @@
       "modsFolderHint": "导入的 EFMR Mod 保存在这里",
       "options": {
         "groups": {
-          "controllers": "手柄"
+          "controllers": "手柄",
+          "ink": "官方水墨外观"
         },
         "controllerSummary": "更改手柄设置后，重启游戏生效",
         "controllersSaved": "手柄设置已保存，下次启动游戏时生效",
@@ -260,7 +261,12 @@
           "rain": "使用 Mod 自带的雨水贴图。水珠多少可在「画面效果」中调整",
           "translucency": "关闭后半透明部件会变为不透明，镂空部分不受影响",
           "texture_max_size": "上限越低越省显存，细节也越少。仅限带多级纹理的 DDS 材质贴图",
-          "outline_width": "数值越大，描边越粗。游戏原值为 0.06"
+          "outline_width": "数值越大，描边越粗。游戏原值为 0.06",
+          "ink_weapon": "适用于武器「宏愿」，精炼满级后没有水墨版",
+          "ink_character": "男女管理员都适用。启用的管理员 Mod 可能会盖住水墨外观",
+          "damage_text": "关闭后不再显示伤害和治疗的数字，反应名称等文字保留",
+          "outline_opacity": "调低后可透出后面的画面",
+          "outline_intensity": "调高后描边会发光，调低后变暗"
         },
         "weatherSummary": "只影响队伍角色。改回「随游戏」后，效果在游戏下次更新天气时恢复",
         "weather": {
@@ -278,7 +284,14 @@
           }
         },
         "slotHint": "设置跟随队伍位置，换人后仍生效。圆点表示该位置已自定义",
-        "inherit": "跟随全队"
+        "inherit": "跟随全队",
+        "inkSummary": "使用游戏自带的水墨版模型，只在本机显示，其他人看不到。已在场的角色要换图或重新编队后更新",
+        "ink_weapon": "水墨武器",
+        "ink_character": "水墨管理员",
+        "ink_effects": "女管理员的水墨攻击特效",
+        "damage_text": "显示伤害数字",
+        "outline_opacity": "描边不透明度",
+        "outline_intensity": "描边亮度"
       },
       "camera": {
         "fov": "游戏视野",
@@ -453,7 +466,8 @@
       },
       "modHint": "Mod 自带的按键只能查看，手柄按键通常按位置对应",
       "actions": {
-        "outline_key": "切换队伍描边"
+        "outline_key": "切换队伍描边",
+        "perf_key": "显示性能小窗"
       },
       "hints": {
         "reload": "重新读取 Mod 和设置",
@@ -465,7 +479,8 @@
         "capture": "记录接下来 1 至 4 帧的绘制信息",
         "skip": "按住时暂时跳过符合筛选条件的绘制",
         "hold": "固定镜头后可操作角色，再按一次继续移动镜头",
-        "pad_pad_toggle": "关闭后保留手柄组合键"
+        "pad_pad_toggle": "关闭后保留手柄组合键",
+        "perf_key": "在左上角显示帧率、显存和占用最多的 Mod，再按一次关闭"
       },
       "camera": {
         "toggle": "切换镜头",

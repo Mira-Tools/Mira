@@ -195,6 +195,7 @@ pub enum FrameworkAction {
     HudEscape,
     ModsKey,
     OutlineKey,
+    PerfKey,
     Capture,
     Skip,
 }
@@ -208,6 +209,7 @@ impl FrameworkAction {
             Self::HudEscape => "hud_escape",
             Self::ModsKey => "mods_key",
             Self::OutlineKey => "outline_key",
+            Self::PerfKey => "perf_key",
             Self::Capture => "capture",
             Self::Skip => "skip",
         }
@@ -219,6 +221,7 @@ impl FrameworkAction {
             Shortcut::HudKey => Self::HudKey,
             Shortcut::ModsKey => Self::ModsKey,
             Shortcut::OutlineKey => Self::OutlineKey,
+            Shortcut::PerfKey => Self::PerfKey,
             Shortcut::CaptureKey => Self::Capture,
             Shortcut::SkipKey => Self::Skip,
         }
@@ -860,7 +863,9 @@ impl Summary {
                 None if row.source() == KeySource::Mod => row.chords.iter().any(|chord| is_single_key(chord, key)),
                 // Only the same binding again takes a chord with Ctrl.
                 Some(FrameworkAction::Capture) => id == "framework:skip" && has_key(row),
-                Some(FrameworkAction::HudKey | FrameworkAction::ModsKey | FrameworkAction::OutlineKey) => has_key(row),
+                Some(
+                    FrameworkAction::HudKey | FrameworkAction::ModsKey | FrameworkAction::OutlineKey | FrameworkAction::PerfKey,
+                ) => has_key(row),
                 _ => false,
             })
         });
@@ -924,6 +929,7 @@ impl Summary {
             Shortcut::HudKey,
             Shortcut::ModsKey,
             Shortcut::OutlineKey,
+            Shortcut::PerfKey,
             Shortcut::CaptureKey,
             Shortcut::SkipKey,
         ] {

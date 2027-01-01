@@ -11,14 +11,15 @@ pub enum Shortcut {
     HudKey,
     ModsKey,
     OutlineKey,
+    PerfKey,
     ReloadKey,
     CaptureKey,
     SkipKey,
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 6] =
-        [Self::HudKey, Self::ModsKey, Self::OutlineKey, Self::ReloadKey, Self::CaptureKey, Self::SkipKey];
+    pub const ALL: [Self; 7] =
+        [Self::HudKey, Self::ModsKey, Self::OutlineKey, Self::PerfKey, Self::ReloadKey, Self::CaptureKey, Self::SkipKey];
 
     /// The name in the file, and of its texts below `settings.efmrKeys`.
     pub const fn name(self) -> &'static str {
@@ -26,6 +27,7 @@ impl Shortcut {
             Self::HudKey => "hud_key",
             Self::ModsKey => "mods_key",
             Self::OutlineKey => "outline_key",
+            Self::PerfKey => "perf_key",
             Self::ReloadKey => "reload_key",
             Self::CaptureKey => "capture_key",
             Self::SkipKey => "skip_key",
@@ -34,7 +36,7 @@ impl Shortcut {
 
     pub const fn default_key(self) -> &'static str {
         match self {
-            Self::HudKey | Self::OutlineKey => "off",
+            Self::HudKey | Self::OutlineKey | Self::PerfKey => "off",
             Self::ModsKey => "f11",
             Self::ReloadKey => "f10",
             Self::CaptureKey => "ctrl f8",
@@ -48,6 +50,8 @@ impl Shortcut {
         match self {
             Self::HudKey | Self::OutlineKey => Some(&["off", "f6", "f7", "f8", "f9"]),
             Self::ModsKey => Some(&["off", "f6", "f7", "f8", "f9", "f11"]),
+            // They have no such shortcut.
+            Self::PerfKey => Some(&["off"]),
             _ => None,
         }
     }

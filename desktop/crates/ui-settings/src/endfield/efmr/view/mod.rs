@@ -24,6 +24,9 @@ pub struct ViewPage {
     outline: Entity<OutlineGroup>,
 }
 
+/// The game's own ink versions, which everybody else does not see.
+const INK: [OptionField; 3] = [OptionField::InkWeapon, OptionField::InkCharacter, OptionField::InkEffects];
+
 impl ViewPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let efmr = Efmr::of(window, cx);
@@ -63,8 +66,14 @@ impl Render for ViewPage {
                 .control(Key::new(value_name(key)))
                 .control(keys_button("framework"))
         });
-        let blur =
-            options.has(OptionField::RadialBlur).then(|| switch_row(&self.efmr, OptionField::RadialBlur, &options, cx));
+        let screen = [OptionField::RadialBlur, OptionField::DamageText];
+        let screen = screen.into_iter().filter(|field| options.has(*field)).map(|field| switch_row(&self.efmr, field, &options, cx));
+        let screen: Vec<_> = screen.collect();
+        let ink = options.has(INK[0]).then(|| {
+            SettingGroup::new(t!("settings.efmr.options.groups.ink"))
+                .description(t!("settings.efmr.options.inkSummary"))
+                .children(INK.map(|field| switch_row(&self.efmr, field, &options, cx)))
+        });
         let hdr = SettingRow::new("hdr", t!("settings.endfieldHdr.vulkanTitle"))
             .description(t!("settings.endfieldHdr.vulkanDescription"))
             .control(
@@ -77,7 +86,8 @@ impl Render for ViewPage {
             .when(options.read_only, |page| page.child(Notice::new(Tone::Warning, t!("backend.efmr.optionsProtected"))))
             .when(options.has(OptionField::Outline), |page| page.child(self.outline.clone()))
             .children(weather::weather(&self.efmr, &options, cx))
+            .children(ink)
             .children(profile::profile(&self.efmr, &status, cx))
-            .child(SettingGroup::new(t!("desktop.efmr.screen")).children(hud).children(blur).child(hdr))
+            .child(SettingGroup::new(t!("desktop.efmr.screen")).children(hud).children(screen).child(hdr))
     }
 }

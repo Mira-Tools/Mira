@@ -13,8 +13,24 @@ use super::{
 
 const COLOR: OptionField = OptionField::OutlineColor;
 const WIDTH: OptionField = OptionField::OutlineWidth;
-/// The width the game draws in its photo mode.
-const GAME_WIDTH: f64 = 0.06;
+const OPACITY: OptionField = OptionField::OutlineOpacity;
+const INTENSITY: OptionField = OptionField::OutlineIntensity;
+
+/// How a number of the outline is set: its range, the step, what the game does itself, and the factor it shows by.
+struct Scale {
+    field: OptionField,
+    low: f64,
+    high: f64,
+    step: f64,
+    game: f64,
+    factor: f64,
+}
+
+const SCALES: [Scale; 3] = [
+    Scale { field: WIDTH, low: 0.001, high: 1., step: 0.001, game: 0.06, factor: 1. },
+    Scale { field: OPACITY, low: 0.05, high: 1., step: 0.05, game: 1., factor: 100. },
+    Scale { field: INTENSITY, low: 0.1, high: 20., step: 0.1, game: 1., factor: 1. },
+];
 
 fn text(key: &str) -> String {
     t!(format!("settings.efmr.options.{key}"))
@@ -25,8 +41,8 @@ pub struct OutlineGroup {
     efmr: Entity<Efmr>,
     /// A place from 1 to 4, or nothing for the whole squad.
     slot: Option<usize>,
-    /// The value under the slider while it moves, for the picture.
-    moving: Option<f64>,
+    /// The value under a slider while it moves, for the picture.
+    moving: Option<(OptionField, f64)>,
 }
 
 impl OutlineGroup {
@@ -53,16 +69,19 @@ impl OutlineGroup {
                 .filter(|value| *value != "inherit")
         };
         let color = own(COLOR).or_else(|| options.get(COLOR))?;
-        let width: f64 = own(WIDTH).or_else(|| options.get(WIDTH))?.parse().ok()?;
-        // The slider moves the figures it is about.
-        let moved = match self.slot {
-            Some(current) => current == slot,
-            None => own(WIDTH).is_none(),
+        let number = |base: OptionField| -> Option<f64> {
+            let saved = own(base).or_else(|| options.get(base))?.parse().ok()?;
+            // The slider moves the figures it is about.
+            let moved = match self.slot {
+                Some(current) => current == slot,
+                None => own(base).is_none(),
+            };
+            Some(self.moving.filter(|(field, _)| moved && *field == base).map_or(saved, |(_, value)| value))
         };
         Some(Outline {
-            color: parse_hex(&format!("#{color}"))?,
-            width: self.moving.filter(|_| moved).unwrap_or(width),
-            own: own(COLOR).is_some() || own(WIDTH).is_some(),
+            color: parse_hex(&format!("#{color}"))?.opacity(number(OPACITY).unwrap_or(1.) as f32),
+            width: number(WIDTH)?,
+            own: [COLOR, WIDTH, OPACITY, INTENSITY].into_iter().any(|base| own(base).is_some()),
         })
     }
 
@@ -105,31 +124,33 @@ impl OutlineGroup {
         )
     }
 
-    fn width_row(&self, options: &NativeOptions, cx: &mut Context<Self>) -> Option<SettingRow> {
-        let field = self.field(WIDTH);
-        let shared: f64 = options.get(WIDTH)?.parse().ok()?;
+    fn number_row(&self, scale: &Scale, options: &NativeOptions, cx: &mut Context<Self>) -> Option<SettingRow> {
+        let (base, factor) = (scale.field, scale.factor);
+        let field = self.field(base);
+        let shared: f64 = options.get(base)?.parse().ok()?;
         let value = options.get(field).and_then(|value| value.parse().ok());
         let editable = self.slot.is_none() || value.is_some();
-        let slider = Slider::new(field.name(), value.unwrap_or(shared))
-            .range(0.001, 1.)
-            .step(0.001)
-            .marks([GAME_WIDTH])
+        let slider = Slider::new(field.name(), value.unwrap_or(shared) * factor)
+            .range(scale.low * factor, scale.high * factor)
+            .step(scale.step * factor)
+            .marks([scale.game * factor])
+            .when(factor == 100., |slider| slider.unit("%"))
             .field()
             .disabled(!editable)
-            .on_change(cx.listener(|group, width: &f64, _, cx| {
-                group.moving = Some(*width);
+            .on_change(cx.listener(move |group, value: &f64, _, cx| {
+                group.moving = Some((base, *value / factor));
                 cx.notify();
             }))
-            .on_commit(cx.listener(move |group, width: &f64, _, cx| {
-                group.set(field, qaqr_core::support::js::number((*width * 1000.).round() / 1000.), cx);
+            .on_commit(cx.listener(move |group, value: &f64, _, cx| {
+                group.set(field, qaqr_core::support::js::number((*value / factor * 1000.).round() / 1000.), cx);
             }));
         Some(
-            SettingRow::new(field.name(), text(WIDTH.name())).description(text("hints.outline_width")).control(
+            SettingRow::new(field.name(), text(base.name())).description(text(&format!("hints.{}", base.name()))).control(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .children(self.source(WIDTH, options, cx))
+                    .children(self.source(base, options, cx))
                     .child(div().w(px(260.)).child(slider)),
             ),
         )
@@ -178,7 +199,7 @@ impl Render for OutlineGroup {
                 SettingRow::new("outline-slot", text("slotPosition")).description(text("slotHint")).control(places)
             }))
             .children(on.then(|| self.color_row(&options, cx)).flatten())
-            .children(on.then(|| self.width_row(&options, cx)).flatten())
+            .children(SCALES.iter().filter(|_| on).filter_map(|scale| self.number_row(scale, &options, cx)).collect::<Vec<_>>())
     }
 }
 
