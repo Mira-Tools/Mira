@@ -14,7 +14,7 @@ pub static SPEC: Spec = Spec {
     runtime_file: "efmr.dll",
     read_version: mi_forks::pe_version,
     first_version: [1, 1, 0, 248],
-    long: &["reload"],
+    long: &["reload", "pack enable", "pack disable"],
     texts: "backend.efmr.control",
 };
 

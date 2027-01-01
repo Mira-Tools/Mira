@@ -62,7 +62,7 @@ pub struct Spec {
     pub read_version: fn(&[u8]) -> Option<String>,
     /// The first runtime that serves the pipe.
     pub first_version: Version,
-    /// Commands that are answered only when a reload has settled.
+    /// Commands that are answered only when a reload has settled, some of them only with a first argument.
     pub(in crate::games) long: &'static [&'static str],
     /// The group of its texts.
     pub(in crate::games) texts: &'static str,
@@ -280,6 +280,11 @@ impl Reply {
         self.0.contains_key(field)
     }
 
+    /// One field of a reply or a refusal. Nothing when it is missing or of another form.
+    pub fn field<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
+        T::deserialize(self.0.get(name)?.clone()).ok()
+    }
+
     /// The reply's fields, or the error of a refusal.
     pub fn accepted(self, spec: &Spec) -> ControlResult<Self> {
         if self.0.get("ok") == Some(&Value::Bool(true)) {
@@ -431,7 +436,11 @@ impl Connection {
         if !words.iter().all(printable) || line.len() > MAX_REQUEST {
             return Err(self.spec.error(Failure::Invalid));
         }
-        let time = if self.spec.long.contains(&command) { self.timeouts.reload } else { self.timeouts.reply };
+        let reloads = |long: &&str| match long.split_once(' ') {
+            Some((name, first)) => name == command && arguments.first() == Some(&first),
+            None => *long == command,
+        };
+        let time = if self.spec.long.iter().any(reloads) { self.timeouts.reload } else { self.timeouts.reply };
         self.exchange(&id, &line, Instant::now() + time).map_err(|failure| {
             self.broken = Some(failure.clone());
             self.spec.error(failure)
@@ -658,6 +667,11 @@ impl Control {
 
     pub fn status(&self) -> ControlResult<ControlStatus> {
         self.call("status", &[])
+    }
+
+    /// Nothing while another request has the pipe.
+    pub fn status_if_free(&self) -> ControlResult<Option<ControlStatus>> {
+        self.call_if_free("status", &[])
     }
 
     /// Reloads the Mods and returns when the reload has settled. The error tells why the runtime kept

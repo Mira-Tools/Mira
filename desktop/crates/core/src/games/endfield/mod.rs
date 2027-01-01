@@ -19,6 +19,7 @@ pub mod efmr_keys;
 pub mod efmr_live;
 pub mod efmr_migration;
 pub mod efmr_motion;
+pub mod efmr_names;
 pub mod efmr_said;
 pub mod efmr_shortcuts;
 pub mod efmr_weather;

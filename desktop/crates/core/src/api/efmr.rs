@@ -14,8 +14,13 @@ use crate::{
 pub use crate::games::{
     endfield::{
         FileFault,
-        efmr_live::{Motion, MotionCommand, Phase},
+        control_pipe::ControlStatus,
+        efmr_live::{
+            Layer, LayerChange, Layers, LayersState, Motion, MotionCommand, Need, Pack, Packs,
+            Phase, Switched,
+        },
         efmr_motion::{MotionField, MotionSettings, MotionValue},
+        efmr_names::{ModName, ModNames},
     },
     mmd::{MotionSet, MotionSets},
 };
@@ -56,6 +61,11 @@ fn heard<T>(answer: std::result::Result<Option<T>, ControlError>) -> Heard<T> {
 /// Whether the game runs with EFMR. Cheap.
 pub fn is_running() -> bool {
     control().is_running()
+}
+
+/// EFMR in the running game. Costs the game nothing.
+pub fn status() -> Heard<ControlStatus> {
+    heard(control().status_if_free())
 }
 
 /// The works of the running game and what plays.
@@ -124,6 +134,45 @@ pub fn reload() -> Result<()> {
         return Ok(());
     }
     operation_log::run("efmr:reload", (), || Ok(control.reload().map(drop)?))
+}
+
+/// What the folders of the running game are called in the library.
+pub fn mod_names() -> ModNames {
+    ModNames::new(&service::efmr().root)
+}
+
+/// The Mods the running game has loaded, with those that were left out of this run.
+pub fn packs() -> Heard<Packs> {
+    heard(live::packs(&control()).map(Some))
+}
+
+/// Leaves Mods out of this run or takes them in again. Their files stay as they are. `generation` is that of the list.
+pub fn switch_packs(generation: u32, packs: &[u32], on: bool) -> Result<(Switched, Packs)> {
+    operation_log::run("efmr:switch-packs", json!({ "keys": packs, "enabled": on }), || {
+        Ok(live::switch_packs(&control(), generation, packs, on)?)
+    })
+}
+
+/// Whether the keys of Mods answer in this run.
+pub fn answer_keys(generation: u32, packs: &[u32], on: bool) -> Result<Packs> {
+    operation_log::run("efmr:answer-keys", json!({ "keys": packs, "enabled": on }), || {
+        Ok(live::answer_keys(&control(), generation, packs, on)?)
+    })
+}
+
+/// The parts of the game's interface. Ask again only while it is connecting.
+pub fn layers() -> Heard<Layers> {
+    heard(live::layers(&control()).map(Some))
+}
+
+/// Hides parts of the game's interface in this run, or shows them again.
+pub fn change_layers(change: &LayerChange) -> Result<()> {
+    operation_log::run("efmr:layers", change, || {
+        live::change_layers(&control(), change).map_err(|error| match error.remote() {
+            Some("not_found") => coded("gone", t!("desktop.efmr.layers.gone")),
+            _ => error.into(),
+        })
+    })
 }
 
 #[cfg(test)]

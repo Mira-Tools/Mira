@@ -9,7 +9,23 @@
     },
     "session": {
       "absent": "The game is not running, or was started without EFMR",
-      "old": "The EFMR in the game is too old for this. Update EFMR and restart the game"
+      "old": "The EFMR in the game is too old for this. Update EFMR and restart the game",
+      "page": "This run",
+      "note": "Only for this run of the game",
+      "mods": "Mods",
+      "interface": "Interface",
+      "modsHint": "Leaves a Mod out for now, without touching its files. To keep it off, switch it off in the library",
+      "search": "Search Mods",
+      "none": "The game has loaded no Mods",
+      "allOn": "Restore all",
+      "off": "Off for this run",
+      "keysOff": "Its keys do not respond",
+      "stopKeys": "Ignore its keys",
+      "answerKeys": "Let its keys respond",
+      "needed": "Switch off related Mods as well?",
+      "neededDetail": "These Mods use something of “{{name}}” and would break without it",
+      "together": "Switch off all",
+      "failures": "Switched, but {{count}} scripts have errors"
     },
     "motion": {
       "page": "Motions",
@@ -95,6 +111,19 @@
         "file": "{{file}}: {{text}}"
       },
       "gone": "This motion is no longer in the motion folder"
+    },
+    "layers": {
+      "hint": "The names are the ones inside the game. Switch them off one by one to see what they are. Open the bag or map and refresh for more",
+      "search": "Search",
+      "none": "Nothing to hide",
+      "showAll": "Show all",
+      "world": "In the scene",
+      "hidden": "{{count}} hidden",
+      "incomplete": "There are more than can be listed",
+      "unavailable": "This version of the game is not supported yet",
+      "connecting": "Connecting to the interface of the game",
+      "connectingHint": "If nothing shows up, return to the game for a few seconds and open this window again",
+      "gone": "The interface has changed and the list was refreshed. Try again"
     }
   }
 }

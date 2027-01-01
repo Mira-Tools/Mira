@@ -783,7 +783,23 @@
     },
     "session": {
       "absent": "游戏没有运行，或这次启动没有用 EFMR",
-      "old": "游戏里的 EFMR 版本较旧，没有这项功能。更新 EFMR 并重启游戏后可用"
+      "old": "游戏里的 EFMR 版本较旧，没有这项功能。更新 EFMR 并重启游戏后可用",
+      "page": "本局",
+      "note": "只对这次游戏有效，退出后自动恢复",
+      "mods": "Mod",
+      "interface": "游戏界面",
+      "modsHint": "临时关掉 Mod 看效果，不改动文件。想长期停用，请到 Mod 页关闭",
+      "search": "搜索 Mod",
+      "none": "游戏没有载入 Mod",
+      "allOn": "全部恢复",
+      "off": "本局已关闭",
+      "keysOff": "按键暂不响应",
+      "stopKeys": "让它的按键暂不响应",
+      "answerKeys": "恢复它的按键",
+      "needed": "一起关闭相关的 Mod？",
+      "neededDetail": "下面的 Mod 要用到「{{name}}」的内容，单独关闭会让它们出错",
+      "together": "一起关闭",
+      "failures": "已切换，但有 {{count}} 个脚本出错"
     },
     "motion": {
       "page": "动作",
@@ -869,6 +885,19 @@
         "file": "{{file}}：{{text}}"
       },
       "gone": "这套动作已不在动作文件夹里"
+    },
+    "layers": {
+      "hint": "名称来自游戏内部，可逐个关闭看画面变化。打开背包或地图后刷新，会列出更多",
+      "search": "搜索界面",
+      "none": "没有可隐藏的界面",
+      "showAll": "全部显示",
+      "world": "场景中",
+      "hidden": "{{count}} 项已隐藏",
+      "incomplete": "界面太多，只列出了一部分",
+      "unavailable": "当前游戏版本还不支持隐藏单个界面",
+      "connecting": "正在连接游戏界面",
+      "connectingHint": "一直没有列出时，请回到游戏等几秒，再打开悬浮窗",
+      "gone": "游戏界面已变化，列表已刷新，请再试一次"
     }
   },
   "hdr": {

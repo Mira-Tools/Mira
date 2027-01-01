@@ -1,10 +1,11 @@
-//! What the running EFMR can do beside the controls of Mods: performances
+//! What the running EFMR can do beside the controls of Mods: performances, switching Mods for this run, and
+//! parts of the game's interface
 //! (`native/efmr/docs/control.md`). An older one refuses a command it does not know, which [`is_missing`] tells.
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use super::{
-    control_pipe::{Connection, Control, ControlError},
+    control_pipe::{Connection, Control, ControlError, ReloadReply},
     efmr_said as said,
 };
 use crate::{games::mmd::MotionSet, prelude::*, support::js};
@@ -22,6 +23,11 @@ fn ask<T: DeserializeOwned>(control: &Control, connection: &mut Connection, word
 
 fn done(control: &Control, connection: &mut Connection, words: &[&str]) -> Answer<()> {
     ask::<IgnoredAny>(control, connection, words).map(drop)
+}
+
+/// Several numbers in one word.
+fn numbers(numbers: &[u32]) -> String {
+    numbers.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
 // ---- Performances ----
@@ -109,6 +115,179 @@ pub fn play(control: &Control, command: MotionCommand) -> Answer<Motion> {
         .map(Motion::told)
 }
 
+// ---- Mods of this run ----
+
+/// A folder with scripts the game has loaded, or left out for this run.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Pack {
+    pub index: u32,
+    /// Relative to EFMR's folder.
+    pub path: String,
+    pub enabled: bool,
+    /// Its keys answer.
+    pub keys: bool,
+    /// It was made for EFMR.
+    pub native: bool,
+    pub scripts: u32,
+    /// How many keys it has. None are counted while it is off.
+    pub bindings: u32,
+    /// The packs that would lose something without this one.
+    pub required_by: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Packs {
+    pub generation: u32,
+    pub packs: Vec<Pack>,
+}
+
+/// A pack that needs something of one that was to go.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Need {
+    pub index: u32,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Switched {
+    /// The scripts are loaded again. `failures` of them have faults.
+    Done { failures: u64 },
+    /// Nothing changed, because these packs would break.
+    Needed(Vec<Need>),
+}
+
+impl Packs {
+    /// The packs and every other enabled one that needs something of them, however many steps away.
+    pub fn with_dependents(&self, packs: &[u32]) -> Vec<u32> {
+        let mut all = packs.to_vec();
+        let mut next = 0;
+        while next < all.len() {
+            let pack = self.packs.iter().find(|pack| pack.index == all[next]);
+            for user in pack.into_iter().flat_map(|pack| &pack.required_by) {
+                let is_on = self.packs.iter().any(|pack| pack.index == *user && pack.enabled);
+                if is_on && !all.contains(user) {
+                    all.push(*user);
+                }
+            }
+            next += 1;
+        }
+        all
+    }
+}
+
+pub fn packs(control: &Control) -> Answer<Packs> {
+    control.call("pack", &[])
+}
+
+/// Packs of one request, of which a line takes no more.
+const PACKS: usize = 120;
+
+/// Leaves packs out of this run or takes them in again, and lists them anew. Nothing is written to the disk.
+pub fn switch_packs(control: &Control, generation: u32, packs: &[u32], on: bool) -> Answer<(Switched, Packs)> {
+    let verb = if on { "enable" } else { "disable" };
+    control.session(|connection| {
+        let (mut generation, mut failures) = (generation, 0);
+        for part in packs.chunks(PACKS) {
+            let reply = connection.request("pack", &[verb, &generation.to_string(), &numbers(part)])?;
+            if reply.field::<String>("error").as_deref() == Some("required") {
+                let needed = reply.field("requiredBy").unwrap_or_default();
+                return Ok((Switched::Needed(needed), ask(control, connection, &["pack"])?));
+            }
+            let reply: ReloadReply = reply.read(control.spec)?;
+            generation = reply.generation.unwrap_or(generation);
+            failures = reply.failures;
+        }
+        Ok((Switched::Done { failures }, ask(control, connection, &["pack"])?))
+    })
+}
+
+/// Whether the keys of packs answer in this run.
+pub fn answer_keys(control: &Control, generation: u32, packs: &[u32], on: bool) -> Answer<Packs> {
+    control.session(|connection| {
+        let mut generation = generation;
+        for part in packs.chunks(PACKS) {
+            let words = ["keys", if on { "on" } else { "off" }, &generation.to_string(), &numbers(part)];
+            let reply: ReloadReply = connection.request("pack", &words)?.read(control.spec)?;
+            generation = reply.generation.unwrap_or(generation);
+        }
+        ask(control, connection, &["pack"])
+    })
+}
+
+// ---- The game's interface ----
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayersState {
+    /// The game has not answered yet, which it does only in front.
+    #[default]
+    Connecting,
+    /// This version of the game lacks something.
+    Unavailable,
+    Ready,
+}
+
+/// A canvas of the game's interface, or a group in one.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Layer {
+    /// Of this one object. A page the game builds anew has others.
+    pub id: u32,
+    /// The canvas it is in. Nothing for one that stands alone.
+    pub parent: Option<u32>,
+    /// What the game calls it.
+    pub name: String,
+    pub canvas: bool,
+    /// It hangs in the scene instead of on the screen.
+    pub world: bool,
+    /// Hidden from here. What the game hides itself is not told.
+    pub hidden: bool,
+}
+
+impl Layer {
+    /// The name without what the engine adds to a copy.
+    pub fn label(&self) -> &str {
+        let name = self.name.trim();
+        let name = name.strip_suffix("(Clone)").unwrap_or(name).trim_end();
+        if name.is_empty() { &self.name } else { name }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Layers {
+    pub state: LayersState,
+    /// The game has no more than these.
+    pub complete: bool,
+    /// Those in front come first, and groups follow their canvas.
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerChange {
+    Hide(Vec<u32>),
+    Show(Vec<u32>),
+    ShowAll,
+}
+
+/// Takes the game a moment, so it is no question for a loop once there is an answer.
+pub fn layers(control: &Control) -> Answer<Layers> {
+    control.call("layers", &[])
+}
+
+pub fn change_layers(control: &Control, change: &LayerChange) -> Answer<()> {
+    let (verb, layers) = match change {
+        LayerChange::Hide(layers) => ("hide", numbers(layers)),
+        LayerChange::Show(layers) => ("show", numbers(layers)),
+        LayerChange::ShowAll => ("show", "all".to_owned()),
+    };
+    control.session(|connection| done(control, connection, &["layers", verb, &layers]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{super::efmr_control::SPEC, *};
@@ -128,12 +307,15 @@ mod tests {
 
     #[test]
     fn an_older_runtime_is_told_apart_from_one_that_refuses() {
-        let old = serve(&[]);
+        let old = serve(&[("pack", json!({ "ok": false, "error": "not_ready" }))]);
         let control = old.control(&SPEC);
-        assert!(is_missing(&motion(&control).unwrap_err()));
+        for missing in [motion(&control).map(drop), layers(&control).map(drop)] {
+            assert!(is_missing(&missing.unwrap_err()));
+        }
         // The pipe takes a moment to be free again.
         let answer = std::iter::repeat_with(|| motion_if_free(&control)).find(|answer| !matches!(answer, Ok(None)));
         assert!(answer.unwrap().is_err_and(|error| is_missing(&error)));
+        assert!(!is_missing(&packs(&control).unwrap_err()));
         assert!(!is_missing(&SPEC.error(Failure::NotRunning)));
     }
 
@@ -164,5 +346,68 @@ mod tests {
         assert_eq!((idle.neighbour(1), idle.neighbour(-1), Motion::default().neighbour(1)), (Some(0), Some(1), None));
         let failed = serve(&[("motion", json!({ "phase": "idle", "problem": "no character in the world" }))]);
         assert_eq!(motion(&failed.control(&SPEC)).unwrap().problem.as_deref(), Some("场景里没有可以跳的角色"));
+    }
+
+    fn pack(index: u32, enabled: bool, required_by: &[u32]) -> Value {
+        json!({ "index": index, "path": format!("Mods\\Role\\{index}"), "enabled": enabled, "keys": true, "native": true,
+            "scripts": 1, "bindings": 4, "requiredBy": required_by })
+    }
+
+    #[test]
+    fn packs_leave_the_run_together_with_those_that_need_them() {
+        let listed = json!({ "generation": 5, "packs": [pack(0, true, &[1]), pack(1, true, &[2, 3]), pack(2, true, &[]), pack(3, false, &[])] });
+        let pipe = serve(&[
+            ("pack", listed),
+            ("pack disable 5 0", json!({ "ok": false, "error": "required", "requiredBy": [{ "index": 1, "path": "Mods\\Role\\1", "needs": [0], "name": "$x" }] })),
+            ("pack disable 5 0,1,2", json!({ "generation": 6, "failures": 1, "ms": 41.3 })),
+            ("pack enable 6 0", json!({ "generation": 7 })),
+            ("pack keys off 5 2", json!({ "generation": 6 })),
+        ]);
+        let control = pipe.control(&SPEC);
+        let found = packs(&control).unwrap();
+        assert_eq!((found.packs[0].required_by.clone(), found.packs[3].enabled), (vec![1], false));
+        let (refused, _) = switch_packs(&control, 5, &[0], false).unwrap();
+        assert_eq!(refused, Switched::Needed(vec![Need { index: 1, path: "Mods\\Role\\1".into() }]));
+        // The one that is off already needs nothing.
+        let all = found.with_dependents(&[0]);
+        assert_eq!(all, [0, 1, 2]);
+        assert_eq!(switch_packs(&control, 5, &all, false).unwrap().0, Switched::Done { failures: 1 });
+        assert_eq!(switch_packs(&control, 6, &[0], true).unwrap().0, Switched::Done { failures: 0 });
+        answer_keys(&control, 5, &[2], false).unwrap();
+        assert_eq!(switch_packs(&control, 4, &[0], true).unwrap_err().remote(), Some("unknown_command"));
+    }
+
+    #[test]
+    fn many_packs_take_several_requests_that_follow_the_generation() {
+        let pipe = FakePipe::serve(|request| {
+            let generation: u64 = request.arguments.get(1).and_then(|text| text.parse().ok()).unwrap_or_default();
+            Reply::Json(json!({ "ok": true, "generation": generation + 1, "packs": [] }))
+        });
+        let all: Vec<u32> = (0..250).collect();
+        switch_packs(&pipe.control(&SPEC), 5, &all, true).unwrap();
+        let sent = pipe.requests();
+        let starts: Vec<&str> = sent.iter().map(|line| &line[..line.len().min(17)]).collect();
+        assert_eq!(starts, ["pack enable 5 0,1", "pack enable 6 120", "pack enable 7 240", "pack"]);
+        assert!(sent.iter().all(|line| line.len() < 1000));
+    }
+
+    #[test]
+    fn layers_are_named_and_changed_by_their_numbers() {
+        let pipe = serve(&[
+            ("layers", json!({ "state": "ready", "complete": true, "layers": [
+                { "id": 3, "parent": null, "name": "HudPanel(Clone)", "order": 100, "canvas": true, "world": false, "hidden": false },
+                { "id": 4, "parent": 3, "name": "MiniMap", "order": 100, "canvas": false, "world": false, "hidden": true }] })),
+            ("layers hide 3,4", json!({})),
+            ("layers show all", json!({})),
+            ("layers show 9", json!({ "ok": false, "error": "not_found" })),
+        ]);
+        let control = pipe.control(&SPEC);
+        let found = layers(&control).unwrap();
+        assert_eq!((found.state, found.layers[0].label(), found.layers[1].parent), (LayersState::Ready, "HudPanel", Some(3)));
+        change_layers(&control, &LayerChange::Hide(vec![3, 4])).unwrap();
+        change_layers(&control, &LayerChange::ShowAll).unwrap();
+        assert_eq!(change_layers(&control, &LayerChange::Show(vec![9])).unwrap_err().remote(), Some("not_found"));
+        let waiting = serve(&[("layers", json!({ "state": "connecting", "complete": true, "layers": [] }))]);
+        assert_eq!(layers(&waiting.control(&SPEC)).unwrap().state, LayersState::Connecting);
     }
 }
