@@ -19,6 +19,7 @@ use super::{
     efmr_diagnostics::{self, DiagnosticChange, DiagnosticUpdate, Diagnostics},
     efmr_keys::{self, EfmrHotkeys},
     efmr_motion::{self, MotionField, MotionSettings, MotionValue},
+    efmr_voices::{self, VoiceChange, VoiceSettings},
     native_camera::{self, CameraField, CameraSettings, CameraValue},
     native_runtime::{LocalRuntime, RuntimeSnapshot},
     native_runtime_reader::RuntimeReader,
@@ -76,8 +77,9 @@ pub struct EfmrStatus {
     pub camera: Option<CameraSettings>,
     /// Nothing for an EFMR that plays no performances.
     pub motion: Option<MotionSettings>,
-    /// How the cloth of the squad behaves.
+    /// How the cloth of the squad behaves, and who speaks another language.
     pub cloth: Option<ClothSettings>,
+    pub voices: Option<VoiceSettings>,
     /// The player's own keys.
     pub binds: Option<BindSettings>,
     /// The package at hand.
@@ -324,6 +326,7 @@ impl EfmrService {
             camera: installed.then(|| native_camera::camera_settings(&self.root, version.as_deref())),
             motion: installed.then(|| efmr_motion::read(&self.root, version.as_deref())).flatten(),
             cloth: installed.then(|| efmr_cloth::read(&self.root, version.as_deref())).flatten(),
+            voices: installed.then(|| efmr_voices::read(&self.root, version.as_deref())).flatten(),
             binds: installed.then(|| efmr_binds::read(&self.root, version.as_deref())).flatten(),
             version,
             updates: self.package.state(package.as_ref().and_then(|package| package.version.as_deref())),
@@ -444,6 +447,11 @@ impl EfmrService {
     pub fn set_cloth(&self, change: &ClothChange) -> Result<ClothSettings> {
         let version = self.version();
         self.write(|| efmr_cloth::write(&self.root, change), || efmr_cloth::read(&self.root, version.as_deref()).unwrap_or_default())
+    }
+
+    pub fn set_voice(&self, change: &VoiceChange) -> Result<VoiceSettings> {
+        let version = self.version();
+        self.write(|| efmr_voices::write(&self.root, change), || efmr_voices::read(&self.root, version.as_deref()).unwrap_or_default())
     }
 
     pub fn set_bind(&self, change: &BindChange) -> Result<BindSettings> {

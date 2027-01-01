@@ -64,6 +64,7 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.efmr.options.ink_weapon",
                 "settings.efmr.options.ink_character",
                 "desktop.efmr.cloth.title",
+                "desktop.efmr.voices.title",
                 "settings.efmr.options.radial_blur",
                 "settings.efmr.options.damage_text",
                 "settings.efmr.uid.title",

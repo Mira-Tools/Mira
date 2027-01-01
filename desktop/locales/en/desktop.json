@@ -240,6 +240,24 @@
       "own": "Own",
       "times": "×",
       "speed": "m/s"
+    },
+    "voices": {
+      "title": "Voice language of single characters",
+      "summary": "Lets single characters speak another language. Only for stories and longer lines, not for short calls in a fight",
+      "enabled": "Use these languages",
+      "enabledHint": "Download the voices you want in the settings of the game first",
+      "game": "As the game",
+      "languages": {
+        "chinese": "Chinese",
+        "japanese": "Japanese",
+        "english": "English",
+        "korean": "Korean"
+      },
+      "again": "Look again who has spoken",
+      "add": "Add a character",
+      "addHint": "Anyone else appears here after speaking a line of a story. Refresh the list above",
+      "badName": "The name can have letters, digits, underscores, hyphens and dots only",
+      "tooMany": "There can be 256 at most"
     }
   }
 }

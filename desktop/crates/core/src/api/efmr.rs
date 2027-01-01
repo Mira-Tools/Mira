@@ -5,7 +5,7 @@
 use crate::{
     games::endfield::{
         control_pipe::{Control, ControlError, Failure},
-        efmr_binds, efmr_control, efmr_live as live, efmr_motion, service,
+        efmr_binds, efmr_control, efmr_live as live, efmr_motion, efmr_voices, service,
     },
     overlay::{mod_comparison, mod_controls},
     prelude::*,
@@ -23,7 +23,8 @@ pub use crate::games::{
             PerfCommand, Performance, Phase, Switched,
         },
         efmr_motion::{MotionField, MotionSettings, MotionValue},
-        efmr_names::{ModName, ModNames},
+        efmr_names::{ModName, ModNames, character_name, characters},
+        efmr_voices::{VoiceChange, VoiceLanguage, VoiceSettings},
     },
     mmd::{MotionSet, MotionSets},
 };
@@ -133,6 +134,15 @@ pub fn open_motion_folder() -> Result<()> {
 /// Changes how the cloth of the squad behaves. A running game takes it over on its next reload, as it does the next two.
 pub fn set_cloth(change: &ClothChange) -> Result<ClothSettings> {
     operation_log::run("settings:efmr-cloth", change, || service::efmr().set_cloth(change))
+}
+
+pub fn set_voice(change: &VoiceChange) -> Result<VoiceSettings> {
+    operation_log::run("settings:efmr-voices", change, || service::efmr().set_voice(change))
+}
+
+/// The game's names of those who have spoken since it was started last, the latest first.
+pub fn heard_speakers() -> Vec<String> {
+    efmr_voices::heard(&service::efmr().root)
 }
 
 /// Gives something of a Mod a key of the player's own, or takes it away.
