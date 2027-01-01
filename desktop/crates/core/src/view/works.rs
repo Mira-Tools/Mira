@@ -1,6 +1,7 @@
 //! How a work of movements is described: for how many it is, what comes with it and how long it is.
 
 use crate::games::mmd::MotionSet;
+pub use crate::games::mmd::{Placed, Spot};
 
 /// `3:21`.
 pub fn clock(seconds: f64) -> String {

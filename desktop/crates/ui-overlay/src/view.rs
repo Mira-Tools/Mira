@@ -306,7 +306,7 @@ impl OverlayView {
                 page.clone().into_any_element()
             }
             Page::Motion if has_efmr(cx) => {
-                let page = self.pages.efmr_motion.get_or_insert_with(|| cx.new(|cx| EfmrMotionPage::new(state, cx)));
+                let page = self.pages.efmr_motion.get_or_insert_with(|| cx.new(|cx| EfmrMotionPage::new(state, window, cx)));
                 page.clone().into_any_element()
             }
             Page::Motion if self.state.read(cx).has_engine() => {

@@ -10,6 +10,7 @@ use super::{
     control_pipe::{Connection, Control, ControlError, Failure, ReloadReply},
     efmr_said as said,
 };
+pub use crate::games::mmd::{Placed, Spot};
 use crate::{games::mmd::MotionSet, prelude::*, support::js};
 
 pub type Answer<T> = std::result::Result<T, ControlError>;
@@ -56,31 +57,6 @@ pub struct Dancer {
     pub name: String,
     /// A copy of somebody who is not in the squad.
     pub stand_in: bool,
-}
-
-/// Where the stage or a dancer was put: metres to the right, up and forward, and degrees to the right.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Spot {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub turn: f64,
-}
-
-impl Spot {
-    /// How far somebody can be put aside, and up or down.
-    pub const REACH: f64 = 5.;
-    pub const HEIGHT: f64 = 2.;
-}
-
-/// The stage, dancer 0, or a dancer who was put elsewhere.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Placed {
-    pub dancer: u32,
-    #[serde(flatten)]
-    pub spot: Spot,
 }
 
 /// The works and what plays of them.
@@ -156,12 +132,8 @@ pub fn play(control: &Control, command: MotionCommand) -> Answer<Motion> {
         MotionCommand::Stop => vec!["stop".into()],
         MotionCommand::Seek(seconds) => vec!["seek".into(), js::number((seconds.max(0.) * 100.).round() / 100.)],
         MotionCommand::Repeat(on) => vec!["loop".into(), if on { "on" } else { "off" }.into()],
-        MotionCommand::Place { dancer, spot } => {
-            let within = |value: f64, most: f64| js::number((value.clamp(-most, most) * 1000.).round() / 1000. + 0.);
-            let [x, z] = [spot.x, spot.z].map(|value| within(value, Spot::REACH));
-            vec!["place".into(), dancer.to_string(), x, within(spot.y, Spot::HEIGHT), z, within(spot.turn, 360.)]
-        }
-        MotionCommand::ResetPlace(dancer) => vec!["place".into(), dancer.to_string(), "reset".into()],
+        MotionCommand::Place { dancer, spot } => Spot::command(dancer, Some(spot)),
+        MotionCommand::ResetPlace(dancer) => Spot::command(dancer, None),
     };
     let words: Vec<&str> = std::iter::once("motion").chain(words.iter().map(String::as_str)).collect();
     control

@@ -30,6 +30,7 @@ pub mod number;
 pub mod overlay;
 pub mod panes;
 pub mod picture;
+pub mod placing;
 pub mod rich_text;
 pub mod scroll;
 pub mod select;

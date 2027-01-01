@@ -7,9 +7,9 @@ use qaqr_core::{
     error::Result,
     task,
 };
-use qaqr_ui::prelude::*;
+use qaqr_ui::{placing::PlacePanel, prelude::*};
 
-use super::{LOOK, LOOK_CLOSELY, follow, keep, notice, placeholder, said, stage::Moving, text};
+use super::{LOOK, LOOK_CLOSELY, follow, keep, notice, placeholder, said, text};
 use crate::{
     chrome, say,
     state::{OverlayState, StateEvent},
@@ -31,15 +31,14 @@ pub struct MotionPage {
     query: SharedString,
     /// Raised by every command.
     pub(super) revision: u64,
-    /// The stage or a dancer on the way to another place.
-    pub(super) moving: Moving,
+    pub(super) stage: Entity<PlacePanel>,
     applying: bool,
     handing: Option<Task<()>>,
     _follow: Task<()>,
 }
 
 impl MotionPage {
-    pub fn new(state: Entity<OverlayState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(state: Entity<OverlayState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&state, |this, _, event: &StateEvent, cx| {
             if matches!(event, StateEvent::Shown | StateEvent::Reloaded) {
                 this.read(cx);
@@ -54,7 +53,7 @@ impl MotionPage {
             works: None,
             query: SharedString::default(),
             revision: 0,
-            moving: Moving::default(),
+            stage: Self::panel(window, cx),
             applying: false,
             handing: None,
             _follow: follow(open, efmr::motion, Self::receive, cx),
@@ -82,6 +81,7 @@ impl MotionPage {
         let before = self.motion.clone();
         keep(&mut self.motion, answer);
         if before != self.motion {
+            self.tell_stage(cx);
             cx.notify();
         }
         match said(&self.motion) {
@@ -91,7 +91,7 @@ impl MotionPage {
     }
 
     /// Asks the game for something and shows what it says then.
-    pub(super) fn send(&mut self, work: impl FnOnce() -> Result<Motion> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, work: impl FnOnce() -> Result<Motion> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         self.revision += 1;
         cx.spawn_in(window, async move |this, cx| {
             let answer = task::attempt(work).await;
@@ -101,6 +101,7 @@ impl MotionPage {
                     Ok(motion) => this.motion = Some(Heard::Said(motion)),
                     Err(error) => say::failed(&error, window, cx),
                 }
+                this.tell_stage(cx);
                 cx.notify();
             });
         })
@@ -311,9 +312,7 @@ impl Render for MotionPage {
                 let settings = settings.clone();
                 let motion = said(&self.motion).cloned();
                 let player = motion.as_ref().map(|motion| self.player(motion, &tokens, cx));
-                // Before anything plays one can only guess where somebody is going to stand.
-                let plays = motion.filter(|motion| matches!(motion.phase, Phase::Playing | Phase::Paused));
-                let stage = plays.and_then(|motion| self.stage(&motion, cx));
+                let stage = self.stage();
                 div()
                     .flex()
                     .flex_col()

@@ -10,7 +10,7 @@ use super::{
     ini_file::{Ini, Wins},
     pak::spf::dialect,
 };
-use crate::prelude::*;
+use crate::{prelude::*, support::js};
 
 const SETTINGS: &str = "set.ini";
 const MUSIC: [&str; 8] = ["wav", "mp3", "flac", "ogg", "m4a", "aac", "wma", "opus"];
@@ -41,6 +41,44 @@ pub struct MotionSets {
     /// Their lengths are still being read.
     pub scanning: bool,
     pub sets: Vec<MotionSet>,
+}
+
+/// Where the stage or a dancer was put: metres to the right, up and forward, and degrees to the right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub turn: f64,
+}
+
+impl Spot {
+    /// How far somebody can be put aside, and up or down.
+    pub const REACH: f64 = 5.;
+    pub const HEIGHT: f64 = 2.;
+
+    /// Right, up, forward and the turn, with what is within reach.
+    pub(super) fn within(self) -> [f64; 4] {
+        // The sum turns a negative zero into the plain one.
+        let within = |value: f64, most: f64| (value.clamp(-most, most) * 1000.).round() / 1000. + 0.;
+        [within(self.x, Self::REACH), within(self.y, Self::HEIGHT), within(self.z, Self::REACH), within(self.turn, 360.)]
+    }
+
+    /// What a runtime is asked for after `motion`. Without a spot the dancer, or the stage as 0, goes back.
+    pub(super) fn command(dancer: u32, spot: Option<Self>) -> Vec<String> {
+        let place = spot.map_or_else(|| vec!["reset".to_owned()], |spot| spot.within().map(js::number).into());
+        ["place".to_owned(), dancer.to_string()].into_iter().chain(place).collect()
+    }
+}
+
+/// The stage, dancer 0, or a dancer who was put elsewhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Placed {
+    pub dancer: u32,
+    #[serde(flatten)]
+    pub spot: Spot,
 }
 
 /// Who reads the folder.
