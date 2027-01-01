@@ -431,7 +431,11 @@ impl KeyList {
             KeySubject::PadSwitch => words.hint = text("hints.pad_pad_toggle"),
             KeySubject::Pad { field: PadField::PadChord, .. } => words.hint = text("pad.chord"),
             KeySubject::Bind { bind, group, .. } => words.hint = format!("{} · {}", group.title, bind_action_name(bind.action)),
-            KeySubject::Camera { .. } | KeySubject::Pad { .. } | KeySubject::Motion(_) => {}
+            KeySubject::Motion(field) => {
+                let hint = format!("desktop.efmr.motion.keys.hints.{}", field.key());
+                words.hint = if crate::i18n::exists(&hint) { t!(hint) } else { String::new() };
+            }
+            KeySubject::Camera { .. } | KeySubject::Pad { .. } => {}
         }
         words.state.extend(row.inactive.map(|inactive| text(&format!("inactive.{}", inactive.name()))));
         words.state.extend(row.fixed.map(|fixed: FixedBy| text(&format!("fixed.{}", fixed.name()))));

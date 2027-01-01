@@ -8,6 +8,7 @@ mod own;
 mod pad;
 mod rows;
 mod scripts;
+mod stage;
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -310,7 +311,7 @@ impl Render for KeysPage {
         .children(self.gamepad(&list, &visible, cx))
         .children(self.section("sources.camera", Some("cameraHint"), &visible.camera, &list, cx))
         .children(no_camera)
-        .children(self.section("sources.motion", None, &visible.motion, &list, cx))
+        .children(self.motion(&visible.motion, &list, cx))
         .children(own)
         .when(wants_mods, |page| page.child(self.mods(&list, &visible, cx)))
         .when(empty, |page| {

@@ -932,7 +932,7 @@ impl Summary {
     fn add_motion(&mut self, facts: &Facts) {
         let Some(motion) = facts.motion.as_ref().filter(|motion| motion.fault.is_none()) else { return };
         let off = (!motion.is_on(MotionField::Enabled)).then_some(Inactive::MotionOff);
-        for field in MotionField::KEYS {
+        for field in MotionField::keys().filter(|field| motion.has(*field)) {
             let value = motion.word(field).to_owned();
             let id = format!("motion:{}", field.key());
             let bound = value != "off";

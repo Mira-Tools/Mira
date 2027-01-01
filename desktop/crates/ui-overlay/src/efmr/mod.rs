@@ -3,6 +3,7 @@
 mod diagnostics;
 mod motion;
 mod session;
+mod stage;
 
 use std::time::Duration;
 

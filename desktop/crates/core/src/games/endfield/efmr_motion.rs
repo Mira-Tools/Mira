@@ -16,6 +16,14 @@ const MAX_BYTES: usize = 8192;
 /// The first runtime that plays them.
 pub const SINCE: Version = [1, 1, 0, 368];
 const SKIRTS: Version = [1, 1, 0, 398];
+/// Dancers can be put elsewhere.
+const PLACES: Version = [1, 1, 0, 417];
+/// Characters from outside the squad join in.
+const STAND_INS: Version = [1, 1, 0, 419];
+/// The mouse pulls parts of a dancer.
+const DRAG: Version = [1, 1, 0, 420];
+/// How many dancers can be named beside the character the player moves.
+pub const PARTNERS: usize = 7;
 const READER: Reader = Reader { converted: Some("efmotion"), texts: "desktop.efmr.motion" };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +34,8 @@ enum Kind {
     Name,
     /// Parts of names of bones, or `auto`.
     Bones,
+    /// Names of characters in the game's files. An empty text stands for nobody, which the file has no word for.
+    Cast,
     Key,
 }
 
@@ -55,7 +65,7 @@ macro_rules! fields {
     };
 }
 
-use Kind::{Bones, Key, Name, Number, Switch};
+use Kind::{Bones, Cast, Key, Name, Number, Switch};
 
 fields! {
     Enabled "enabled" SINCE, Switch(true);
@@ -66,6 +76,12 @@ fields! {
     Volume "volume" SINCE, Number { low: 0., high: 1., default: 0.6 };
     /// The whole squad dances a work for one.
     Squad "squad" SINCE, Switch(false);
+    /// Dancers 2 and up, for works that name none.
+    Partners "cast" STAND_INS, Cast;
+    /// Who is not in the squad comes for the dance.
+    StandIns "stand_ins" STAND_INS, Switch(true);
+    /// A dancer who was moved stands on the ground there.
+    PlaceGround "place_ground" PLACES, Switch(true);
     Repeat "loop" SINCE, Switch(false);
     StopOnMove "stop_on_move" SINCE, Switch(true);
     StopInFight "stop_in_fight" SINCE, Switch(true);
@@ -87,6 +103,19 @@ fields! {
     PauseKey "pause" SINCE, Key;
     PreviousKey "previous" SINCE, Key;
     NextKey "next" SINCE, Key;
+    /// Chooses what the other keys move: the stage, then one dancer after another.
+    PlaceNextKey "place_next" PLACES, Key;
+    PlaceLeftKey "place_left" PLACES, Key;
+    PlaceRightKey "place_right" PLACES, Key;
+    PlaceForwardKey "place_forward" PLACES, Key;
+    PlaceBackKey "place_back" PLACES, Key;
+    PlaceUpKey "place_up" PLACES, Key;
+    PlaceDownKey "place_down" PLACES, Key;
+    PlaceTurnLeftKey "place_turn_left" PLACES, Key;
+    PlaceTurnRightKey "place_turn_right" PLACES, Key;
+    PlaceResetKey "place_reset" PLACES, Key;
+    /// Pulls the part of a dancer under the cursor along, usually a button of the mouse.
+    DragKey "drag" DRAG, Key;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,7 +145,26 @@ impl From<&str> for MotionValue {
 }
 
 impl MotionField {
-    pub const KEYS: [Self; 4] = [Self::PlayKey, Self::PauseKey, Self::PreviousKey, Self::NextKey];
+    /// Keys for what plays.
+    pub const PLAY_KEYS: [Self; 4] = [Self::PlayKey, Self::PauseKey, Self::PreviousKey, Self::NextKey];
+    /// Keys that put dancers elsewhere, each with its place on the numeric pad.
+    pub const PLACE_KEYS: [(Self, &str); 10] = [
+        (Self::PlaceNextKey, "decimal"),
+        (Self::PlaceLeftKey, "numpad4"),
+        (Self::PlaceRightKey, "numpad6"),
+        (Self::PlaceForwardKey, "numpad8"),
+        (Self::PlaceBackKey, "numpad5"),
+        (Self::PlaceUpKey, "numpad9"),
+        (Self::PlaceDownKey, "numpad3"),
+        (Self::PlaceTurnLeftKey, "numpad7"),
+        (Self::PlaceTurnRightKey, "numpad1"),
+        (Self::PlaceResetKey, "numpad0"),
+    ];
+
+    /// Every key of the file.
+    pub fn keys() -> impl Iterator<Item = Self> {
+        Self::ALL.iter().copied().filter(|field| field.kind() == Key)
+    }
 
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|field| field.key() == key)
@@ -128,6 +176,7 @@ impl MotionField {
             Number { default, .. } => default.into(),
             Name => "Motions".into(),
             Bones => "auto".into(),
+            Cast => "".into(),
             Key => "off".into(),
         }
     }
@@ -142,6 +191,7 @@ impl MotionField {
             Number { low, high, .. } => text.parse::<f64>().ok().filter(|value| (low..=high).contains(value)).map(Into::into),
             Name => is_folder(text).then(|| text.into()),
             Bones => is_bones(text).then(|| text.into()),
+            Cast => is_cast(text).then(|| text.into()),
             Key => (!text.is_empty()).then(|| text.into()),
         }
     }
@@ -167,6 +217,14 @@ fn is_folder(name: &str) -> bool {
 /// EFMR compares names of bones without blanks and underscores.
 pub(super) fn is_bone(name: &str) -> bool {
     name.chars().any(|letter| !letter.is_whitespace() && letter != '_')
+}
+
+fn is_cast(text: &str) -> bool {
+    let is_name = |name: &str| {
+        let name = name.trim();
+        (1..=64).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    };
+    text.split(',').count() <= PARTNERS && text.split(',').all(is_name)
 }
 
 fn is_bones(text: &str) -> bool {
@@ -212,7 +270,12 @@ impl MotionSettings {
 
     /// The field that has a key, other than `field` itself.
     pub fn key_owner(&self, field: MotionField, key: &str) -> Option<MotionField> {
-        MotionField::KEYS.into_iter().find(|other| *other != field && key != "off" && self.word(*other) == key)
+        MotionField::keys().find(|other| *other != field && key != "off" && self.word(*other) == key)
+    }
+
+    /// The names of dancers 2 and up, as the game's files have them.
+    pub fn partners(&self) -> Vec<&str> {
+        self.word(MotionField::Partners).split(',').map(str::trim).filter(|name| !name.is_empty()).collect()
     }
 }
 
@@ -231,7 +294,7 @@ fn read_file(root: &Path) -> std::result::Result<Current, FileFault> {
         if let Some(field) = MotionField::from_key(entry.name) {
             let value = field.parse(entry.value).ok_or_else(|| fault(entry.line + 1))?;
             let taken = |other: &MotionField| *other != field && values.get(other) == Some(&value);
-            if field.kind() == Key && value != MotionValue::from("off") && MotionField::KEYS.iter().any(taken) {
+            if field.kind() == Key && value != MotionValue::from("off") && MotionField::keys().any(|other| taken(&other)) {
                 return Err(fault(entry.line + 1));
             }
             values.insert(field, value);
@@ -279,7 +342,7 @@ pub fn write(root: &Path, changes: &[(MotionField, Option<MotionValue>)], versio
     // EFMR has more keys there than are set here.
     let entries = scan(&document.lines, SECTION).unwrap_or_default();
     let is_key = |name: &str| MotionField::from_key(name).is_none_or(|field| field.kind() == Key);
-    let doubled = MotionField::KEYS.into_iter().map(|field| (field, settings.word(field))).filter(|(_, key)| *key != "off").any(
+    let doubled = MotionField::keys().map(|field| (field, settings.word(field))).filter(|(_, key)| *key != "off").any(
         |(field, key)| entries.iter().any(|entry| entry.name != field.key() && entry.value == key && is_key(entry.name)),
     );
     ensure!(!doubled, t!("backend.efmr.optionsKeyTaken"));
@@ -351,6 +414,34 @@ mod tests {
         assert!(write(root, &[(Skirt, Some(false.into()))], older).is_err());
         assert!(read(root, older).is_some_and(|settings| settings.has(Camera) && !settings.has(Skirt)));
         assert!(read(root, Some("1.1.0.365")).is_none() && read(root, None).is_none());
+    }
+
+    #[test]
+    fn who_dances_and_the_keys_of_the_stage_come_with_their_versions() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let places = "[motion]\nplace=0.000,0.000,1.500,180.0\nplace2=-0.400,0.000,0.000,0.0\n";
+        fs::write(root.join(FILE), places).unwrap();
+        let has = |version: &str| {
+            let settings = read(root, Some(version)).unwrap();
+            [PlaceGround, StandIns, Partners, PlaceLeftKey, DragKey].map(|field| settings.has(field))
+        };
+        assert_eq!(has("1.1.0.416"), [false; 5]);
+        assert_eq!(has("1.1.0.417"), [true, false, false, true, false]);
+        assert_eq!(has("1.1.0.420"), [true; 5]);
+        assert!(read(root, NEW).unwrap().partners().is_empty());
+        let new = Some("1.1.0.435");
+        write(root, &[(Partners, Some("chr_0005_chen, chr_0004_pelica".into())), (DragKey, Some("xbutton1".into()))], new).unwrap();
+        // EFMR keeps the places in the same file.
+        let text = fs::read_to_string(root.join(FILE)).unwrap();
+        assert_eq!(text, format!("{places}cast=chr_0005_chen, chr_0004_pelica\ndrag=xbutton1\n"));
+        let settings = read(root, new).unwrap();
+        assert_eq!((settings.partners(), settings.key_owner(PlayKey, "xbutton1")), (vec!["chr_0005_chen", "chr_0004_pelica"], Some(DragKey)));
+        for wrong in ["", "chr_0005_chen,", "陈千语", "a,b,c,d,e,f,g,h"] {
+            assert!(write(root, &[(Partners, Some(wrong.into()))], new).is_err(), "{wrong}");
+        }
+        write(root, &[(Partners, None)], new).unwrap();
+        assert!(!fs::read_to_string(root.join(FILE)).unwrap().contains("cast"));
     }
 
     #[test]

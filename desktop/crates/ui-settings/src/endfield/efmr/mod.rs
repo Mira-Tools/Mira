@@ -94,6 +94,8 @@ pub fn pages() -> Vec<PageDef> {
                 "desktop.efmr.motion.folder",
                 "desktop.efmr.motion.who",
                 "desktop.efmr.motion.volume",
+                "desktop.efmr.motion.stand_ins",
+                "desktop.efmr.motion.cast",
                 "desktop.efmr.motion.skirt",
             ],
         ),
@@ -111,7 +113,7 @@ pub fn pages() -> Vec<PageDef> {
                 ],
             )
             .finds("camera", &["settings.efmrKeys.sources.camera", "settings.efmrKeys.sources.cameraPad"])
-            .finds("motion", &["settings.efmrKeys.sources.motion"])
+            .finds("motion", &["settings.efmrKeys.sources.motion", "desktop.efmr.motion.keys.stage"])
             .finds("own", &["desktop.efmr.binds.title"])
             .finds("mod", &["settings.efmrKeys.sources.mod", "settings.efmr.options.menu_only"])
             .finds("conflict", &["settings.efmrKeys.conflictsTitle"]),

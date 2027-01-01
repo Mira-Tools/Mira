@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use qaqr_core::{
-    api::efmr::{self, MotionField, MotionSets, MotionSettings, MotionValue},
+    api::efmr::{self, MotionField, MotionSets, MotionSettings, MotionValue, PARTNERS},
     i18n, task,
     view::{
         efmr_keys::value_name,
@@ -141,7 +141,7 @@ impl MotionPage {
             .option(false, text("solo"))
             .option(true, text("all"))
             .on_change(self.set(MotionField::Squad, |all: &bool| *all));
-        let keys = MotionField::KEYS.into_iter().filter(|field| settings.word(*field) != "off").map(|field| {
+        let keys = MotionField::PLAY_KEYS.into_iter().filter(|field| settings.word(*field) != "off").map(|field| {
             div()
                 .flex()
                 .items_center()
@@ -176,6 +176,51 @@ impl MotionPage {
             .child(self.switch(MotionField::StopInFight, settings))
             .child(keys)
             .child(more)
+    }
+
+    /// Who dances beside the character the player moves, and where they stand.
+    fn stage(&self, settings: &MotionSettings) -> Option<SettingGroup> {
+        if !settings.has(MotionField::PlaceGround) {
+            return None;
+        }
+        let partners = settings.has(MotionField::Partners).then(|| self.partners(settings));
+        let stand_ins = settings.has(MotionField::StandIns).then(|| self.switch(MotionField::StandIns, settings));
+        Some(
+            SettingGroup::new(text("stage"))
+                .description(text("stageHint"))
+                .children(stand_ins)
+                .children(partners)
+                .child(self.switch(MotionField::PlaceGround, settings)),
+        )
+    }
+
+    fn partners(&self, settings: &MotionSettings) -> SettingRow {
+        let chosen: Vec<String> = settings.partners().into_iter().map(str::to_owned).collect();
+        let efmr = self.efmr.downgrade();
+        let write = std::rc::Rc::new(move |names: Vec<String>, cx: &mut App| {
+            let value = (!names.is_empty()).then(|| MotionValue::from(names.join(",").as_str()));
+            let _ = efmr.update(cx, |efmr, cx| efmr.set_motion(MotionField::Partners, value, cx));
+        });
+        // The first is always the character the player moves.
+        let people = chosen.iter().enumerate().map(|(place, name)| {
+            let (write, chosen) = (write.clone(), chosen.clone());
+            let label = format!("{} · {}", place + 2, efmr::character_name(name).unwrap_or(name));
+            Chip::new(("partner", place), label).on_remove(move |_, _, cx| {
+                let mut names = chosen.clone();
+                names.remove(place);
+                write(names, cx);
+            })
+        });
+        let people: Vec<_> = people.collect();
+        let add = (chosen.len() < PARTNERS).then(|| {
+            let (write, chosen) = (write.clone(), chosen.clone());
+            let add = Combobox::new("add-partner", None::<&'static str>).placeholder(text("addPartner")).width(px(150.));
+            add.options(efmr::characters()).on_change(move |name: &&'static str, _, cx| {
+                write(chosen.iter().cloned().chain([(*name).to_owned()]).collect(), cx);
+            })
+        });
+        let people = div().flex().flex_wrap().items_center().justify_end().gap(px(6.)).max_w(px(460.)).children(people).children(add);
+        Self::row(MotionField::Partners).control(people)
     }
 
     fn skirts(&self, settings: &MotionSettings) -> Option<SettingGroup> {
@@ -232,6 +277,7 @@ impl Render for MotionPage {
             .child(SettingGroup::new("").child(self.switch(MotionField::Enabled, &settings)))
             .child(self.works(cx))
             .children(on.then(|| self.playback(&settings, cx)))
+            .children(self.stage(&settings).filter(|_| on))
             .children(self.skirts(&settings).filter(|_| on))
     }
 }

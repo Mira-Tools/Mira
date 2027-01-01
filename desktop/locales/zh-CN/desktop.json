@@ -869,7 +869,27 @@
         "pause": "暂停或继续动作",
         "next": "下一个动作",
         "previous": "上一个动作",
-        "row": "快捷键"
+        "row": "快捷键",
+        "stage": "站位和拖动",
+        "stageHint": "只在播放动作时起作用，按住可以连续移动",
+        "numericPad": "使用小键盘",
+        "numericPadHint": "把站位的按键全部设到小键盘上",
+        "mouse": "使用鼠标按键",
+        "place_next": "选择要移动的对象",
+        "place_left": "向左移",
+        "place_right": "向右移",
+        "place_forward": "向前移",
+        "place_back": "向后移",
+        "place_up": "升高",
+        "place_down": "降低",
+        "place_turn_left": "向左转",
+        "place_turn_right": "向右转",
+        "place_reset": "复位",
+        "drag": "按住拖动舞者",
+        "hints": {
+          "place_next": "依次选择整个舞台和每位舞者",
+          "drag": "游戏显示鼠标指针时，指向手、脚、头或身体再按住拖动，松开后恢复"
+        }
       },
       "said": {
         "noCharacter": "场景里没有可以跳的角色",
@@ -885,7 +905,30 @@
         "file": "{{file}}：{{text}}"
       },
       "gone": "这套动作已不在动作文件夹里",
-      "savedForLater": "已保存，下次启动游戏时生效"
+      "savedForLater": "已保存，下次启动游戏时生效",
+      "stage": "舞者和站位",
+      "stageHint": "播放时可在悬浮窗「动作」页移动整个舞台或某位舞者",
+      "stand_ins": "允许不在队里的角色上台",
+      "stand_insHint": "借用游戏里的模型，最多同时四名，没有武器和表情，跳完就消失",
+      "cast": "默认舞伴",
+      "castHint": "动作没有指定舞者时，由这些角色依次担任第 2 位起的舞者。第 1 位总是当前角色",
+      "addPartner": "添加角色",
+      "place_ground": "移动后站到地面上",
+      "place_groundHint": "目标位置有台阶或平台时，自动站上去",
+      "place": {
+        "title": "站位",
+        "hint": "会记住位置，用于之后的每套动作",
+        "who": "移动谁",
+        "stage": "整个舞台",
+        "dancer": "{{number}} 号",
+        "standIn": "替身",
+        "side": "左右",
+        "forward": "前后",
+        "up": "高低",
+        "turn": "转向",
+        "reset": "复位",
+        "resetAll": "全部复位"
+      }
     },
     "layers": {
       "hint": "名称来自游戏内部，可逐个关闭看画面变化。打开背包或地图后刷新，会列出更多",

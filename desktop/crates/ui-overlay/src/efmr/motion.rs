@@ -9,7 +9,7 @@ use qaqr_core::{
 };
 use qaqr_ui::prelude::*;
 
-use super::{LOOK, LOOK_CLOSELY, follow, keep, notice, placeholder, said, text};
+use super::{LOOK, LOOK_CLOSELY, follow, keep, notice, placeholder, said, stage::Moving, text};
 use crate::{
     chrome, say,
     state::{OverlayState, StateEvent},
@@ -23,14 +23,16 @@ const SETTLES: Duration = Duration::from_millis(300);
 
 pub struct MotionPage {
     state: Entity<OverlayState>,
-    motion: Option<Heard<Motion>>,
+    pub(super) motion: Option<Heard<Motion>>,
     /// Nothing until they were read, and nothing in them for an EFMR without performances.
     settings: Option<Option<MotionSettings>>,
     /// The works on the disk, for when the game tells none.
     works: Option<Rc<Vec<MotionSet>>>,
     query: SharedString,
     /// Raised by every command.
-    revision: u64,
+    pub(super) revision: u64,
+    /// The stage or a dancer on the way to another place.
+    pub(super) moving: Moving,
     applying: bool,
     handing: Option<Task<()>>,
     _follow: Task<()>,
@@ -52,6 +54,7 @@ impl MotionPage {
             works: None,
             query: SharedString::default(),
             revision: 0,
+            moving: Moving::default(),
             applying: false,
             handing: None,
             _follow: follow(open, efmr::motion, Self::receive, cx),
@@ -88,7 +91,7 @@ impl MotionPage {
     }
 
     /// Asks the game for something and shows what it says then.
-    fn send(&mut self, work: impl FnOnce() -> Result<Motion> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, work: impl FnOnce() -> Result<Motion> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         self.revision += 1;
         cx.spawn_in(window, async move |this, cx| {
             let answer = task::attempt(work).await;
@@ -306,13 +309,18 @@ impl Render for MotionPage {
             }
             Some(Some(settings)) => {
                 let settings = settings.clone();
-                let player = said(&self.motion).cloned().map(|motion| self.player(&motion, &tokens, cx));
+                let motion = said(&self.motion).cloned();
+                let player = motion.as_ref().map(|motion| self.player(motion, &tokens, cx));
+                // Before anything plays one can only guess where somebody is going to stand.
+                let plays = motion.filter(|motion| matches!(motion.phase, Phase::Playing | Phase::Paused));
+                let stage = plays.and_then(|motion| self.stage(&motion, cx));
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(18.))
                     .children(notice(&self.motion))
                     .children(player)
+                    .children(stage)
                     .child(self.works(&tokens, cx))
                     .child(match settings.fault {
                         Some(fault) => Notice::new(Tone::Warning, fault.to_string()).into_any_element(),

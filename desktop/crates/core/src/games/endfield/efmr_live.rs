@@ -45,6 +45,44 @@ pub enum Phase {
     Paused,
 }
 
+/// Somebody who dances now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Dancer {
+    /// From 1, which is the character the player moves.
+    #[serde(rename = "dancer")]
+    pub number: u32,
+    /// The name of its model in the game's files.
+    pub name: String,
+    /// A copy of somebody who is not in the squad.
+    pub stand_in: bool,
+}
+
+/// Where the stage or a dancer was put: metres to the right, up and forward, and degrees to the right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub turn: f64,
+}
+
+impl Spot {
+    /// How far somebody can be put aside, and up or down.
+    pub const REACH: f64 = 5.;
+    pub const HEIGHT: f64 = 2.;
+}
+
+/// The stage, dancer 0, or a dancer who was put elsewhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Placed {
+    pub dancer: u32,
+    #[serde(flatten)]
+    pub spot: Spot,
+}
+
 /// The works and what plays of them.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -60,12 +98,20 @@ pub struct Motion {
     /// Why the last work did not play.
     pub problem: Option<String>,
     pub sets: Vec<MotionSet>,
+    /// Who dances. Nobody while nothing plays.
+    pub cast: Vec<Dancer>,
+    /// Who was put elsewhere. Nothing for an EFMR that puts nobody anywhere.
+    pub places: Option<Vec<Placed>>,
 }
 
 impl Motion {
     fn told(mut self) -> Self {
         self.problem = self.problem.take().filter(|problem| !problem.is_empty()).map(|problem| said::movement(&problem));
         self
+    }
+
+    pub fn place(&self, dancer: u32) -> Spot {
+        self.places.iter().flatten().find(|placed| placed.dancer == dancer).map(|placed| placed.spot).unwrap_or_default()
     }
 
     /// The work before or after the current one, around the ends. The first or last one when nothing was played.
@@ -87,6 +133,9 @@ pub enum MotionCommand {
     /// Seconds from the start.
     Seek(f64),
     Repeat(bool),
+    /// Puts a dancer, or the stage with 0, elsewhere. EFMR remembers it.
+    Place { dancer: u32, spot: Spot },
+    ResetPlace(u32),
 }
 
 pub fn motion(control: &Control) -> Answer<Motion> {
@@ -107,6 +156,12 @@ pub fn play(control: &Control, command: MotionCommand) -> Answer<Motion> {
         MotionCommand::Stop => vec!["stop".into()],
         MotionCommand::Seek(seconds) => vec!["seek".into(), js::number((seconds.max(0.) * 100.).round() / 100.)],
         MotionCommand::Repeat(on) => vec!["loop".into(), if on { "on" } else { "off" }.into()],
+        MotionCommand::Place { dancer, spot } => {
+            let within = |value: f64, most: f64| js::number((value.clamp(-most, most) * 1000.).round() / 1000. + 0.);
+            let [x, z] = [spot.x, spot.z].map(|value| within(value, Spot::REACH));
+            vec!["place".into(), dancer.to_string(), x, within(spot.y, Spot::HEIGHT), z, within(spot.turn, 360.)]
+        }
+        MotionCommand::ResetPlace(dancer) => vec!["place".into(), dancer.to_string(), "reset".into()],
     };
     let words: Vec<&str> = std::iter::once("motion").chain(words.iter().map(String::as_str)).collect();
     control
@@ -501,6 +556,22 @@ mod tests {
         assert!(reload_motion(&older.control(&SPEC)).is_err_and(|error| is_unread(&error) && !is_missing(&error)));
         let failed = serve(&[("motion", json!({ "phase": "idle", "problem": "no character in the world" }))]);
         assert_eq!(motion(&failed.control(&SPEC)).unwrap().problem.as_deref(), Some("场景里没有可以跳的角色"));
+    }
+
+    #[test]
+    fn dancers_are_put_elsewhere_within_their_reach() {
+        let moved = json!({ "phase": "playing", "cast": [{ "dancer": 1, "name": "chr_0003_endminf_postmodel", "standIn": false },
+            { "dancer": 2, "name": "chr_0005_chen_postmodel", "standIn": true }],
+            "places": [{ "dancer": 2, "x": 0.5, "y": 0, "z": -1, "turn": 90 }] });
+        let pipe = serve(&[("motion", moved), ("motion place 2 -0.5 2 1.235 -180", json!({})), ("motion place 0 reset", json!({}))]);
+        let control = pipe.control(&SPEC);
+        let spot = Spot { x: -0.5, y: 3., z: 1.2346, turn: -180. };
+        let state = play(&control, MotionCommand::Place { dancer: 2, spot }).unwrap();
+        assert_eq!((state.cast[1].number, state.cast[1].stand_in), (2, true));
+        assert_eq!((state.place(2), state.place(1)), (Spot { x: 0.5, y: 0., z: -1., turn: 90. }, Spot::default()));
+        play(&control, MotionCommand::ResetPlace(0)).unwrap();
+        let older = serve(&[("motion", json!({ "phase": "idle" }))]);
+        assert!(motion(&older.control(&SPEC)).unwrap().places.is_none());
     }
 
     fn pack(index: u32, enabled: bool, required_by: &[u32]) -> Value {

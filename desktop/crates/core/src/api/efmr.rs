@@ -19,10 +19,10 @@ pub use crate::games::{
         efmr_binds::{Bind, BindAction, BindChange, BindGroup, BindKind, BindSettings, BindTarget, recorded as recorded_bind},
         efmr_cloth::{ClothChange, ClothRule, ClothSettings, ClothValue},
         efmr_live::{
-            CompareState, Comparison, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, Motion, MotionCommand, Need, Pack, Packs,
-            PerfCommand, Performance, Phase, Switched,
+            CompareState, Comparison, Dancer, FrameTimes, Layer, LayerChange, Layers, LayersState, Load, Motion, MotionCommand, Need, Pack, Packs,
+            PerfCommand, Performance, Phase, Placed, Spot, Switched,
         },
-        efmr_motion::{MotionField, MotionSettings, MotionValue},
+        efmr_motion::{MotionField, MotionSettings, MotionValue, PARTNERS},
         efmr_names::{ModName, ModNames, character_name, characters},
         efmr_voices::{VoiceChange, VoiceLanguage, VoiceSettings},
     },
@@ -82,6 +82,11 @@ pub fn play(command: MotionCommand) -> Result<Motion> {
     operation_log::run("efmr:motion", command, || Ok(live::play(&control(), command)?))
 }
 
+/// Puts a dancer, or the stage with 0, elsewhere. Not in the log, which a single drag would fill.
+pub fn place(dancer: u32, spot: Spot) -> Result<Motion> {
+    Ok(live::play(&control(), MotionCommand::Place { dancer, spot })?)
+}
+
 /// What became of settings for performances that were just saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionReload {
@@ -118,6 +123,18 @@ pub fn play_work(id: &str) -> Result<Motion> {
         // The folder was read again in between.
         let is_stale = |error: &Error| error.downcast_ref::<ControlError>().and_then(ControlError::remote) == Some("stale");
         start().or_else(|error: Error| if is_stale(&error) { start() } else { Err(error) })
+    })
+}
+
+/// Puts dancers, and the stage as 0, back to where a performance has them.
+pub fn reset_places(dancers: &[u32]) -> Result<Motion> {
+    operation_log::run("efmr:motion", json!({ "keys": dancers }), || {
+        let control = control();
+        let mut motion = live::motion(&control)?;
+        for dancer in dancers {
+            motion = live::play(&control, MotionCommand::ResetPlace(*dancer))?;
+        }
+        Ok(motion)
     })
 }
 

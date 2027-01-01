@@ -95,7 +95,27 @@
         "pause": "Pause or resume the motion",
         "next": "Next motion",
         "previous": "Previous motion",
-        "row": "Keys"
+        "row": "Keys",
+        "stage": "Places and pulling",
+        "stageHint": "Only while something plays. Hold a key to go on moving",
+        "numericPad": "Use the numeric pad",
+        "numericPadHint": "Puts all keys for places on the numeric pad",
+        "mouse": "Use a mouse button",
+        "place_next": "Choose what to move",
+        "place_left": "Move left",
+        "place_right": "Move right",
+        "place_forward": "Move forward",
+        "place_back": "Move back",
+        "place_up": "Move up",
+        "place_down": "Move down",
+        "place_turn_left": "Turn left",
+        "place_turn_right": "Turn right",
+        "place_reset": "Put back",
+        "drag": "Hold to pull a dancer",
+        "hints": {
+          "place_next": "The whole stage, then one dancer after another",
+          "drag": "With the cursor of the game on a hand, a foot, the head or the body. It swings back when let go"
+        }
       },
       "said": {
         "noCharacter": "There is no character who could dance",
@@ -111,7 +131,30 @@
         "file": "{{file}}: {{text}}"
       },
       "gone": "This motion is no longer in the motion folder",
-      "savedForLater": "Saved. It takes effect when the game starts"
+      "savedForLater": "Saved. It takes effect when the game starts",
+      "stage": "Dancers and places",
+      "stageHint": "While something plays, the in-game window can move the stage or a single dancer",
+      "stand_ins": "Let characters from outside the squad join in",
+      "stand_insHint": "Copies of the game’s models, four at most, without weapons and expressions. They leave with the dance",
+      "cast": "Usual partners",
+      "castHint": "They dance as number 2 and up when a motion names nobody. Number 1 is always the current character",
+      "addPartner": "Add a character",
+      "place_ground": "Stand on the ground after moving",
+      "place_groundHint": "Steps onto what is there, such as stairs or a platform",
+      "place": {
+        "title": "Places",
+        "hint": "They are kept for every motion",
+        "who": "Move",
+        "stage": "The whole stage",
+        "dancer": "No. {{number}}",
+        "standIn": "stand-in",
+        "side": "Left and right",
+        "forward": "Back and forth",
+        "up": "Up and down",
+        "turn": "Turn",
+        "reset": "Put back",
+        "resetAll": "Put all back"
+      }
     },
     "layers": {
       "hint": "The names are the ones inside the game. Switch them off one by one to see what they are. Open the bag or map and refresh for more",
