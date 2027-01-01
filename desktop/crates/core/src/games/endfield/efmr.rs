@@ -66,6 +66,8 @@ pub struct EfmrStatus {
     pub current: bool,
     /// It is, and it is switched on.
     pub enabled: bool,
+    /// Why this PC cannot run it, when the card is known to be of another make.
+    pub unsupported: Option<String>,
     pub version: Option<String>,
     /// The short source commit. Nothing for files that are not those of the package.
     pub build: Option<String>,
@@ -323,6 +325,7 @@ impl EfmrService {
             installed,
             current,
             enabled: current && self.host.is_enabled(),
+            unsupported: (graphics.vendor == Vendor::Other).then(|| t!("backend.efmr.nvidiaOnly")),
             build: local.as_ref().and_then(|local| local.build.clone()),
             outdated: local.as_ref().is_some_and(|local| local.outdated),
             ready: checks.iter().all(|check| check.ok),

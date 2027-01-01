@@ -1252,6 +1252,9 @@
     "unreadable": "无法读取游戏列表",
     "retry": "重试"
   },
+  "loaders": {
+    "left": "{{reason}}，已切换到 {{loader}}"
+  },
   "bar": {
     "loader": "启动时加载 {{loader}}",
     "noLoader": "不加载 Mod",

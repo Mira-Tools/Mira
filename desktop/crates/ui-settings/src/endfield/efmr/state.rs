@@ -390,6 +390,9 @@ pub fn unavailable(efmr: &Entity<Efmr>, supported: impl FnOnce(&EfmrStatus) -> b
     let Some(value) = status.value() else {
         return Some(placeholder().into_any_element());
     };
+    if let Some(reason) = &value.unsupported {
+        return Some(EmptyState::new(Lucide::MonitorX, reason.clone()).into_any_element());
+    }
     if !value.installed {
         let install = Button::new("install", t!("settings.efmr.installAction"))
             .primary()

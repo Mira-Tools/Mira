@@ -11,7 +11,6 @@ use std::{fs, sync::LazyLock};
 
 use regex::Regex;
 
-use super::present_method::Vendor;
 use crate::{
     characters::shelves,
     games::settings::efmi_backend_at,
@@ -164,12 +163,6 @@ pub(super) fn migrate(host: &impl MigrationHost, efmi: &Path, efmi_mods: Option<
     Ok(Some(Migrated { mods, restored: restored.is_ok() }))
 }
 
-/// EFMR runs on NVIDIA only. As a default nobody picked it gives way to EFMI on another card; an unknown
-/// one changes nothing.
-pub(super) fn falls_back_to_efmi(is_efmr: bool, was_picked: bool, vendor: Vendor) -> bool {
-    is_efmr && !was_picked && vendor == Vendor::Other
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,15 +250,5 @@ mod tests {
         assert_eq!(run().unwrap(), Some(Migrated { mods: Vec::new(), restored: true }));
         assert_eq!(*host.steps.borrow(), ["install"]);
         assert_eq!(run().unwrap(), None);
-    }
-
-    #[test]
-    fn only_a_default_gives_way_on_another_card() {
-        assert!(falls_back_to_efmi(true, false, Vendor::Other));
-        for (efmr, picked, vendor) in
-            [(true, true, Vendor::Other), (false, false, Vendor::Other), (true, false, Vendor::Nvidia), (true, false, Vendor::Unknown)]
-        {
-            assert!(!falls_back_to_efmi(efmr, picked, vendor));
-        }
     }
 }

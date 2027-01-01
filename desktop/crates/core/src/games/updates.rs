@@ -372,7 +372,7 @@ fn component_item(
 fn efmr_items() -> Result<Vec<UpdateItem>> {
     let status = endfield::efmr().status();
     let released = status.updates.update_available;
-    if !status.installed || !released && !status.outdated {
+    if status.unsupported.is_some() || !status.installed || !released && !status.outdated {
         return Ok(Vec::new());
     }
     // Without a release, files older than the package at hand are replaced from it.

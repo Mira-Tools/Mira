@@ -14,6 +14,7 @@ use qaqr_core::{
     market, overlay,
     runtime::software_updates,
     task,
+    textures::gpu_memory,
 };
 
 /// One service that fails must not keep the others from starting or stopping.
@@ -67,6 +68,7 @@ pub fn start() {
                 Ok(())
             }
         };
+        step("graphics cards", done(gpu_memory::log_cards));
         step("path report", done(lifecycle::started));
         step("Arknights", done(open_arknights));
         step("rotation", done(arknights::rotation::start));

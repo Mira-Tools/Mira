@@ -2,7 +2,7 @@
 
 use qaqr_core::{
     api::mods::Mod,
-    view::{collections::Collection, sections, switches::SwitchState},
+    view::{collections::Collection, loaders::LoaderFilter, sections, switches::SwitchState},
 };
 use qaqr_ui::prelude::*;
 
@@ -153,7 +153,7 @@ impl ModsView {
             note: note(mods.mods(), item, collection),
             picture: mods.cover(item),
             badges: badges(item, collection, state, mods.has_mixed_loaders()),
-            hint: hint(item, state),
+            hint: hint(item, state, mods.loaders()),
             selected: mods.selected().is_some_and(|selected| selected.name == item.name),
             chosen: mods.is_choosing().then(|| mods.chosen().contains(&name)),
             pinned: item.pinned,
@@ -398,10 +398,9 @@ fn badges(item: &Mod, collection: Option<&Collection>, state: SwitchState, tell_
 }
 
 /// Why a switch does not simply say on or off.
-fn hint(item: &Mod, state: SwitchState) -> Option<SharedString> {
+fn hint(item: &Mod, state: SwitchState, loaders: &LoaderFilter) -> Option<SharedString> {
     if state.dormant {
-        let loader = item.loader_label.as_deref().unwrap_or_default();
-        return Some(t!("mods.loaders.dormantHint", loader = loader).into());
+        return Some(loaders.dormant(item).1.into());
     }
     state.pending.then(|| t!("mods.conflicts.awaitingConfirmation").into())
 }

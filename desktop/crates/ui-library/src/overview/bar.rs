@@ -4,7 +4,7 @@
 use qaqr_core::{
     characters::shelves::CHARACTERS,
     games::{arknights::view::listed::Tab, definitions::ARKNIGHTS},
-    view::{categories::tab_label, character_list::CharacterSort},
+    view::{categories::tab_label, character_list::CharacterSort, loaders::off_hint},
 };
 use qaqr_ui::{label::tooltip, prelude::*};
 
@@ -159,7 +159,7 @@ impl Overview {
                 },
             ));
             if !loader.enabled {
-                entry = entry.description(t!("mods.loaders.offHint", loader = loader.label));
+                entry = entry.description(off_hint(loader));
             }
             menu = menu.item(entry);
         }

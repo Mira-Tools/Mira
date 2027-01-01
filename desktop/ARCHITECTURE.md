@@ -82,6 +82,10 @@ Pages call the typed functions in `api/`. General services live in `support/`.
 
 A build with `--features driver` obeys commands on standard input when `GPUI_KIT_DRIVER=stdin` is set: `click 38 200`, `scroll 700 500 0 -160`, `type 文字`, `key escape`, `wait 500`, `screenshot out.png`. On Windows the window is visible and takes the real mouse, so start the program on a desktop of its own (`CreateDesktop`, `STARTUPINFO.lpDesktop`). The commands are listed in `website/docs/driver.md` of gpui-kit.
 
+## Loaders a PC cannot run
+
+`LoaderService::unsupported` says why, and everything asks it: `LoaderInfo::unsupported` brings the words to the launch menu, the Mods and the import, `set_enabled` refuses with them, and `leave_unsupported` puts another primary loader in place at the start of the manager and before a game starts. EFMR gives a reason when DXGI lists graphics cards and none is from NVIDIA. An empty list, as in some remote sessions, is no reason. The log names the cards at each start.
+
 ## Better Endfield Next (BEM) on Windows
 
 BEM is an optional Endfield companion. Its saved loader ID is `be`. Its launch switch defaults to off. Selecting another installation turns it off again. The Windows setup wizard comes from the [upstream releases](https://github.com/Dr-hydra/Better-Endfield/releases) with the SHA-256 digest published by GitHub. The manager can also use an existing Next installation. It never installs an XInput proxy.

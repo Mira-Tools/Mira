@@ -298,7 +298,7 @@
   "efmr": {
     "gameTitle": "Game",
     "gameRequired": "Set the Endfield.exe path first",
-    "nvidiaOnly": "EFMR supports NVIDIA GPUs only. Use EFMI on this GPU",
+    "nvidiaOnly": "EFMR supports NVIDIA GPUs only",
     "filesTitle": "EFMR files",
     "notInstalled": "EFMR is not installed in {{path}} yet",
     "filesOutdated": "EFMR in {{path}} differs from its package. It is updated before the next launch",

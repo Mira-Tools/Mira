@@ -39,10 +39,7 @@ impl CharacterMods {
         let Some(item) = self.get(name).cloned() else { return };
         let state = self.state(&item);
         if state.dormant {
-            return say::info(
-                t!("mods.loaders.dormantHint", loader = item.loader_label.as_deref().unwrap_or_default()),
-                cx,
-            );
+            return say::info(self.loaders.dormant(&item).1, cx);
         }
         let enable = !state.on;
         let displaced = if enable { self.displaced_by(&item) } else { Vec::new() };

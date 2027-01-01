@@ -1185,7 +1185,7 @@
   "efmr": {
     "gameTitle": "游戏",
     "gameRequired": "先设置 Endfield.exe 路径",
-    "nvidiaOnly": "EFMR 只支持 NVIDIA 显卡，这张显卡上请使用 EFMI",
+    "nvidiaOnly": "EFMR 只支持 NVIDIA 显卡",
     "filesTitle": "EFMR 文件",
     "notInstalled": "EFMR 还没有安装到 {{path}}",
     "filesOutdated": "{{path}} 里的 EFMR 与组件包不一致，下次启动前会自动更新",

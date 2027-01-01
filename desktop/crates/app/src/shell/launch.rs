@@ -12,6 +12,7 @@ use qaqr_core::{
         definitions::{ARKNIGHTS, SILVER_PALACE},
     },
     jobs::{self, JOBS_CHANGED, Job, JobStatus},
+    mods::loaders::{self, LOADER_LEFT},
     prefs, task,
     view::{
         launch::{self, LaunchOption},
@@ -22,6 +23,8 @@ use qaqr_ui::prelude::*;
 
 /// Messages about a start replace each other.
 const MESSAGE: &str = "launch";
+/// Stays beside those: it says why another loader is on than before.
+const LOADER_MESSAGE: &str = "launch-loader";
 const BINDINGS_SHOWN: &str = "qaqm.arknights.bindingCheckShown";
 const PACKAGES_SHOWN: &str = "mira.pak.checkShown";
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -70,6 +73,24 @@ impl Launch {
                     }
                 });
                 if update.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async |this, cx| {
+            let mut changes = LOADER_LEFT.stream();
+            loop {
+                // It may have been left before there was a window.
+                if let Some(message) = loaders::take_left() {
+                    let show = |_: &mut Self, cx: &mut Context<Self>| {
+                        Toast::new(message).warning().key(LOADER_MESSAGE).sticky().show(cx);
+                    };
+                    if this.update(cx, show).is_err() {
+                        break;
+                    }
+                }
+                if changes.latest().await.is_none() {
                     break;
                 }
             }
@@ -258,10 +279,12 @@ impl Launch {
         if !loaders.switches.is_empty() {
             menu = menu.heading(t!("games.launch.loadersTitle")).items(loaders.switches.into_iter().map(|loader| {
                 let (id, enabled) = (loader.id.clone(), loader.enabled);
-                MenuItem::check(loader.label, enabled)
-                    .keep_open()
-                    .disabled(busy)
-                    .on_click(cx.listener(move |launch, _, _, cx| launch.set_loader(id.clone(), !enabled, cx)))
+                let item = MenuItem::check(loader.label, enabled).keep_open();
+                let item = match loader.unsupported {
+                    Some(reason) => item.description(reason).disabled(true),
+                    None => item.disabled(busy),
+                };
+                item.on_click(cx.listener(move |launch, _, _, cx| launch.set_loader(id.clone(), !enabled, cx)))
             }));
             menu = menu.separator();
         }

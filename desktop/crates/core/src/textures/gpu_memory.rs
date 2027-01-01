@@ -10,7 +10,10 @@ use windows::{
     core::Interface,
 };
 
-use crate::system::registry::{Hive, Key};
+use crate::{
+    prelude::*,
+    system::registry::{Hive, Key},
+};
 
 /// The memory a texture estimate is compared with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +115,22 @@ pub fn adapters() -> Vec<Adapter> {
         }
     }
     found
+}
+
+/// Writes the cards to the log: which of them a game could run on answers many reports.
+pub fn log_cards() {
+    let cards = adapters();
+    if cards.is_empty() {
+        return warn!("Graphics cards: none could be read");
+    }
+    let describe = |card: &Adapter| {
+        let driver = card.driver_version.as_deref().unwrap_or("unknown");
+        format!("{} (vendor 0x{:04x}, driver {driver})", card.name, card.vendor_id)
+    };
+    // Virtual displays list the same card again.
+    let mut lines: Vec<_> = cards.iter().map(describe).collect();
+    lines.dedup();
+    info!("Graphics cards: {}", lines.join(", "));
 }
 
 /// Picks the card an estimate is compared with. The first one is the one the manager draws on,

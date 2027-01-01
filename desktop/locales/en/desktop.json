@@ -400,5 +400,8 @@
       "without": "Has no special dash movement",
       "others": "Other characters are listed here once they have dashed in the game, if they can do it"
     }
+  },
+  "loaders": {
+    "left": "{{reason}}. Switched to {{loader}}"
   }
 }

@@ -1,7 +1,7 @@
 //! Under which name and for which character each Mod is filed.
 
 use gpui_kit::component::input::InputEvent;
-use qaqr_core::{api::imports::{Framework, ImportMode}, games::definitions};
+use qaqr_core::{api::imports::{Framework, ImportMode}, games::definitions, view::loaders::off_hint};
 use qaqr_ui::{label::tooltip, menu::close_popup, prelude::*};
 
 use super::{
@@ -227,6 +227,8 @@ impl ImportSheet {
                 .tooltip(t!("desktop.import.defaultLoaderHint"))
         } else if !loaders.iter().any(|loader| loader.id == id) {
             Button::new("loader", t!("desktop.import.missingLoader", loader = label)).tone(Tone::Warning)
+        } else if let Some(reason) = loaders.iter().find(|loader| loader.id == id).and_then(|loader| loader.unsupported.clone()) {
+            Button::new("loader", reason).tone(Tone::Warning)
         } else if auto {
             Button::new("loader", t!("desktop.import.autoLoader", loader = label))
         } else {
@@ -247,7 +249,7 @@ impl ImportSheet {
         let loaders = &self.library.read(cx).loaders().loaders;
         Menu::new().item(automatic).separator().items(loaders.iter().map(|loader| {
             let entry = choice(loader.id.clone(), loader.label.clone());
-            if loader.enabled { entry } else { entry.description(t!("mods.loaders.offHint", loader = loader.label)) }
+            if loader.enabled { entry } else { entry.description(off_hint(loader)) }
         }))
     }
 

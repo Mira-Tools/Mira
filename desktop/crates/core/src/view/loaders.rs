@@ -7,12 +7,18 @@
 use crate::{
     characters::directories::{LoaderCounts, ModCounts},
     games::settings::{GameInfo, ModLoaderInfo},
+    mods::library::Mod,
     prelude::*,
 };
 
 /// The loaders worth telling apart. A game with a single one shows no loader controls.
 pub fn selectable(game: &GameInfo) -> &[ModLoaderInfo] {
     if game.mod_loaders.len() > 1 { &game.mod_loaders } else { &[] }
+}
+
+/// Why a launch does not load the Mods of a loader that is off.
+pub fn off_hint(loader: &ModLoaderInfo) -> String {
+    loader.unsupported.clone().unwrap_or_else(|| t!("mods.loaders.offHint", loader = loader.label))
 }
 
 /// The loaders beside the launch button.
@@ -76,6 +82,16 @@ impl LoaderFilter {
         self.filter.is_empty() && self.loaders.iter().any(|item| item.id == loader && !item.enabled)
     }
 
+    /// What to say about a Mod of such a loader: briefly, and with where to change it.
+    pub fn dormant(&self, item: &Mod) -> (String, String) {
+        let loader = self.loaders.iter().find(|loader| Some(&loader.id) == item.loader.as_ref());
+        if let Some(reason) = loader.and_then(|loader| loader.unsupported.clone()) {
+            return (reason.clone(), reason);
+        }
+        let label = item.loader_label.as_deref().unwrap_or_default();
+        (t!("mods.loaders.dormant", loader = label), t!("mods.loaders.dormantHint", loader = label))
+    }
+
     /// The counts the filter leaves of a character's.
     pub fn counts(&self, total: ModCounts, loaders: &[LoaderCounts]) -> ModCounts {
         if !self.filter.is_empty() {
@@ -118,7 +134,7 @@ pub(super) mod tests {
     use super::*;
 
     pub fn loader(id: &str, primary: bool, enabled: bool) -> ModLoaderInfo {
-        ModLoaderInfo { id: id.into(), label: id.to_uppercase(), primary, switchable: true, enabled }
+        ModLoaderInfo { id: id.into(), label: id.to_uppercase(), primary, switchable: true, enabled, unsupported: None }
     }
 
     #[test]

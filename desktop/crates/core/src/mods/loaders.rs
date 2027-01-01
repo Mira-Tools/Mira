@@ -7,12 +7,13 @@
 //! (`games::settings::mods_path` follows it), the game's own launch starts it and its switch is the
 //! `disabledLoaders` entry. The others are *parked*: listed with their switch off, their Mods shown
 //! on the Mods page like a companion loader's through a folder service made here, and left out of
-//! launches. Switching a parked one on makes it the current one.
+//! launches. Switching a parked one on makes it the current one. One this PC cannot run stays parked: it
+//! cannot be switched on, and [`leave_unsupported`] puts another one in its place.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    sync::{Arc, LazyLock, PoisonError, RwLock},
+    sync::{Arc, LazyLock, Mutex, PoisonError, RwLock},
 };
 
 use super::{preview_gallery::PreviewOptions, store};
@@ -74,8 +75,13 @@ pub struct StartGame {
 }
 
 /// The service behind a loader. A *companion* (a loader that is not primary) implements all of it;
-/// a primary one only [`activate`](Self::activate).
+/// a primary one only [`activate`](Self::activate) and [`unsupported`](Self::unsupported).
 pub trait LoaderService: Send + Sync {
+    /// Why this PC cannot run the loader, whatever is installed or set. Asked for with every list of the
+    /// loaders, so the answer has to be at hand.
+    fn unsupported(&self) -> Option<String> {
+        None
+    }
     /// Runs before a parked primary loader becomes the current one. EFMR installs itself here.
     fn activate(&self) -> Result<()> {
         Ok(())
@@ -138,6 +144,11 @@ pub fn register(game_id: &str, loader_id: &str, service: impl LoaderService + 's
 fn service(game_id: &str, loader_id: &str) -> Option<Arc<dyn LoaderService>> {
     let key = (game_id.to_owned(), loader_id.to_owned());
     SERVICES.read().unwrap_or_else(PoisonError::into_inner).get(&key).cloned()
+}
+
+/// Why this PC cannot run a loader.
+fn unsupported(game_id: &str, loader_id: &str) -> Option<String> {
+    service(game_id, loader_id)?.unsupported()
 }
 
 fn mods_root(game_id: &str, loader: &LoaderDefinition) -> PathBuf {
@@ -332,6 +343,8 @@ pub struct LoaderInfo {
     pub primary: bool,
     pub switchable: bool,
     pub enabled: bool,
+    /// Why this PC cannot run it. It cannot be switched on then.
+    pub unsupported: Option<String>,
 }
 
 /// The loaders of a game that are there, in the order the interface lists them.
@@ -352,6 +365,7 @@ pub fn describe(game_id: &str) -> Vec<LoaderInfo> {
                 } else {
                     !loader.primary && service(game_id, loader.id).is_some_and(|service| service.is_enabled())
                 },
+                unsupported: unsupported(game_id, loader.id),
             }
         })
         .collect()
@@ -365,10 +379,14 @@ pub fn primary_enabled(game_id: &str) -> bool {
     }
 }
 
-/// Switches a loader. A parked primary one that is switched on takes over from the current one.
+/// Switches a loader. A parked primary one that is switched on takes over from the current one. Fails for one this
+/// PC cannot run.
 pub fn set_enabled(game_id: &str, loader_id: &str, enabled: bool) -> Result<()> {
     let loader = definitions::game_loader(game_id, loader_id).filter(|_| is_switchable(game_id)).ok_or_else(unavailable)?;
     let service = service(game_id, loader_id);
+    if let Some(reason) = service.as_ref().filter(|_| enabled).and_then(|service| service.unsupported()) {
+        bail!(reason);
+    }
     if !loader.primary {
         return service.filter(|service| service.installed()).ok_or_else(unavailable)?.set_enabled(enabled);
     }
@@ -390,6 +408,40 @@ pub fn set_enabled(game_id: &str, loader_id: &str, enabled: bool) -> Result<()> 
         })?;
     }
     Ok(())
+}
+
+/// What to tell the user about a loader that was left, until the window takes it.
+static LEFT: Mutex<Option<String>> = Mutex::new(None);
+/// A current loader this PC cannot run was left for another one; [`take_left`] has the words.
+pub static LOADER_LEFT: Topic<()> = Topic::new();
+
+/// The message of [`LOADER_LEFT`], once. The loader can be left before there is a window to listen.
+pub fn take_left() -> Option<String> {
+    LEFT.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// When this PC cannot run the current primary loader, however it was chosen, the next one it can run takes its place,
+/// switched on or off as that one was. Returns whether that happened.
+pub fn leave_unsupported(game_id: &str) -> Result<bool> {
+    let Some(current) = settings::primary_loader(game_id) else { return Ok(false) };
+    let Some(reason) = unsupported(game_id, current.id) else { return Ok(false) };
+    let mut others = definitions::primary_loaders(game_id).filter(|loader| loader.id != current.id);
+    let Some(next) = others.find(|loader| unsupported(game_id, loader.id).is_none()) else { return Ok(false) };
+    let enabled = primary_enabled(game_id);
+    let mut disabled = switched_off(game_id);
+    disabled.retain(|id| id != current.id && id != next.id);
+    if !enabled {
+        disabled.push(next.id.to_owned());
+    }
+    settings::update_game(game_id, |game| {
+        game.set("primaryLoader", next.id);
+        game.set("disabledLoaders", disabled);
+    })?;
+    warn!("{} cannot run on this PC, {} takes its place", current.label, next.label);
+    let message = t!("desktop.loaders.left", reason = reason, loader = next.label);
+    *LEFT.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
+    LOADER_LEFT.emit(());
+    Ok(true)
 }
 
 /// The marks of the current primary loader's Mods.
@@ -983,6 +1035,47 @@ mod tests {
         assert_eq!((adopted.name.as_str(), adopted.loader_label.as_str()), ("泳装 (2)", "EFMI"));
         assert!(efmi.join("泳装 (2)/x.ini").exists());
         assert_eq!(adopt_imported("endfield", "小刻", &package, "x", Some("efmr")).unwrap(), None);
+    }
+
+    /// A primary loader, with the reason this PC cannot run it. It stays registered like the companion.
+    struct Primary(Option<&'static str>);
+
+    impl LoaderService for Primary {
+        fn unsupported(&self) -> Option<String> {
+            self.0.map(str::to_owned)
+        }
+    }
+
+    #[test]
+    fn a_loader_this_pc_cannot_run_gives_way_and_cannot_be_switched_on() {
+        let _fixture = fixture();
+        let card = |reason| register("endfield", "efmr", Primary(reason)).unwrap();
+        card(None);
+        set_enabled("endfield", "efmr", true).unwrap();
+        assert!(!leave_unsupported("endfield").unwrap());
+        assert_eq!((describe("endfield")[0].unsupported.clone(), take_left()), (None, None));
+
+        // A choice made by hand gives way as well.
+        card(Some("NVIDIA only"));
+        assert!(leave_unsupported("endfield").unwrap());
+        assert_eq!(states()[..2], [state("efmr", false, false), state("efmi", true, true)]);
+        assert!(take_left().is_some_and(|message| message.contains("NVIDIA only") && message.contains("EFMI")));
+        assert_eq!(take_left(), None);
+        assert_eq!(describe("endfield")[0].unsupported.as_deref(), Some("NVIDIA only"));
+        assert_eq!(set_enabled("endfield", "efmr", true).unwrap_err().to_string(), "NVIDIA only");
+        set_enabled("endfield", "efmr", false).unwrap();
+        assert!(!leave_unsupported("endfield").unwrap());
+        assert!(primary_enabled("endfield"));
+
+        // Whoever starts the game without a primary loader goes on doing so.
+        card(None);
+        set_enabled("endfield", "efmr", true).unwrap();
+        set_enabled("endfield", "efmr", false).unwrap();
+        card(Some("NVIDIA only"));
+        assert!(leave_unsupported("endfield").unwrap());
+        assert_eq!(states()[..2], [state("efmr", false, false), state("efmi", true, false)]);
+        take_left();
+        card(None);
     }
 
     #[test]

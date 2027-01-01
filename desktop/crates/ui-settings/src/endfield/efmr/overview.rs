@@ -228,6 +228,9 @@ impl Render for OverviewPage {
             let loading = state.is_loading();
             return page.when(loading, |page| page.child(placeholder()));
         };
+        if let Some(reason) = status.unsupported {
+            return page.child(EmptyState::new(Lucide::MonitorX, reason));
+        }
         let (root, mods) = (status.paths.root.clone(), status.paths.mods.clone());
         page.child(self.state(&status, cx))
             .child(self.component(&status, cx))

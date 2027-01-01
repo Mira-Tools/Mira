@@ -1,6 +1,6 @@
 //! What narrows and orders the list: the loader, tags, sorting, and how enabling behaves.
 
-use qaqr_core::view::{loaders::LoaderFilter, mod_list::ModSort, overlap::ExclusiveMode};
+use qaqr_core::view::{loaders::{LoaderFilter, off_hint}, mod_list::ModSort, overlap::ExclusiveMode};
 use qaqr_ui::prelude::*;
 use qaqr_ui_extras::preview3d;
 
@@ -13,8 +13,8 @@ struct Choice {
     label: SharedString,
     hint: String,
     count: usize,
-    /// Whether a launch loads it.
-    on: bool,
+    /// Why a launch does not load it, when it does not.
+    off: Option<String>,
 }
 
 impl ModsView {
@@ -31,17 +31,18 @@ impl ModsView {
             label: t!("mods.loaders.all").into(),
             hint: t!("mods.loaders.allHint"),
             count: total.mod_count,
-            on: true,
+            off: None,
         };
         let own = loaders.loaders.iter().map(|loader| {
             let counts = LoaderFilter { filter: loader.id.clone(), ..loaders.clone() }.counts(*total, per_loader);
             let (enabled, total) = (counts.enabled_count, counts.mod_count);
             let mut hint = t!("mods.loaders.countHint", loader = loader.label, enabled = enabled, total = total);
             if !loader.enabled {
-                hint = format!("{hint}\n{}", t!("mods.loaders.offHint", loader = loader.label));
+                hint = format!("{hint}\n{}", off_hint(loader));
             }
             let label = loader.label.clone().into();
-            Choice { id: loader.id.clone(), label, hint, count: total, on: loader.enabled }
+            let off = (!loader.enabled).then(|| off_hint(loader));
+            Choice { id: loader.id.clone(), label, hint, count: total, off }
         });
         let choices: Vec<_> = std::iter::once(all).chain(own).collect();
         let row = |id: &'static str, counted: bool| {
@@ -65,7 +66,10 @@ impl ModsView {
                     let item = MenuItem::choice(choice.label.clone(), choice.id == filter)
                         .trailing(choice.count.to_string())
                         .on_click(move |_, _, cx| mods.update(cx, |mods, cx| mods.choose_loader(&id, cx)));
-                    if choice.on { item } else { item.description(t!("mods.loaders.offHint", loader = choice.label)) }
+                    match &choice.off {
+                        Some(reason) => item.description(reason.clone()),
+                        None => item,
+                    }
                 }))
             });
         wide.into_iter().chain([narrow.into_any_element()]).collect()

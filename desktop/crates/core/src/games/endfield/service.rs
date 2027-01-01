@@ -90,7 +90,9 @@ impl EfmrHost for Endfield {
         game_path()
     }
     fn graphics(&self) -> PresentMethod {
-        graphics()
+        let found = graphics();
+        // The driver's setting can be out of reach on a card EFMR runs on.
+        if found.vendor == Vendor::Unknown { PresentMethod { vendor: present_method::vendor(), ..found } } else { found }
     }
     fn assert_stopped(&self) -> Result<()> {
         vulkan::assert_endfield_stopped()
@@ -144,10 +146,18 @@ impl EffHost for Endfield {
     }
 }
 
+/// Why EFMR cannot run on this PC. Nothing for a card that could not be read.
+pub(super) fn efmr_unsupported() -> Option<String> {
+    (present_method::vendor() == Vendor::Other).then(|| t!("backend.efmr.nvidiaOnly"))
+}
+
 /// EFMR installs itself before it becomes the game's loader.
 struct EfmrLoader;
 
 impl LoaderService for EfmrLoader {
+    fn unsupported(&self) -> Option<String> {
+        efmr_unsupported()
+    }
     fn activate(&self) -> Result<()> {
         efmr().prepare_launch()
     }
@@ -212,7 +222,13 @@ impl MigrationHost for Move {
 
 /// Moves those who ran the native runtime inside EFMI over to EFMR, and leaves EFMR where it cannot run.
 fn choose_loader() -> Result<()> {
-    if settings::game(ENDFIELD).is_none() {
+    let Some(game) = settings::game(ENDFIELD) else { return Ok(()) };
+    if efmr_unsupported().is_some() {
+        loaders::leave_unsupported(ENDFIELD)?;
+        // That runtime never worked here either. The Mods stay with EFMI, which gets its own back.
+        if efmi_root().is_some_and(|root| has_legacy_runtime(&root)) {
+            vulkan::set_backend(RuntimeBackend::Dx11, false)?;
+        }
         return Ok(());
     }
     if let (Some(efmi), mods) = (efmi_root(), settings::game_paths(ENDFIELD).folder_mods) {
@@ -226,18 +242,10 @@ fn choose_loader() -> Result<()> {
             Err(error) => warn!("[EFMR] Moving the native runtime out of EFMI is left for the next start: {error:#}"),
         }
     }
-    let falls_back = |vendor| {
-        let picked = settings::game(ENDFIELD).is_some_and(|game| game.flag("loaderPicked", false));
-        efmr_migration::falls_back_to_efmi(is_efmr_current(), picked, vendor)
-    };
-    // Only a default choice needs the startup check. A manual switch prepares its own files.
-    if !falls_back(Vendor::Other) {
-        return Ok(());
-    }
-    if falls_back(present_method::vendor()) {
-        settings::update_game(ENDFIELD, |game| game.set("primaryLoader", "efmi"))?;
-    } else if is_efmr_current() && loaders::primary_enabled(ENDFIELD) && !efmr().is_installed() {
-        // Make the settings available before the first game launch.
+    // A switch by hand prepares the files itself. For the default they are there before the first launch, and with
+    // them the settings.
+    let is_default = is_efmr_current() && !game.flag("loaderPicked", false);
+    if is_default && loaders::primary_enabled(ENDFIELD) && !efmr().is_installed() {
         efmr().prepare_launch()?;
     }
     Ok(())

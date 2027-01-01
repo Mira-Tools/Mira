@@ -112,6 +112,10 @@ fn mode_of(request: LaunchRequest, game: &GameConfig) -> Result<LaunchMode> {
 }
 
 fn launch_active(request: LaunchRequest, game_id: Option<&str>) -> Result<Option<String>> {
+    // The configuration can come from another PC. This one starts the game with a loader it can run.
+    if request != LaunchRequest::Official {
+        loaders::leave_unsupported(&settings::active_game_id())?;
+    }
     let config = settings::active_game().ok_or_else(|| failure("quickLaunchUnsupported"))?;
     let id = config.id();
     ensure!(game_id.is_none_or(|shown| shown == id), failure("gameChanged"));

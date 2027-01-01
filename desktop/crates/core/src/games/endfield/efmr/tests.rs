@@ -301,7 +301,8 @@ fn the_folder_follows_the_package_and_keeps_its_root_configuration() {
     assert_eq!(efmr.text(ROOT_CONFIG), "[Include]\n; new default\n");
     for (vendor, ok) in [(Vendor::Other, false), (Vendor::Unknown, false), (Vendor::Nvidia, true)] {
         efmr.state.present.lock().unwrap().vendor = vendor;
-        assert_eq!(efmr.service.status().ready, ok);
+        let status = efmr.service.status();
+        assert_eq!((status.ready, status.unsupported.is_some()), (ok, vendor == Vendor::Other));
     }
     assert!(efmr.folder.path().exists());
 }

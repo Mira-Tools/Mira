@@ -24,19 +24,14 @@ impl ModDetails {
         let state = mods.state(item);
         let name = SharedString::from(item.name.clone());
         let title = SharedString::from(item.display_name.clone());
-        let hint = if state.dormant {
-            Some(t!("mods.loaders.dormantHint", loader = item.loader_label.as_deref().unwrap_or_default()))
-        } else {
-            None
-        };
+        let (dormant, hint) = state.dormant.then(|| mods.loaders().dormant(item)).unzip();
         let switched = name.clone();
         let control = Switch::new("on", state.on).disabled(state.dormant).on_change(cx.listener(
             move |this, _: &bool, _, cx| this.mods.update(cx, |mods, cx| mods.switch(&switched, cx)),
         ));
         let mut badges = Vec::new();
-        if state.dormant {
-            let loader = item.loader_label.as_deref().unwrap_or_default();
-            badges.push(Badge::new(t!("mods.loaders.dormant", loader = loader)));
+        if let Some(text) = dormant {
+            badges.push(Badge::new(text));
         } else if let Some(label) = &item.loader_label {
             badges.push(Badge::new(label.clone()));
         }
