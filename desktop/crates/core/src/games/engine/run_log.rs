@@ -17,7 +17,7 @@ use std::{
 use serde::de::DeserializeOwned;
 
 use super::{
-    Backend, Engine,
+    Backend, Engine, packs,
     control::{SPEC, control_for},
     pipe::{Answer, Bones},
     said,
@@ -237,6 +237,11 @@ fn look(connection: &mut Connection, all: bool) -> Answer<Map<String, Value>> {
         }
         if all && has("matches") {
             line.insert("matches".into(), look.matches()?);
+        }
+        // Whoever asks for the Mods has the engine find out what belongs to which, a little in each frame. The first
+        // switch is quick then. Nothing of the answer is kept.
+        if all && has(packs::FEATURE) {
+            look.ask::<serde::de::IgnoredAny>("packs", packs::FEATURE, &[])?;
         }
     }
     line.insert("features".into(), json!(features));
@@ -488,7 +493,8 @@ mod tests {
     fn engine(question: &str) -> Value {
         match question {
             "status" => json!({ "ok": true, "version": "1.4.6.99", "ready": true, "generation": 2, "scripts": 31, "failures": 1,
-                "features": ["camera", "matches", "motion", "C:\\secret"] }),
+                "features": ["camera", "matches", "motion", "pack", "C:\\secret"] }),
+            "pack" => json!({ "ok": true, "generation": 2, "packs": [] }),
             "camera" => json!({ "ok": true, "enabled": true, "ready": false, "missing": ["view", "projection"], "away": 3.2, "cost": 11.4 }),
             "motion status" => json!({ "ok": true, "enabled": true, "phase": "idle", "tables": 51230, "rigs": 2, "refused": 3,
                 "problem": "My dance: set.ini cannot be read", "places": [] }),
@@ -513,6 +519,7 @@ mod tests {
         let asked = test.pipe.requests();
         let count = |question: &str| asked.iter().filter(|asked| *asked == question).count();
         assert_eq!((count("matches"), count("motion cast")), (4, 4), "only with a line, and at the first look");
+        assert!(count("pack") > 0, "the engine gets ready for a switch");
         assert!(count("status") <= 14, "{asked:?}");
         test.recorder.is_running = |_| false;
         test.run(735..=750);
@@ -520,7 +527,7 @@ mod tests {
         assert_eq!(lines[4]["kind"], "last");
         assert_eq!((&lines[4]["matches"]["doubts"], &lines[5]["kind"], &lines[5]["world"]), (&json!({ "bones": 1 }), &json!("end"), &json!(15)));
         let sample = &lines[1];
-        assert_eq!((&sample["engine"], &sample["features"]), (&json!("1.4.6.99"), &json!(["camera", "matches", "motion"])));
+        assert_eq!((&sample["engine"], &sample["features"]), (&json!("1.4.6.99"), &json!(["camera", "matches", "motion", "pack"])));
         assert_eq!((&sample["matches"]["scripts"], &sample["matches"]["meshHits"]), (&json!(2), &json!(3)));
         assert_eq!(sample["camera"]["missing"], json!(["view", "projection"]));
         assert_eq!(sample["motion"]["cast"]["states"], json!({ "ready": 1, "refused: too few bones": 1, "refused: uneven": 1 }));

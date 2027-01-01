@@ -37,6 +37,7 @@ use crate::{
             appearance::{AppearanceScope, ContentType},
         },
         definitions::{self, ARKNIGHTS, DISABLED_PREFIX, SILVER_PALACE},
+        engine::packs::{self, Moved},
         pak::{self, PakDetails, spf::manifest},
         settings::{self, AddedTimes},
     },
@@ -558,9 +559,11 @@ pub fn apply_mod_toggle(toggle: &ModToggle, batch: Option<&mut ToggleBatch>) -> 
     if record && *enable {
         persist::prepare(game_id, PrepareOptions::default())?;
     }
+    let folder = character_dir.join(&mod_name);
     let switched = SwitchedMod { game_id: game_id.clone(), character_name, mod_name };
     if let Some(batch) = batch {
         batch.changed.push(switched);
+        batch.moved.push(Moved { folder, enabled: *enable });
         let ticket = (*enable && *auto_reload).then(|| batch.defer_reload());
         return Ok(Toggled { ticket, ..Default::default() });
     }
@@ -590,13 +593,32 @@ fn notify_switched(changed: &[SwitchedMod]) {
 
 /// Deploys and reloads once for everything that was switched in the batch.
 pub fn commit_toggle_batch(batch: &mut ToggleBatch) -> Result<()> {
+    commit(batch, |_, _, _| false)
+}
+
+/// The same for Mods that were switched in a list. A running game whose engine can take them over by themselves does
+/// that, also where it is not reloaded, and keeps on moving. Otherwise everything is as in any other batch.
+pub(super) fn commit_switches(batch: &mut ToggleBatch) -> Result<()> {
+    commit(batch, |game_id, moved, waits| {
+        if waits {
+            return packs::follow(game_id, &moved);
+        }
+        packs::follow_later(game_id, moved);
+        false
+    })
+}
+
+/// `take_over` gets the renamed folders, and whether a reload waits for its answer. True means that none is needed.
+fn commit(batch: &mut ToggleBatch, take_over: impl FnOnce(&str, Vec<Moved>, bool) -> bool) -> Result<()> {
     batch.commit_arknights();
-    let game_id = batch.changed.first().map(|item| item.game_id.clone());
-    if let Some(game_id) = &game_id
-        && batch.wants_reload()
-    {
-        let reload = reload_game(game_id);
-        batch.settle_reloads(&reload);
+    let moved = std::mem::take(&mut batch.moved);
+    if let Some(game_id) = batch.changed.first().map(|item| item.game_id.clone()) {
+        let waits = batch.wants_reload();
+        let done = take_over(&game_id, moved, waits);
+        if waits {
+            let reload = if done { ReloadState { reloaded: true, ..Default::default() } } else { reload_game(&game_id) };
+            batch.settle_reloads(&reload);
+        }
     }
     notify_switched(&batch.changed);
     Ok(())

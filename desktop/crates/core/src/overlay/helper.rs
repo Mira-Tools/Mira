@@ -111,7 +111,9 @@ pub fn trigger_reload_after(game_id: Option<&str>, before_keys: &dyn Fn()) -> Re
         let Some(engine) = engine::control_for(&game_id) else { return by_keys(false) };
         // The engine counts harmless notices of scripts as well, so their number says nothing to the player.
         let report = |reply: ReloadReply| Reload::Channel(ReloadReport { scripts: reply.scripts, ..Default::default() });
-        return prefer_channel(|| engine.reload().map(report), |_| by_keys(false));
+        let reload = prefer_channel(|| engine.reload().map(report), |_| by_keys(false));
+        engine::packs::settle(&game_id);
+        return reload;
     };
     // EFF can run beside EFMR. The reload keys of the two need not be the same.
     let eff = match eff_control::control_for(&game_id).map(|eff| eff.reload()) {

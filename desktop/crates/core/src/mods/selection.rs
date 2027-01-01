@@ -20,7 +20,7 @@ use super::{
 use crate::{
     characters::{directories, inventory::ModFolder},
     desktop::notifications::{ChangeReason, ModsChanged, notify_mods_changed},
-    games::{arknights::service as arknights, definitions::ARKNIGHTS},
+    games::{arknights::service as arknights, definitions::ARKNIGHTS, engine::packs::Moved},
     overlay::helper::ReloadReport,
     prelude::*,
 };
@@ -101,6 +101,8 @@ pub struct SwitchedMod {
 pub struct ToggleBatch {
     /// Windows refresh for these once the batch is done.
     pub changed: Vec<SwitchedMod>,
+    /// The renamed folders, for a game that takes them over without a reload.
+    pub(super) moved: Vec<Moved>,
     /// Folders the Arknights service renamed, with the places of their results.
     arknights: Option<(arknights::ToggleBatch, Vec<Ticket>)>,
     /// Results that get the outcome of the one reload.
@@ -316,7 +318,7 @@ impl Host for Library {
     }
 
     fn commit(&self, batch: &mut ToggleBatch) -> Result<()> {
-        library::commit_toggle_batch(batch)
+        library::commit_switches(batch)
     }
 
     fn notify(&self, context: &ToggleContext) {

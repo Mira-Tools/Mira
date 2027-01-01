@@ -13,6 +13,7 @@ pub mod game;
 pub mod keys;
 pub mod library;
 pub mod matches;
+pub mod packs;
 pub mod pipe;
 pub mod run_log;
 pub mod said;
