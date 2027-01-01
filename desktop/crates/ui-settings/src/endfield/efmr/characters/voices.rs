@@ -64,7 +64,8 @@ impl Render for VoicesGroup {
         let Some(settings) = self.efmr.read(cx).read(cx).and_then(|status| status.voices.clone()) else {
             return SettingGroup::new("");
         };
-        let group = SettingGroup::new(text("title")).description(text("summary"));
+        let long_only = settings.short_lines.is_none();
+        let group = SettingGroup::new(text("title")).description(text(if long_only { "summaryLong" } else { "summary" }));
         if let Some(fault) = settings.fault {
             return group.child(Efmr::broken(fault, cx));
         }
@@ -74,6 +75,13 @@ impl Render for VoicesGroup {
         if !settings.enabled {
             return group;
         }
+        let short = settings.short_lines.map(|on| {
+            let switch = Switch::new("short-lines", on)
+                .on_change(cx.listener(|group, on: &bool, _, cx| group.change(VoiceChange::ShortLines(*on), cx)));
+            SettingRow::new("short-lines", text("shortLines"))
+                .description(text("shortLinesHint"))
+                .control(switch)
+        });
         let has = |name: &String| settings.speakers.iter().any(|(known, _)| known == name);
         let others = self.heard.iter().filter(|name| !has(name)).take(HEARD).map(|name| (name.clone(), None));
         let speakers = settings.speakers.iter().map(|(name, language)| (name.clone(), Some(*language))).chain(others);
@@ -87,6 +95,7 @@ impl Render for VoicesGroup {
         let again = IconButton::new("listen", Lucide::RefreshCw, text("again")).on_click(cx.listener(|group, _, _, cx| group.listen(cx)));
         group
             .action(again)
+            .children(short)
             .children(speakers)
             .child(SettingRow::new("add-speaker", text("add")).description(text("addHint")).control(add))
     }

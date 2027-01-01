@@ -27,6 +27,7 @@ pub(in crate::games) struct Dialect {
 pub(in crate::games) struct Ini {
     lines: Vec<String>,
     dialect: Dialect,
+    exact: bool,
 }
 
 /// A line of a section.
@@ -47,7 +48,7 @@ enum Line<'a> {
 }
 
 /// A `;` outside of quotes starts a comment.
-fn without_comment(text: &str) -> &str {
+pub(in crate::games) fn without_comment(text: &str) -> &str {
     let mut quoted = false;
     let end = text.find(|letter: char| {
         quoted ^= letter == '"';
@@ -74,11 +75,17 @@ fn parse(line: &str, trailing_comments: bool) -> Line<'_> {
 
 impl Ini {
     pub fn new(dialect: Dialect) -> Self {
-        Self { lines: Vec::new(), dialect }
+        Self { lines: Vec::new(), dialect, exact: false }
     }
 
     pub fn from_text(text: &str, dialect: Dialect) -> Self {
-        Self { lines: text.split('\n').map(str::to_owned).collect(), dialect }
+        Self { lines: text.split('\n').map(str::to_owned).collect(), dialect, exact: false }
+    }
+
+    /// The reader tells entries apart that differ in capitals alone.
+    pub fn exact(mut self) -> Self {
+        self.exact = true;
+        self
     }
 
     /// `Ok(None)` without the file. The error says why the manager leaves the file alone.
@@ -195,7 +202,8 @@ impl Ini {
     }
 
     pub fn entry(&self, section: &str, key: &str) -> Option<Entry<'_>> {
-        let mut found = self.section(section).into_iter().filter(|entry| entry.key.eq_ignore_ascii_case(key));
+        let is_key = |entry: &Entry<'_>| if self.exact { entry.key == key } else { entry.key.eq_ignore_ascii_case(key) };
+        let mut found = self.section(section).into_iter().filter(is_key);
         match self.dialect.wins {
             Wins::First => found.next(),
             Wins::Last => found.last(),
@@ -378,5 +386,13 @@ mod tests {
         assert_eq!(file.strangers(), [(0, "a=0"), (3, "nonsense")]);
         file.set("hide", "uid", "off");
         assert_eq!(file.text(), "a=0\n[hide]\nuid = off\nnonsense\n# fine\n");
+    }
+
+    #[test]
+    fn entries_that_differ_in_case_are_told_apart_where_the_reader_does() {
+        let mut file = Ini::from_text("[a]\nB.x = on\nb.x=off\nc=on\n", with(Wins::Last)).exact();
+        file.set("a", "b.x", "on");
+        file.remove("a", "B.x");
+        assert_eq!(file.text(), "[a]\nb.x=on\nc=on\n");
     }
 }

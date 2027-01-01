@@ -143,6 +143,8 @@ Leaving a Mod or a part of the interface out of a run is the game's own memory a
 
 Each newer feature has a small file of its own beside the runtime: `efmr-motion.ini`, `efmr-binds.ini`, `efmr-voices.ini` and `efmr-cloth.ini`. EFMR drops a whole file for one line it cannot read. The manager therefore names that line and leaves the file alone until it is put right, and writes nothing EFMR would refuse. Entries it does not know stay. The version of the installed runtime decides what is offered (`SINCE`), and the running game takes changes over on a reload. Settings of performances reach it without one, and what plays goes on; an EFMR from before 1.1.0.435 reads them with its scripts. Names of characters in the game's files have their own table in `efmr_names.rs`; one that is missing there shows as it is.
 
+What is set by character stands on one page (`ui-settings/src/endfield/efmr/characters`): languages of voices.
+
 Works of MikuMikuDance are read by `games/mmd.rs` for SPF and EFMR, and `ui-overlay/src/works.rs` is the player and the list of both.
 
 ## The engine of the importers

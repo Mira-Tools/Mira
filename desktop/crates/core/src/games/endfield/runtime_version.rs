@@ -2,6 +2,9 @@
 
 pub type Version = [u32; 4];
 
+/// The first EFMR that gives short lines a language too.
+pub const PLAY: Version = [1, 1, 0, 442];
+
 /// The four numbers of a version, or nothing for any other form.
 pub fn parse(version: &str) -> Option<Version> {
     let mut parts = version.split('.');

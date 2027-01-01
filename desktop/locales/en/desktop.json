@@ -287,7 +287,7 @@
     },
     "voices": {
       "title": "Voice language of single characters",
-      "summary": "Lets single characters speak another language. Only for stories and longer lines, not for short calls in a fight",
+      "summary": "Lets single characters speak another language. Everybody else stays as they are",
       "enabled": "Use these languages",
       "enabledHint": "Download the voices you want in the settings of the game first",
       "game": "As the game",
@@ -301,7 +301,13 @@
       "add": "Add a character",
       "addHint": "Anyone else appears here after speaking a line of a story. Refresh the list above",
       "badName": "The name can have letters, digits, underscores, hyphens and dots only",
-      "tooMany": "There can be 256 at most"
+      "tooMany": "There can be 256 at most",
+      "summaryLong": "Lets single characters speak another language. Only for stories and longer lines, not for short calls in a fight",
+      "shortLines": "Short calls in a fight too",
+      "shortLinesHint": "Attacks and hits use the language set for the character as well"
+    },
+    "characters": {
+      "page": "Characters and voices"
     }
   }
 }

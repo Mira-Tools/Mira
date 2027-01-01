@@ -4,7 +4,6 @@ mod cloth;
 mod outline;
 mod profile;
 pub mod squad;
-mod voices;
 mod weather;
 
 use qaqr_core::{
@@ -13,7 +12,7 @@ use qaqr_core::{
 };
 use qaqr_ui::{label::Key, prelude::*};
 
-use self::{cloth::ClothGroup, outline::OutlineGroup, voices::VoicesGroup};
+use self::{cloth::ClothGroup, outline::OutlineGroup};
 use super::{
     keys_button,
     state::{Efmr, unavailable},
@@ -25,7 +24,6 @@ pub struct ViewPage {
     efmr: Entity<Efmr>,
     outline: Entity<OutlineGroup>,
     cloth: Entity<ClothGroup>,
-    voices: Entity<VoicesGroup>,
 }
 
 /// The game's own ink versions, which everybody else does not see.
@@ -37,7 +35,6 @@ impl ViewPage {
         Self {
             outline: cx.new(|cx| OutlineGroup::new(efmr.clone(), cx)),
             cloth: cx.new(|cx| ClothGroup::new(efmr.clone(), cx)),
-            voices: cx.new(|cx| VoicesGroup::new(efmr.clone(), cx)),
             efmr,
         }
     }
@@ -59,9 +56,6 @@ impl SettingsPart for ViewPage {
 
     fn shown(&mut self, shown: bool, _: Option<SharedString>, _: &mut Window, cx: &mut Context<Self>) {
         self.efmr.update(cx, |efmr, cx| efmr.show(shown, cx));
-        if shown {
-            self.voices.update(cx, |voices, cx| voices.listen(cx));
-        }
     }
 }
 
@@ -100,7 +94,6 @@ impl Render for ViewPage {
             .children(weather::weather(&self.efmr, &options, cx))
             .children(ink)
             .when(status.cloth.is_some(), |page| page.child(self.cloth.clone()))
-            .when(status.voices.is_some(), |page| page.child(self.voices.clone()))
             .children(profile::profile(&self.efmr, &status, cx))
             .child(SettingGroup::new(t!("desktop.efmr.screen")).children(hud).children(screen).child(hdr))
     }

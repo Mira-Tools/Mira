@@ -8,14 +8,16 @@ use std::{
 };
 
 use super::{
-    runtime_version::{Version, at_least},
-    settings_file::{Document, Extent, FileFault, lines_of, save, scan},
+    runtime_version::{PLAY, Version, at_least},
+    settings_file::{FileFault, Section, new_ini, on_off, read_ini, save, word},
 };
-use crate::prelude::*;
+use crate::{games::ini_file::Ini, prelude::*};
 
 const FILE: &str = "efmr-voices.ini";
-const SECTION: &str = "[voices]";
+const SECTION: &str = "voices";
 const SWITCH: &str = "enabled";
+/// Shouts in a fight follow as well.
+const SHORT: &str = "short_lines";
 /// The first runtime that reads the file.
 pub const SINCE: Version = [1, 1, 0, 413];
 const MAX_BYTES: usize = 16384;
@@ -64,7 +66,7 @@ impl VoiceLanguage {
 pub fn is_speaker(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= NAME
-        && !name.eq_ignore_ascii_case(SWITCH)
+        && ![SWITCH, SHORT].iter().any(|word| name.eq_ignore_ascii_case(word))
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
@@ -75,6 +77,8 @@ pub struct VoiceSettings {
     pub fault: Option<FileFault>,
     /// EFMR listens who speaks.
     pub enabled: bool,
+    /// Shouts in a fight have the language of their speaker too. Nothing for an EFMR that leaves them alone.
+    pub short_lines: Option<bool>,
     /// In the order of the file.
     pub speakers: Vec<(String, VoiceLanguage)>,
 }
@@ -83,75 +87,100 @@ pub struct VoiceSettings {
 #[serde(rename_all = "camelCase")]
 pub enum VoiceChange {
     Enabled(bool),
+    ShortLines(bool),
     /// Gives a speaker a language. Nothing makes it that of everybody again.
     Speaker(String, Option<VoiceLanguage>),
 }
 
-fn read_file(root: &Path) -> std::result::Result<(Option<Document>, VoiceSettings), FileFault> {
-    let mut settings = VoiceSettings::default();
-    let Some(mut lines) = lines_of(root, FILE, MAX_BYTES)? else { return Ok((None, settings)) };
-    let fault = |line: usize| FileFault { file: FILE, line: Some(line) };
-    // EFMR takes the section in any case.
-    let is_section = |line: &String| line.trim_start_matches('\u{feff}').trim().eq_ignore_ascii_case(SECTION);
-    let named = lines.iter().position(is_section).map(|index| (index, lines[index].clone()));
-    if let Some((index, line)) = &named {
-        lines[*index] = line.to_ascii_lowercase();
-    }
-    settings.enabled = true;
-    let mut positions = Vec::new();
-    for entry in scan(&lines, SECTION).map_err(fault)? {
-        if entry.name.eq_ignore_ascii_case(SWITCH) {
-            settings.enabled = match entry.value.to_ascii_lowercase().as_str() {
-                "on" => true,
-                "off" => false,
-                _ => return Err(fault(entry.line + 1)),
-            };
-            positions.push((SWITCH.to_owned(), entry.line));
-            continue;
+/// The file as it says.
+struct Written {
+    enabled: bool,
+    short_lines: bool,
+    speakers: Vec<(String, VoiceLanguage)>,
+}
+
+/// Reads the file as EFMR does. `extended` is one of [`PLAY`] or later. The error is the first line that is wrong.
+fn parse(sections: Vec<Section<'_>>, extended: bool) -> std::result::Result<Written, usize> {
+    let mut written = Written { enabled: true, short_lines: true, speakers: Vec::new() };
+    for section in sections {
+        if section.name != SECTION {
+            return Err(section.line + 1);
         }
-        let language = VoiceLanguage::parse(entry.value).filter(|_| is_speaker(entry.name));
-        settings.speakers.push((entry.name.to_owned(), language.ok_or_else(|| fault(entry.line + 1))?));
-        positions.push((entry.name.to_owned(), entry.line));
+        let (mut has_switch, mut has_short) = (false, false);
+        for entry in section.entries {
+            let wrong = entry.line + 1;
+            let switch = match entry.name {
+                name if name.eq_ignore_ascii_case(SWITCH) => Some((&mut written.enabled, &mut has_switch)),
+                name if extended && name.eq_ignore_ascii_case(SHORT) => Some((&mut written.short_lines, &mut has_short)),
+                _ => None,
+            };
+            if let Some((value, seen)) = switch {
+                *value = on_off(entry.value).filter(|_| !std::mem::replace(seen, true)).ok_or(wrong)?;
+                continue;
+            }
+            // The game compares names of speakers as they are.
+            let is_known = written.speakers.iter().any(|(known, _)| known == entry.name);
+            let language = VoiceLanguage::parse(entry.value).filter(|_| is_speaker(entry.name) && !is_known);
+            written.speakers.push((entry.name.to_owned(), language.ok_or(wrong)?));
+        }
     }
-    if let Some((index, line)) = named {
-        lines[index] = line;
-    }
-    let document = Document::new(lines, positions).map_err(fault)?;
-    Ok((Some(document), settings))
+    Ok(written)
+}
+
+fn read_file(root: &Path, extended: bool) -> std::result::Result<Option<(Ini, Written)>, FileFault> {
+    let found = read_ini(root, FILE, MAX_BYTES, extended, |sections| parse(sections, extended))?;
+    Ok(found.map(|(ini, written)| (ini.exact(), written)))
 }
 
 /// Nothing when the EFMR of `version` does not read the file.
 pub fn read(root: &Path, version: Option<&str>) -> Option<VoiceSettings> {
-    at_least(version, SINCE).then(|| match read_file(root) {
-        Ok((_, settings)) => settings,
-        Err(fault) => VoiceSettings { fault: Some(fault), ..Default::default() },
+    if !at_least(version, SINCE) {
+        return None;
+    }
+    let extended = at_least(version, PLAY);
+    let written = match read_file(root, extended) {
+        Ok(found) => found.map(|(_, written)| written),
+        Err(fault) => return Some(VoiceSettings { fault: Some(fault), ..Default::default() }),
+    };
+    // Without a file nobody is listened to.
+    let written = written.unwrap_or(Written { enabled: false, short_lines: true, speakers: Vec::new() });
+    Some(VoiceSettings {
+        fault: None,
+        enabled: written.enabled,
+        short_lines: extended.then_some(written.short_lines),
+        speakers: written.speakers,
     })
 }
 
-pub fn write(root: &Path, change: &VoiceChange) -> Result<()> {
-    let (document, before) = read_file(root)?;
-    let mut document = match document {
-        Some(document) => document,
-        None => Document::new(vec![format!("{SECTION}\r"), format!("{SWITCH}=on\r"), String::new()], [(SWITCH.to_owned(), 1)])
-            .unwrap_or_default(),
+pub fn write(root: &Path, change: &VoiceChange, version: Option<&str>) -> Result<()> {
+    let extended = at_least(version, PLAY);
+    let (mut ini, before) = read_file(root, extended)?.unwrap_or_else(|| {
+        let mut ini = new_ini().exact();
+        ini.set(SECTION, SWITCH, word(true));
+        (ini, Written { enabled: true, short_lines: true, speakers: Vec::new() })
+    });
+    ensure!(extended || !matches!(change, VoiceChange::ShortLines(_)), t!("backend.efmr.invalidValue"));
+    // Words are read in any case and changed as they are written.
+    let spelled = |ini: &Ini, word: &str| {
+        let known = ini.section(SECTION).into_iter().find(|entry| entry.key.eq_ignore_ascii_case(word));
+        known.map_or(word, |entry| entry.key).to_owned()
     };
     match change {
-        VoiceChange::Enabled(on) => {
-            document.set(SWITCH, if *on { "on" } else { "off" }, Extent::Line);
-        }
+        VoiceChange::Enabled(on) => ini.set(SECTION, &spelled(&ini, SWITCH), word(*on)),
+        VoiceChange::ShortLines(on) => ini.set(SECTION, &spelled(&ini, SHORT), word(*on)),
         VoiceChange::Speaker(name, language) => {
             ensure!(is_speaker(name), t!("desktop.efmr.voices.badName"));
             match language {
                 Some(language) => {
                     let others = before.speakers.iter().filter(|(known, _)| known != name).count();
                     ensure!(others < SPEAKERS, t!("desktop.efmr.voices.tooMany"));
-                    document.set(name, language.name(), Extent::Line);
+                    ini.set(SECTION, name, language.name());
                 }
-                None => document.remove(name),
+                None => ini.remove(SECTION, name),
             }
         }
     }
-    save(root, FILE, &document.text(), MAX_BYTES)
+    save(root, FILE, &ini.text(), MAX_BYTES)
 }
 
 /// Who has spoken since the game was started last, the latest first.
@@ -182,6 +211,11 @@ mod tests {
     use super::*;
 
     const NEW: Option<&str> = Some("1.1.0.413");
+
+    /// Writes as the manager does for an EFMR that leaves short lines alone.
+    fn write(root: &Path, change: &VoiceChange) -> Result<()> {
+        super::write(root, change, NEW)
+    }
 
     fn speaker(name: &str, language: Option<VoiceLanguage>) -> VoiceChange {
         VoiceChange::Speaker(name.into(), language)
@@ -226,11 +260,36 @@ mod tests {
     fn a_broken_file_is_named_with_its_line() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        for (text, line) in [("[voices]\na=klingon\n", 2), ("a=cn\n", 1), ("[voices]\na=cn\na=jp\n", 3), ("[voices]\nenabled=maybe", 2)] {
+        for (text, line) in [
+            ("[voices]\na=klingon\n", 2),
+            ("a=cn\n", 1),
+            ("[voices]\na=cn\na=jp\n", 3),
+            ("[voices]\nenabled=maybe", 2),
+            // What this EFMR does not know yet is wrong for it.
+            ("[voices]\nshort_lines=on\n", 2),
+        ] {
             fs::write(root.join(FILE), text).unwrap();
             assert_eq!(read(root, NEW).unwrap().fault.and_then(|fault| fault.line), Some(line), "{text}");
             assert!(write(root, &VoiceChange::Enabled(true)).is_err());
         }
+    }
+
+    const PLAYS: Option<&str> = Some("1.1.0.442");
+
+    #[test]
+    fn short_lines_follow_unless_the_file_says_otherwise() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let change = |on| super::write(root, &VoiceChange::ShortLines(on), PLAYS).unwrap();
+        assert_eq!((read(root, NEW).unwrap().short_lines, read(root, PLAYS).unwrap().short_lines), (None, Some(true)));
+        assert!(write(root, &VoiceChange::ShortLines(false)).is_err() && !root.join(FILE).exists());
+        change(false);
+        assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), "[voices]\r\nenabled=on\r\nshort_lines=off\r\n");
+        fs::write(root.join(FILE), "[Voices]\nShort_Lines = off ; mine\nnpc = jp\n").unwrap();
+        change(true);
+        assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), "[Voices]\nShort_Lines = on ; mine\nnpc = jp\n");
+        fs::write(root.join(FILE), "[voices]\nshort_lines=yes\n").unwrap();
+        assert_eq!(read(root, PLAYS).unwrap().fault.and_then(|fault| fault.line), Some(2));
     }
 
     #[test]

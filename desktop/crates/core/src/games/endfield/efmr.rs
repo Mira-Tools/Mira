@@ -451,7 +451,8 @@ impl EfmrService {
 
     pub fn set_voice(&self, change: &VoiceChange) -> Result<VoiceSettings> {
         let version = self.version();
-        self.write(|| efmr_voices::write(&self.root, change), || efmr_voices::read(&self.root, version.as_deref()).unwrap_or_default())
+        let version = version.as_deref();
+        self.write(|| efmr_voices::write(&self.root, change, version), || efmr_voices::read(&self.root, version).unwrap_or_default())
     }
 
     pub fn set_bind(&self, change: &BindChange) -> Result<BindSettings> {

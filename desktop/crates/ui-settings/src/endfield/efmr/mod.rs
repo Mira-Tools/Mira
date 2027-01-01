@@ -1,5 +1,6 @@
 //! EFMR, the native Vulkan loader. It reads its settings at the start of the game and on a reload.
 
+mod characters;
 mod controllers;
 mod diagnostics;
 pub mod keys;
@@ -64,12 +65,18 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.efmr.options.ink_weapon",
                 "settings.efmr.options.ink_character",
                 "desktop.efmr.cloth.title",
-                "desktop.efmr.voices.title",
                 "settings.efmr.options.radial_blur",
                 "settings.efmr.options.damage_text",
                 "settings.efmr.uid.title",
                 "settings.efmr.uid.watermark",
                 "settings.efmr.uid.menuName",
+            ],
+        ),
+        PageDef::game("efmr-characters", |_, window, cx| cx.new(|cx| characters::CharactersPage::new(window, cx)).into()).finds(
+            "",
+            &[
+                "desktop.efmr.voices.title",
+                "desktop.efmr.voices.shortLines",
             ],
         ),
         PageDef::game("efmr-camera", |_, window, cx| cx.new(|cx| CameraPage::<Efmr>::new(window, cx)).into()).finds(

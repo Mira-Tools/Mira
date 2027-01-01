@@ -5,7 +5,11 @@
 
 use std::{collections::HashMap, fmt, fs, path::Path};
 
-use crate::{install::mi_forks::write_atomic, prelude::*};
+use crate::{
+    games::ini_file::{Dialect, Ini, Wins, without_comment},
+    install::mi_forks::write_atomic,
+    prelude::*,
+};
 
 /// The runtime counts the entire UTF-8 file, a byte order mark included.
 pub(super) const MAX_BYTES: usize = 4096;
@@ -107,6 +111,77 @@ pub(super) fn scan<'a>(lines: &'a [String], section: &str) -> std::result::Resul
         entries.push(Entry { line: index, name: name.trim_end_matches(BLANK), value: value.trim_start_matches(BLANK) });
     }
     if inside { Ok(entries) } else { Err(1) }
+}
+
+/// A section of one of the newer files, whose entries change by [`Ini`].
+pub(super) struct Section<'a> {
+    /// The line of its head, from 0.
+    pub line: usize,
+    /// In lower case.
+    pub name: String,
+    pub entries: Vec<Entry<'a>>,
+}
+
+/// Every section, named in any case and no one twice. With `notes` a `;` behind a value starts one. The error is the
+/// first line that does not fit, from 1.
+pub(super) fn sections(lines: &[String], notes: bool) -> std::result::Result<Vec<Section<'_>>, usize> {
+    let mut sections: Vec<Section<'_>> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let line = if index == 0 { line.strip_prefix('\u{feff}').unwrap_or(line) } else { line };
+        let text = line.trim();
+        if text.is_empty() || text.starts_with([';', '#']) {
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix('[') {
+            let name = rest.strip_suffix(']').ok_or(index + 1)?.trim().to_lowercase();
+            if sections.iter().any(|known| known.name == name) {
+                return Err(index + 1);
+            }
+            sections.push(Section { line: index, name, entries: Vec::new() });
+            continue;
+        }
+        let (name, value) = text.split_once('=').ok_or(index + 1)?;
+        let value = if notes { without_comment(value) } else { value.trim() };
+        let section = sections.last_mut().ok_or(index + 1)?;
+        section.entries.push(Entry { line: index, name: name.trim(), value });
+    }
+    if sections.is_empty() { Err(1) } else { Ok(sections) }
+}
+
+const fn dialect(notes: bool) -> Dialect {
+    Dialect { wins: Wins::Last, trailing_comments: notes, max_bytes: usize::MAX, texts: "desktop.efmr.file" }
+}
+
+/// A newer file that is not there yet.
+pub(super) fn new_ini() -> Ini {
+    Ini::new(dialect(true))
+}
+
+/// Reads a newer file, where EFMR may take `notes` behind values. `check` is given its sections and answers with what
+/// they say, or with the first line EFMR would refuse, from 1.
+pub(super) fn read_ini<T>(
+    root: &Path,
+    file: &'static str,
+    limit: usize,
+    notes: bool,
+    check: impl FnOnce(Vec<Section<'_>>) -> std::result::Result<T, usize>,
+) -> std::result::Result<Option<(Ini, T)>, FileFault> {
+    let Some(lines) = lines_of(root, file, limit)? else { return Ok(None) };
+    let said = sections(&lines, notes).and_then(check).map_err(|line| FileFault { file, line: Some(line) })?;
+    Ok(Some((Ini::from_text(&lines.join("\n"), dialect(notes)), said)))
+}
+
+/// A switch of the newer files.
+pub(super) fn on_off(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+pub(super) const fn word(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 /// The part of a line that is the value.
@@ -220,6 +295,14 @@ mod tests {
         for refused in ["", "menu=hide\n", "[uid]\nmenu\n", "[uid]\n[uid]\n", "[other]\nmenu=hide", "[uid]\n[names]\nmenu=hide"] {
             assert_eq!(read(refused), None, "{refused}");
         }
+        let lines = |text: &str| text.split('\n').map(str::to_owned).collect::<Vec<_>>();
+        let named = |text: &str| sections(&lines(text), true).map(|found| found.iter().map(|one| (one.name.clone(), one.entries.len())).collect());
+        assert_eq!(named("\u{feff}[A]\r\nx = 1 ; one\r\n; c\r\n[b]\r\n"), Ok(vec![("a".to_owned(), 1), ("b".to_owned(), 0)]));
+        for (text, line) in [("x=1\n[a]", 1), ("[a]\n[A]", 2), ("[a]\nx", 2), ("[a", 1), ("[a] ; one\n", 1), ("; a\n", 1)] {
+            assert_eq!(named(text), Err(line), "{text}");
+        }
+        let strict = lines("[a]\nx=1 ; one\n");
+        assert_eq!(sections(&strict, false).map(|found| found[0].entries[0].value), Ok("1 ; one"));
         let wrong = |text: &str| scan(&text.split('\n').map(str::to_owned).collect::<Vec<_>>(), "[uid]").err();
         assert_eq!([wrong("; x\n[uid]\nmenu\n"), wrong("menu=hide"), wrong(""), wrong("[uid]\n")], [Some(3), Some(1), Some(1), None]);
     }
