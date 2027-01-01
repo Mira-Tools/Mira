@@ -1,5 +1,59 @@
 # Mira release notes
 
+## v2.1.3
+
+### Mira
+
+- **New** Silver Palace can hold the weather and time of day, switch the voice language, change how your team looks, call other characters to the stage and preview official outfits on your PC. These options are off by default, and only you see the changes.
+- **New** Endfield can import voice packs, let short combat lines follow the voice language of a character, change the character on the title screen, use the phone layout and keep the special dash going. These options are off by default.
+- **New** Wuthering Waves gains settings for its own picture, weather, effects, interface and voices. They are off by default.
+- **New** MMD motions in Wuthering Waves support dances for two to four, with other characters on the stage.
+- **New** You can see how much time each Wuthering Waves mod and script takes and compare the same scene with and without mods.
+- **Improved** Switching Wuthering Waves mods in the list while the game runs usually no longer reloads every script.
+- **Improved** Arknights uses AI to enlarge only the textures in use and handles what changed after you switch mods.
+- **Improved** EFMR stays off on PCs without an NVIDIA graphics card, and Mira explains why.
+- **Fixed** Some Arknights illustrations could stay empty with AI upscaling on. The affected bundles are rebuilt the first time you start the game after the update.
+- **Fixed** Arknights game resources replaced by a mod could not be previewed.
+
+### Bundled components
+
+<details>
+<summary>EFMR · 1.1.0.437 → 1.1.0.442</summary>
+
+- **New** Added .bevoice voice packs, a choice of title screen character, the phone layout and a sustained special dash.
+
+</details>
+
+<details>
+<summary>XXMI · 1.4.6.90 → 1.4.6.151</summary>
+
+- **New** Added group dances, moving hair and skirts, and switching of single mods.
+- **Improved** Mods reload faster and use less memory.
+
+</details>
+
+<details>
+<summary>WWMI DX12 · 2026.12.3.46 → 2026.12.3.74</summary>
+
+- **New** Added group dances and switching of single mods.
+- **Improved** Identical textures are loaded only once, which lowers video memory use.
+
+</details>
+
+<details>
+<summary>SPF · 1.0.6.11 → 1.0.6.13</summary>
+
+- **New** Added weather, voices, team looks, previews of official outfits and characters on the stage.
+
+</details>
+
+<details>
+<summary>Arknights tools · 1.0.0.93 → 1.0.0.96</summary>
+
+- **Fixed** Fixed enlarged textures that stayed empty and a crash when closing the game after switching mods.
+
+</details>
+
 ## v2.1.2
 
 ### Mira
@@ -144,53 +198,5 @@
 
 - **Improved** Preview Spine 4.3 animations and rebuild only affected bundles after a game update.
 - **Fixed** Older skin packs no longer load while the latest pack is still downloading.
-
-</details>
-
-## v2.0.4
-
-### Mira
-
-- **New** Manage Better Endfield Next (BEM) models for Endfield in Mira.
-- **New** Switch outfits, control mod animations and toggle EFMR logging from the in-game overlay.
-- **Improved** Link more games to Steam and sync installed games even when offline.
-- **Improved** Preview Arknights illustrations on demand and import mods from bundles.
-- **Fixed** The Windows taskbar no longer covers the tray menu.
-
-### Bundled components
-
-<details>
-<summary>EFMR · 1.1.0.289 → 1.1.0.296</summary>
-
-- **New** Control mod animations, logging and diagnostic capture in real time.
-- **Improved** Identical textures now share video memory, with fewer stalls when opening menus or using a controller.
-
-</details>
-
-<details>
-<summary>EFF · 2.0.39.14 → 2.0.40.16</summary>
-
-- **Improved** A performance panel helps identify stutter, and combat runs more smoothly.
-
-</details>
-
-<details>
-<summary>WWMI DX12 · 2026.12.1.12 → 2026.12.1.18</summary>
-
-- **Fixed** Corrected material masks and fixed textures and rendering state after reloading.
-
-</details>
-
-<details>
-<summary>XXMI Vulkan · 4.3.0.88 → 4.3.0.93</summary>
-
-- **Fixed** Fixed instability when showing overlays or exiting the game.
-
-</details>
-
-<details>
-<summary>Arknights Tools · dca94bd9 → dbad0bda</summary>
-
-- **Improved** Batch imports and texture checks use less memory and show progress for each bundle.
 
 </details>

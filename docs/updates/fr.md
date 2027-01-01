@@ -1,5 +1,59 @@
 # Notes de version de Mira
 
+## v2.1.3
+
+### Mira
+
+- **Nouveauté** Silver Palace permet de fixer la météo et l’heure, de changer la langue des voix et l’apparence de votre équipe, de faire monter d’autres personnages sur scène et de prévisualiser les tenues officielles sur votre PC. Ces options sont désactivées par défaut et vous seul voyez les changements.
+- **Nouveauté** Endfield peut importer des packs de voix, adapter les courtes répliques de combat à la langue du personnage, changer le personnage de l’écran titre, utiliser l’interface mobile et prolonger la course spéciale. Ces options sont désactivées par défaut.
+- **Nouveauté** Wuthering Waves dispose de réglages pour l’image, la météo, les effets, l’interface et les voix du jeu. Ils sont désactivés par défaut.
+- **Nouveauté** Les animations MMD de Wuthering Waves prennent en charge les danses de deux à quatre, avec d’autres personnages sur scène.
+- **Nouveauté** Vous pouvez voir le temps utilisé par chaque mod et script de Wuthering Waves et comparer la même scène avec et sans mods.
+- **Amélioration** Activer ou désactiver un mod de Wuthering Waves dans la liste pendant le jeu ne recharge généralement plus tous les scripts.
+- **Amélioration** Arknights n’agrandit par IA que les textures utilisées et traite automatiquement ce qui change avec vos mods.
+- **Amélioration** EFMR reste désactivé sur les PC sans carte graphique NVIDIA et Mira en indique la raison.
+- **Correctif** Certaines illustrations d’Arknights pouvaient rester vides avec l’agrandissement par IA. Les paquets concernés sont recréés au premier lancement du jeu après la mise à jour.
+- **Correctif** Les ressources d’Arknights remplacées par un mod ne pouvaient pas être prévisualisées.
+
+### Composants intégrés
+
+<details>
+<summary>EFMR · 1.1.0.437 → 1.1.0.442</summary>
+
+- **Nouveauté** Ajout des packs de voix .bevoice, du choix du personnage de l’écran titre, de l’interface mobile et de la course spéciale prolongée.
+
+</details>
+
+<details>
+<summary>XXMI · 1.4.6.90 → 1.4.6.151</summary>
+
+- **Nouveauté** Ajout des danses à plusieurs, du mouvement des cheveux et des jupes et de l’activation de mods individuels.
+- **Amélioration** Les mods se rechargent plus vite et utilisent moins de mémoire.
+
+</details>
+
+<details>
+<summary>WWMI DX12 · 2026.12.3.46 → 2026.12.3.74</summary>
+
+- **Nouveauté** Ajout des danses à plusieurs et de l’activation de mods individuels.
+- **Amélioration** Les textures identiques ne sont chargées qu’une fois, ce qui réduit la mémoire vidéo utilisée.
+
+</details>
+
+<details>
+<summary>SPF · 1.0.6.11 → 1.0.6.13</summary>
+
+- **Nouveauté** Ajout de la météo, des voix, de l’apparence de l’équipe, de l’aperçu des tenues officielles et des personnages sur scène.
+
+</details>
+
+<details>
+<summary>Outils Arknights · 1.0.0.93 → 1.0.0.96</summary>
+
+- **Correctif** Correction des textures agrandies qui restaient vides et d’un plantage à la fermeture du jeu après un changement de mod.
+
+</details>
+
 ## v2.1.2
 
 ### Mira
@@ -144,53 +198,5 @@
 
 - **Amélioration** Prévisualisez les animations Spine 4.3 et reconstruisez uniquement les paquets concernés après une mise à jour du jeu.
 - **Correctif** Les anciennes tenues ne se chargent plus pendant le téléchargement de la nouvelle version du paquet.
-
-</details>
-
-## v2.0.4
-
-### Mira
-
-- **Nouveauté** Gérez les modèles Better Endfield Next (BEM) pour Endfield dans Mira.
-- **Nouveauté** Changez de tenue, contrôlez les animations des mods et activez les journaux EFMR depuis le panneau en jeu.
-- **Amélioration** Associez davantage de jeux à Steam et synchronisez les jeux installés même hors connexion.
-- **Amélioration** Prévisualisez les illustrations d’Arknights à la demande et importez des mods depuis des paquets de ressources.
-- **Correctif** La barre des tâches de Windows ne masque plus le menu de la zone de notification.
-
-### Composants intégrés
-
-<details>
-<summary>EFMR · 1.1.0.289 → 1.1.0.296</summary>
-
-- **Nouveauté** Contrôlez les animations des mods, la journalisation et la collecte des diagnostics en temps réel.
-- **Amélioration** Les textures identiques partagent la mémoire vidéo et les menus sont plus fluides, y compris à la manette.
-
-</details>
-
-<details>
-<summary>EFF · 2.0.39.14 → 2.0.40.16</summary>
-
-- **Amélioration** Un panneau de diagnostic aide à identifier les saccades, désormais moins fréquentes en combat.
-
-</details>
-
-<details>
-<summary>WWMI DX12 · 2026.12.1.12 → 2026.12.1.18</summary>
-
-- **Correctif** Les masques de certains matériaux, les textures et le rendu après rechargement ont été corrigés.
-
-</details>
-
-<details>
-<summary>XXMI Vulkan · 4.3.0.88 → 4.3.0.93</summary>
-
-- **Correctif** L’affichage des interfaces superposées et la fermeture du jeu sont plus stables.
-
-</details>
-
-<details>
-<summary>Outils Arknights · dca94bd9 → dbad0bda</summary>
-
-- **Amélioration** L’importation par lots et la vérification des textures consomment moins de mémoire et affichent la progression par paquet.
 
 </details>
