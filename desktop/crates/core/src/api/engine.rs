@@ -27,6 +27,7 @@ pub use crate::games::{
         support::Support,
         works::{Imported, Work},
     },
+    mmd::{Placed, Spot},
 };
 
 /// The engine as it is installed.
@@ -107,6 +108,18 @@ pub fn stage(game_id: &str, command: &StageCommand) -> Result<StageState> {
         StageCommand::State | StageCommand::List => work(),
         _ => operation_log::run("engine:motion", command, work),
     }
+}
+
+/// Puts a dancer, or the stage with 0, elsewhere, and answers with everybody who stands elsewhere then. Not in the log,
+/// which a single drag would fill.
+pub fn place(game_id: &str, dancer: u32, spot: Spot) -> Result<Vec<Placed>> {
+    engine::place(game_id, &[(dancer, Some(spot))])
+}
+
+/// Puts dancers, and the stage as 0, back to where a performance has them.
+pub fn reset_places(game_id: &str, dancers: &[u32]) -> Result<Vec<Placed>> {
+    let moves: Vec<_> = dancers.iter().map(|dancer| (*dancer, None)).collect();
+    operation_log::run("engine:reset-places", json!({ "gameId": game_id, "keys": dancers }), || engine::place(game_id, &moves))
 }
 
 /// The works as they are in their folder.

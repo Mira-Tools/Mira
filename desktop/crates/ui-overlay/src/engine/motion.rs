@@ -1,6 +1,6 @@
-//! Movements: what plays, and the works to choose from.
+//! Movements: what plays, where the dancers stand, and the works to choose from.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use qaqr_core::{
     api::{
@@ -9,7 +9,10 @@ use qaqr_core::{
     },
     task,
 };
-use qaqr_ui::prelude::*;
+use qaqr_ui::{
+    placing::{PlaceCommands, PlaceEvent, PlacePanel, Standing},
+    prelude::*,
+};
 
 use super::{Engine, placeholder, switch, text};
 use crate::{
@@ -30,6 +33,7 @@ fn set_of(work: &Work, index: u32) -> MotionSet {
         camera: work.camera,
         music: work.music,
         seconds: None,
+        contacts: work.contacts,
         error: work.error.clone(),
     }
 }
@@ -37,13 +41,40 @@ fn set_of(work: &Work, index: u32) -> MotionSet {
 pub struct MotionPage {
     state: Entity<OverlayState>,
     engine: Entity<Engine>,
+    stage: Entity<PlacePanel>,
     query: SharedString,
 }
 
+/// Who stands where, while something plays and in a build that can put them elsewhere. The numbers of the dancers are
+/// all that is known of them.
+fn standing(state: &StageState) -> Option<Standing> {
+    let places = state.places.clone().filter(|_| matches!(state.phase, Phase::Playing | Phase::Paused))?;
+    let name = |number| (number, t!("desktop.efmr.motion.place.dancer", number = number));
+    Some(Standing { dancers: (1..=state.dancing).map(name).collect(), places, live: true })
+}
+
 impl MotionPage {
-    pub fn new(state: Entity<OverlayState>, engine: Entity<Engine>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&engine, |_, _, cx| cx.notify()).detach();
-        Self { state, engine, query: SharedString::default() }
+    pub fn new(state: Entity<OverlayState>, engine: Entity<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&engine, |page: &mut Self, engine, cx| {
+            if let Some(standing) = engine.read(cx).stage.as_ref().and_then(standing) {
+                page.stage.update(cx, |panel, cx| panel.show(standing, cx));
+            }
+            cx.notify();
+        })
+        .detach();
+        let [moved, back] = [engine.read(cx).game_id.clone(), engine.read(cx).game_id.clone()];
+        let stage = cx.new(|_| {
+            PlacePanel::new(PlaceCommands {
+                put: Arc::new(move |dancer, spot| engine::place(&moved, dancer, spot)),
+                reset: Arc::new(move |dancers| engine::reset_places(&back, dancers)),
+            })
+        });
+        cx.subscribe_in(&stage, window, |page, _, event: &PlaceEvent, window, cx| match event {
+            PlaceEvent::Placed(places) => page.engine.update(cx, |engine, cx| engine.placed(places.clone(), cx)),
+            PlaceEvent::Failed(error) => say::failed(error, window, cx),
+        })
+        .detach();
+        Self { state, engine, stage, query: SharedString::default() }
     }
 
     fn command(&self, command: StageCommand) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -197,7 +228,8 @@ impl Render for MotionPage {
                 .flex_col()
                 .gap(px(18.))
                 .children(notice)
-                .children(playing.map(|state| self.player(&state, &tokens, cx)))
+                .children(playing.as_ref().map(|state| self.player(state, &tokens, cx)))
+                .children(playing.as_ref().and_then(standing).map(|_| self.stage.clone()))
                 .child(self.works(live, &tokens, cx))
                 .child(self.options(&settings))
                 .into_any_element(),

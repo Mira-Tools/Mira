@@ -48,6 +48,8 @@ pub struct Work {
     pub music: bool,
     /// Seconds: the time in the music is that in the motion and this.
     pub offset: f64,
+    /// How many times its author had a hand touch something.
+    pub contacts: u32,
     /// Why the engine leaves it out or cannot play it.
     pub error: Option<String>,
 }
@@ -137,6 +139,15 @@ impl Parts {
     }
 }
 
+/// The contacts of hands the engine can use, as far as the file alone tells.
+fn contacts(ini: &Ini) -> u32 {
+    let is_one = |(name, _): &(&str, _)| {
+        let has = |key: &str, wanted: fn(&str) -> bool| ini.get(name, key).is_some_and(wanted);
+        name.to_lowercase().starts_with("contact") && has("hand", |hand| matches!(hand, "left" | "right")) && has("to", |to| !to.is_empty())
+    };
+    ini.sections().iter().filter(|section| is_one(section)).count() as u32
+}
+
 fn work(folder: &Path) -> Option<Work> {
     let id = name_of(folder);
     let mut work = Work { name: id.clone(), id, ..Default::default() };
@@ -156,6 +167,7 @@ fn work(folder: &Path) -> Option<Work> {
             work.error = seconds.is_none().then(|| t!("desktop.engine.works.offsetWrong", text = offset));
         }
     }
+    work.contacts = own.as_ref().map_or(0, contacts);
     work.dancers = parts.motions.len() as u32;
     (work.camera, work.music) = (parts.camera.is_some(), parts.music.is_some());
     work.error = work.error.or_else(|| parts.problem(folder));
@@ -333,7 +345,8 @@ mod tests {
             write(root, file, if file.starts_with("broken") { b"no motion" } else { &dance });
         }
         write(root, "10/song.MP3", b"");
-        write(root, "2/set.ini", "[set]\nname=极乐净土\nmotion=two.vmd\naudio_offset=-0.25\n".as_bytes());
+        write(root, "2/set.ini", "[set]\nname=极乐净土\nmotion=two.vmd\naudio_offset=-0.25\n\
+            [contact palms]\ndancer=2\nhand=right\nto=1:Bip001_L_Hand\n[Contact hip]\nhand=left\nto=Bip001_Pelvis\n[contact none]\nhand=both\nto=x\n".as_bytes());
         write(root, "gone/set.ini", b"[set]\nmotion=none.vmd\n");
         write(root, "late/set.ini", b"[set]\nmotion=x.vmd\naudio_offset=1 ; s\n");
         write(root, "late/x.vmd", &dance);
@@ -343,6 +356,7 @@ mod tests {
         let shown: Vec<_> = works.iter().map(|work| (work.id.as_str(), work.dancers, work.error.is_some())).collect();
         assert_eq!(shown, [("2", 1, false), ("10", 2, false), ("broken", 1, true), ("gone", 1, true), ("late", 1, true)]);
         assert_eq!((works[0].name.as_str(), works[0].offset, works[0].music), ("极乐净土", -0.25, false));
+        assert_eq!((works[0].contacts, works[1].contacts), (2, 0));
         assert!(works[1].camera && works[1].music && works[1].name == "10");
         assert!(works[3].error.as_ref().unwrap().contains("none.vmd"));
     }

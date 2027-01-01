@@ -56,6 +56,7 @@ pub fn pages() -> Vec<PageDef> {
                 "desktop.engine.motion.camera",
                 "desktop.engine.motion.squad",
                 "desktop.engine.motion.cloth",
+                "desktop.efmr.motion.place.title",
                 "desktop.engine.faces.title",
             ],
         ),

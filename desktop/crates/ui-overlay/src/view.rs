@@ -311,7 +311,7 @@ impl OverlayView {
             }
             Page::Motion if self.state.read(cx).has_engine() => {
                 let engine = self.engine(cx);
-                let page = self.pages.engine_motion.get_or_insert_with(|| cx.new(|cx| EngineMotionPage::new(state, engine, cx)));
+                let page = self.pages.engine_motion.get_or_insert_with(|| cx.new(|cx| EngineMotionPage::new(state, engine, window, cx)));
                 page.clone().into_any_element()
             }
             Page::Motion => {

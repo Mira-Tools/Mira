@@ -2578,6 +2578,7 @@
       "times": "倍",
       "metres": "米",
       "seconds": "秒",
+      "placeHint": "移动或旋转整个舞台或某位舞者，播放时立即看到。会记住位置，用于之后的每套动作",
       "openCamera": "镜头设置",
       "cameraOff": "作品的镜头要启用自由镜头后才会用上"
     },
@@ -2782,5 +2783,8 @@
       "load": "载入",
       "searchWorks": "搜索作品"
     }
+  },
+  "works": {
+    "contacts": "手部贴合 {{count}} 处"
   }
 }

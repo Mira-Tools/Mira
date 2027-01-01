@@ -31,6 +31,8 @@ pub struct MotionSet {
     pub camera: bool,
     pub music: bool,
     pub seconds: Option<f64>,
+    /// How many times its author had a hand touch something.
+    pub contacts: u32,
     pub error: Option<String>,
 }
 

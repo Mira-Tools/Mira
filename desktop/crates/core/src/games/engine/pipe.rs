@@ -14,6 +14,7 @@ use crate::{
         efmr_control_list::ScriptKey,
         native_camera::CameraValue,
     },
+    games::mmd::{Placed, Spot},
     prelude::*,
     support::js,
 };
@@ -145,6 +146,8 @@ pub struct StageState {
     pub refused: u32,
     /// Why the last one did not begin, for the player.
     pub problem: Option<String>,
+    /// Who was put elsewhere. Nothing for a build that puts nobody anywhere.
+    pub places: Option<Vec<Placed>>,
     /// Only in the answer to `List`.
     pub sets: Option<Vec<StageSet>>,
 }
@@ -206,6 +209,15 @@ pub fn stage(control: &Control, command: &StageCommand) -> Answer<StageState> {
             StageCommand::LeadNext => &["lead", "next"],
         };
         done(connection, "motion", words)?;
+        stage_state(connection, &["status"])
+    })
+}
+
+/// Puts a dancer, or the stage with 0, elsewhere or back. The engine writes it down itself.
+pub(super) fn place(control: &Control, dancer: u32, spot: Option<Spot>) -> Answer<StageState> {
+    let words = Spot::command(dancer, spot);
+    control.session(|connection| {
+        done(connection, "motion", &words.iter().map(String::as_str).collect::<Vec<_>>())?;
         stage_state(connection, &["status"])
     })
 }

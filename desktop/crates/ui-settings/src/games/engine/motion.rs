@@ -1,13 +1,16 @@
-//! Movements of MikuMikuDance: the works, what plays in the game, and how it plays.
+//! Movements of MikuMikuDance: the works, what plays in the game, how it plays and where the dancers stand.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use qaqr_core::{
     api::engine::{self, Applied, CameraField, EngineField, EngineFile, Imported, Phase, Saved, StageCommand, StageSet, StageState, Work},
     error::Result,
     task,
 };
-use qaqr_ui::prelude::*;
+use qaqr_ui::{
+    placing::{PlaceCommands, PlaceEvent, PlacePanel, Standing},
+    prelude::*,
+};
 
 use super::{
     faces::FacesPart,
@@ -22,6 +25,8 @@ use crate::{
 /// How often the time is read while something plays.
 const LOOK: Duration = Duration::from_millis(500);
 const COMMAND: &str = "motion";
+/// How many characters dance a motion for one together.
+const SQUAD: u32 = 4;
 
 pub struct MotionPage {
     engine: Entity<Engine>,
@@ -30,6 +35,7 @@ pub struct MotionPage {
     /// The names of the newest list of the game, which has its own numbers.
     listed: (u32, HashMap<u32, StageSet>),
     faces: Entity<FacesPart>,
+    stage: Entity<PlacePanel>,
     shown: bool,
     looking: bool,
     /// The settings that are rarely touched show.
@@ -45,6 +51,7 @@ fn facts(work: &Work) -> String {
             0. => text("motion.hasMusic"),
             seconds => t!("desktop.engine.motion.offset", seconds = format!("{seconds:+}")),
         }),
+        (work.contacts > 0).then(|| t!("desktop.works.contacts", count = work.contacts)),
     ];
     facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
@@ -58,10 +65,67 @@ impl MotionPage {
             } else if page.shown {
                 page.look(cx);
             }
+            page.tell_stage(cx);
         })
         .detach();
         let faces = cx.new(|cx| FacesPart::new(engine.clone(), cx));
-        Self { engine, works: None, playing: None, listed: Default::default(), faces, shown: false, looking: false, more: false }
+        let stage = Self::panel(engine.read(cx).game_id.clone(), cx);
+        Self {
+            engine,
+            works: None,
+            playing: None,
+            listed: Default::default(),
+            faces,
+            stage,
+            shown: false,
+            looking: false,
+            more: false,
+        }
+    }
+
+    fn panel(game_id: String, cx: &mut Context<Self>) -> Entity<PlacePanel> {
+        let back = game_id.clone();
+        let commands = PlaceCommands {
+            put: Arc::new(move |dancer, spot| engine::place(&game_id, dancer, spot)),
+            reset: Arc::new(move |dancers| engine::reset_places(&back, dancers)),
+        };
+        let panel = cx.new(|_| PlacePanel::new(commands).rows(text("motion.placeHint")));
+        cx.subscribe(&panel, |page, _, event: &PlaceEvent, cx| match event {
+            PlaceEvent::Placed(places) => {
+                if let Some(places_now) = page.playing.as_mut().and_then(|state| state.places.as_mut()) {
+                    places_now.clone_from(places);
+                }
+                page.engine.update(cx, |engine, cx| engine.placed(places.clone(), cx));
+            }
+            PlaceEvent::Failed(error) => Toast::error(error).key("engine-motion").show(cx),
+        })
+        .detach();
+        panel
+    }
+
+    /// Who stands where: as the game says while something plays, otherwise as it is saved for the next time. Nothing in
+    /// a build that puts nobody elsewhere.
+    fn standing(&self, cx: &App) -> Option<Standing> {
+        let held = self.engine.read(cx).held(cx)?;
+        let playing = self.playing.as_ref().filter(|state| matches!(state.phase, Phase::Playing | Phase::Paused));
+        let live = playing.and_then(|state| Some((state.dancing, state.places.clone()?)));
+        if live.is_none() && !held.status.support.places {
+            return None;
+        }
+        let is_live = live.is_some();
+        let (count, places) = live.unwrap_or_else(|| {
+            let most = self.works.iter().flatten().map(|work| work.dancers).max().unwrap_or_default();
+            let most = if held.settings.is_on(EngineField::Squad) { most.max(SQUAD) } else { most.max(1) };
+            (most, held.settings.places.clone())
+        });
+        let name = |number| (number, t!("desktop.efmr.motion.place.dancer", number = number));
+        Some(Standing { dancers: (1..=count).map(name).collect(), places, live: is_live })
+    }
+
+    fn tell_stage(&self, cx: &mut Context<Self>) {
+        if let Some(standing) = self.standing(cx) {
+            self.stage.update(cx, |panel, cx| panel.show(standing, cx));
+        }
     }
 
     fn game_id(&self, cx: &App) -> String {
@@ -74,6 +138,7 @@ impl MotionPage {
             let works = task::attempt(move || Ok(engine::works(&game_id))).await.ok();
             let _ = this.update(cx, |this, cx| {
                 this.works = works.or(this.works.take());
+                this.tell_stage(cx);
                 cx.notify();
             });
         })
@@ -118,6 +183,7 @@ impl MotionPage {
         }
         if self.playing != state {
             self.playing = state;
+            self.tell_stage(cx);
             cx.notify();
         }
     }
@@ -473,6 +539,9 @@ impl Render for MotionPage {
             .child(SettingGroup::new("").child(rows.switch(EngineField::Stage)))
             .children(player)
             .child(self.works(live && on, cx))
-            .when(on, |page| page.child(self.settings(&rows, &held, cx)).child(self.faces.clone()))
+            .when(on, |page| {
+                let stage = self.standing(cx).map(|_| self.stage.clone());
+                page.child(self.settings(&rows, &held, cx)).children(stage).child(self.faces.clone())
+            })
     }
 }

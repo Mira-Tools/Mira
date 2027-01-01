@@ -6,7 +6,7 @@ use qaqr_core::{
     api::{
         engine::{
             self, Applied, CameraCommand, CameraField, CameraSettings, CameraState, CameraValue, EngineField, EngineFile,
-            EngineSettings, EngineStatus, EngineValue, Saved, Support,
+            EngineSettings, EngineStatus, EngineValue, Placed, Saved, Support,
         },
         endfield::CameraAction,
         install::ComponentSource,
@@ -210,6 +210,12 @@ impl Engine {
 
     pub fn set(&mut self, field: EngineField, value: impl Into<EngineValue>, cx: &mut Context<Self>) {
         send(self, [(field, Some(value.into()))], cx);
+    }
+
+    /// Where the stage and dancers stand after a move.
+    pub fn placed(&mut self, places: Vec<Placed>, cx: &mut Context<Self>) {
+        self.change(cx, |held| held.settings.places = places);
+        cx.notify();
     }
 
     /// Runs what is no plain setting, says how it went and reads everything again. `said` may use this entity.

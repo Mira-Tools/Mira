@@ -21,6 +21,8 @@ pub struct Support {
     pub matches: bool,
     pub camera: bool,
     pub motion: bool,
+    /// Dancers can be put elsewhere and pulled with the mouse. An older build refuses a file with the entries for it.
+    pub places: bool,
     /// `mira-display.ini`, on Direct3D 11.
     pub display: bool,
     /// `mira-video.ini`, on Direct3D 11.
@@ -44,6 +46,7 @@ pub(super) fn of(bytes: &[u8]) -> Support {
         camera: contains_wide(bytes, "mira-camera.ini"),
         // The add-on names `mira-stage.ini` for its camera long before it can play anything.
         motion: memmem::find(bytes, b"mira-rigs").is_some(),
+        places: memmem::find(bytes, b"place_turn_left").is_some(),
         display: contains_wide(bytes, "mira-display.ini"),
         memory: contains_wide(bytes, "mira-video.ini"),
         media: contains_wide(bytes, "mira-media.ini"),

@@ -15,6 +15,7 @@ pub fn facts(set: &MotionSet, texts: &str) -> String {
         (set.actors > 0).then(|| t!(format!("{texts}.actors"), count = set.actors)),
         set.camera.then(|| t!(format!("{texts}.hasCamera"))),
         set.music.then(|| t!(format!("{texts}.hasMusic"))),
+        (set.contacts > 0).then(|| t!("desktop.works.contacts", count = set.contacts)),
         set.seconds.map(clock),
     ];
     facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")

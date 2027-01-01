@@ -1,5 +1,5 @@
-//! What a player can set of the engine, in the files it reads beside `d3dx.ini`: the picture, movements, video memory,
-//! sounds, matches and its own keys. They can be changed with and without the game. An entry a file leaves out has the engine's default, so
+//! What a player can set of the engine, in the files it reads beside `d3dx.ini`: the picture, movements and where the
+//! dancers stand, video memory, sounds, matches and its own keys. They can be changed with and without the game. An entry a file leaves out has the engine's default, so
 //! a new file holds only what was set. The camera has rules of its own (`camera`).
 //!
 //! The add-on for Direct3D 12 had switches for some of this before. There they stay in its own file, `wwmi_dx12.ini`,
@@ -15,6 +15,7 @@ use super::{Backend, Engine};
 use crate::{
     games::{
         ini_file::{Dialect, Entry, Ini, Wins},
+        mmd::{Placed, Spot},
         wuwa::tuning::IniFile,
     },
     install::mi_forks::write_atomic,
@@ -39,6 +40,9 @@ pub enum EngineFile {
 }
 
 const ADDON_SECTION: &str = "wwmi-dx12";
+const STAGE_SECTION: &str = "stage";
+/// The engine has a place for no more.
+const MOST_DANCERS: u32 = 8;
 
 impl EngineFile {
     pub const ALL: [Self; 7] =
@@ -224,6 +228,19 @@ fields! {
     NextKey Stage "stage" "next" PLAIN, Addon::None;
     PreviousKey Stage "stage" "previous" PLAIN, Addon::None;
     LeadKey Stage "stage" "lead" PLAIN, Addon::None;
+    /// Chooses what the other keys move: the stage, then one dancer after another.
+    PlaceNextKey Stage "stage" "place_next" PLAIN, Addon::None;
+    PlaceLeftKey Stage "stage" "place_left" PLAIN, Addon::None;
+    PlaceRightKey Stage "stage" "place_right" PLAIN, Addon::None;
+    PlaceForwardKey Stage "stage" "place_forward" PLAIN, Addon::None;
+    PlaceBackKey Stage "stage" "place_back" PLAIN, Addon::None;
+    PlaceUpKey Stage "stage" "place_up" PLAIN, Addon::None;
+    PlaceDownKey Stage "stage" "place_down" PLAIN, Addon::None;
+    PlaceTurnLeftKey Stage "stage" "place_turn_left" PLAIN, Addon::None;
+    PlaceTurnRightKey Stage "stage" "place_turn_right" PLAIN, Addon::None;
+    PlaceResetKey Stage "stage" "place_reset" PLAIN, Addon::None;
+    /// Pulls the part of a dancer under the cursor along, usually a button of the mouse.
+    DragKey Stage "stage" "drag" PLAIN, Addon::None;
 
     /// Mod textures give way while the card runs short.
     Budget Video "VideoMemory" "budget" Switch(true), Addon::None;
@@ -453,6 +470,8 @@ pub struct EngineSettings {
     files: BTreeSet<EngineFile>,
     /// Files with something in them that the manager would destroy, and why.
     protected: BTreeMap<EngineFile, String>,
+    /// Who was put elsewhere for every performance.
+    pub places: Vec<Placed>,
     pub problems: Vec<EngineProblem>,
 }
 
@@ -528,6 +547,7 @@ fn strangers(file: EngineFile, ini: &Ini) -> Vec<EngineProblem> {
             });
             // These two are for those who write the file.
             let known = known || matches!((name.0.as_str(), name.1.as_str()), ("textures", "cache" | "import") | ("stage", "folder"));
+            let known = known || name.0 == STAGE_SECTION && dancer_of(&name.1).is_some();
             if !known || !seen.insert(name) {
                 found.push(problem(entry.line, format!("{}={}", entry.key, entry.value)));
             }
@@ -575,12 +595,71 @@ pub fn read(engine: &Engine) -> EngineSettings {
                 }),
             }
         }
+        if file == EngineFile::Stage {
+            for entry in loaded.ini.section(STAGE_SECTION) {
+                let Some(dancer) = dancer_of(&entry.key.to_ascii_lowercase()) else { continue };
+                match spot_of(entry.value) {
+                    Some(spot) if spot != Spot::default() => settings.places.push(Placed { dancer, spot }),
+                    Some(_) => {}
+                    None => settings.problems.push(EngineProblem {
+                        file,
+                        line: entry.line + 1,
+                        text: format!("{}={}", entry.key, entry.value),
+                        field: None,
+                    }),
+                }
+            }
+            settings.places.sort_by_key(|placed| placed.dancer);
+        }
         if file.is_strict() && !(file == EngineFile::Display && engine.backend == Backend::Dx12) {
             settings.problems.extend(strangers(file, &loaded.ini));
         }
     }
     settings.problems.sort_by_key(|problem| (problem.file, problem.line));
     settings
+}
+
+/// Whose place an entry has: `place` is that of the stage, 0, and `place1` that of the dancer who leads.
+fn dancer_of(key: &str) -> Option<u32> {
+    match key.strip_prefix("place")? {
+        "" => Some(0),
+        number if number.len() == 1 => number.parse().ok().filter(|number| (1..=MOST_DANCERS).contains(number)),
+        _ => None,
+    }
+}
+
+/// Right, up, forward and the turn. Nothing for what the engine refuses.
+fn spot_of(text: &str) -> Option<Spot> {
+    let numbers: Option<Vec<f64>> = text.split(',').map(|number| number.trim().parse().ok()).collect();
+    let [x, y, z, turn] = numbers?[..] else { return None };
+    let is_near = x.abs() <= Spot::REACH && y.abs() <= Spot::HEIGHT && z.abs() <= Spot::REACH && turn.abs() <= 360.;
+    is_near.then_some(Spot { x, y, z, turn })
+}
+
+/// Writes where dancers, and the stage as 0, stand. Nothing takes one back to where a performance has it.
+pub(super) fn write_places(engine: &Engine, places: &[(u32, Option<Spot>)]) -> Result<()> {
+    let _writing = writing();
+    let file = EngineFile::Stage;
+    let loaded = file.read(engine)?;
+    if loaded.is_none() && places.iter().all(|(_, spot)| spot.is_none()) {
+        return Ok(());
+    }
+    let mut loaded = loaded.unwrap_or_else(|| {
+        let mut new = Loaded::new(file);
+        // The file alone would turn the movements on.
+        new.ini.set(STAGE_SECTION, EngineField::Stage.key(), OFF);
+        new
+    });
+    for (dancer, spot) in places {
+        ensure!(*dancer <= MOST_DANCERS, t!("desktop.engine.file.invalidValue"));
+        let key = if *dancer == 0 { "place".to_owned() } else { format!("place{dancer}") };
+        match spot.map(Spot::within).filter(|spot| *spot != [0.; 4]) {
+            Some([x, y, z, turn]) => loaded.ini.set(STAGE_SECTION, &key, &format!("{x:.3},{y:.3},{z:.3},{turn:.1}")),
+            None => loaded.ini.remove(STAGE_SECTION, &key),
+        }
+    }
+    let path = file.path(engine).ok_or_else(|| Error::msg(t!("desktop.engine.notes.gameMissing")))?;
+    loaded.write(file, &path)
 }
 
 /// The engine reads the two entries of its matches wherever they stand.
@@ -671,6 +750,28 @@ mod tests {
         assert_eq!(text(EngineFile::Display), own.replace("UID = 1", "UID = off"));
         assert_eq!(text(EngineFile::Match), "; mine\n[match]\nremap = 0\n");
         assert!(read(&engine).problems.is_empty() && read(&engine).is_on(Look));
+    }
+
+    #[test]
+    fn places_stand_beside_the_settings_of_movements() {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = engine(folder.path());
+        let text = || fs::read_to_string(folder.path().join("mira-stage.ini")).unwrap();
+        write_places(&engine, &[(0, None)]).unwrap();
+        assert!(!folder.path().join("mira-stage.ini").exists());
+        let moved = Spot { x: -0.4, y: 3., z: 1.23456, turn: 180. };
+        write_places(&engine, &[(2, Some(moved)), (0, Some(Spot { z: 1.5, ..Default::default() }))]).unwrap();
+        // The file alone would turn the movements on, and nobody goes further than the engine lets them.
+        assert_eq!(text(), "[stage]\r\nenabled=off\r\nplace2=-0.400,2.000,1.235,180.0\r\nplace=0.000,0.000,1.500,0.0\r\n");
+        let saved = read(&engine);
+        assert_eq!(saved.places.iter().map(|placed| placed.dancer).collect::<Vec<_>>(), [0, 2]);
+        assert!(saved.problems.is_empty() && saved.places[1].spot == Spot { y: 2., z: 1.235, ..moved });
+        write_places(&engine, &[(2, None), (0, Some(Spot::default()))]).unwrap();
+        assert_eq!(text(), "[stage]\r\nenabled=off\r\n");
+        assert!(write_places(&engine, &[(9, Some(moved))]).is_err());
+        fs::write(folder.path().join("mira-stage.ini"), "[stage]\nplace=0,0,9,0\nplace9=0,0,0,0\nplace3=0,0,0,0\nplace_next=F8\n").unwrap();
+        let found: Vec<_> = read(&engine).problems.into_iter().map(|problem| problem.line).collect();
+        assert_eq!(found, [2, 3]);
     }
 
     #[test]

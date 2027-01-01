@@ -29,6 +29,7 @@ use super::{
         control_pipe::{Control, ControlError, Failure},
         native_camera::{CameraField, CameraSettings, CameraValue},
     },
+    mmd::{Placed, Spot},
     settings as games,
     wuwa::dx12,
 };
@@ -220,6 +221,26 @@ pub fn set_camera(game_id: &str, changes: &[(CameraField, CameraValue)]) -> Resu
     Ok(Saved { settings: camera::read(&engine.root), applied: hand_over(&engine.control(), way) })
 }
 
+/// Puts dancers, and the stage as 0, elsewhere, or back without a spot: at once while a performance plays, otherwise
+/// for the next one. The answer is who stands elsewhere then.
+pub fn place(game_id: &str, moves: &[(u32, Option<Spot>)]) -> Result<Vec<Placed>> {
+    let engine = Engine::required(game_id)?;
+    place_in(&engine, &engine.control(), moves)
+}
+
+fn place_in(engine: &Engine, control: &Control, moves: &[(u32, Option<Spot>)]) -> Result<Vec<Placed>> {
+    let state = control.is_running().then(|| pipe::stage(control, &pipe::StageCommand::State).ok()).flatten();
+    if let Some(mut state) = state.filter(|state| state.is_busy() && state.places.is_some()) {
+        for (dancer, spot) in moves {
+            state = pipe::place(control, *dancer, *spot)?;
+        }
+        return Ok(state.places.unwrap_or_default());
+    }
+    settings::write_places(engine, moves)?;
+    hand_over(control, Handover::Settings(vec![EngineFile::Stage.name()]));
+    Ok(settings::read(engine).places)
+}
+
 /// Has a running game list the works again, with the faces that are written down beside them.
 pub(crate) fn reload_works(engine: &Engine) -> Applied {
     hand_over(&engine.control(), Handover::Settings(vec![EngineFile::Stage.name()]))
@@ -296,6 +317,19 @@ pub(super) mod tests {
         // The scripts are loaded for copies of characters.
         assert_eq!(sent(&[(HideUid, None), (Copies, Some("one".into()))]).0, ["reload"]);
         assert_eq!(sent(&[(Volume, Some(0.5.into()))]).0, ["motion option volume 0.5"]);
+
+        let right = Spot { x: 0.5, ..Default::default() };
+        let playing = FakePipe::serve(|request| match request.arguments.first().map(String::as_str) {
+            Some("status") => Answer::Json(json!({ "ok": true, "phase": "playing", "places": [{ "dancer": 2, "x": 0.5, "y": 0, "z": 0, "turn": 0 }] })),
+            _ => Answer::Json(json!({ "ok": true })),
+        });
+        let places = place_in(&engine, &playing.control(&control::SPEC), &[(2, Some(right)), (0, None)]).unwrap();
+        assert_eq!(places, [Placed { dancer: 2, spot: right }]);
+        assert_eq!(playing.requests(), ["motion status", "motion place 2 0.5 0 0 0", "motion status", "motion place 0 reset", "motion status"]);
+        // Nothing plays, so it is for the next one.
+        newer.requests();
+        assert_eq!(place_in(&engine, &control, &[(1, Some(right))]).unwrap(), [Placed { dancer: 1, spot: right }]);
+        assert_eq!(newer.requests(), ["motion status", "status", "settings stage"]);
 
         let on_dx12 = Engine { backend: Backend::Dx12, ..engine.clone() };
         let saved = set_in(&on_dx12, &control, &[(HideUid, Some(true.into()))]).unwrap();

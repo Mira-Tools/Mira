@@ -10,7 +10,7 @@ use qaqr_core::{
     api::{
         engine::{
             self, Applied, Backend, CameraCommand, CameraField, CameraSettings, CameraState, CameraValue, EngineField,
-            EngineSettings, EngineValue, Saved, StageCommand, StageSet, StageState, Work,
+            EngineSettings, EngineValue, Placed, Saved, StageCommand, StageSet, StageState, Work,
         },
         spf::ControlStatus,
     },
@@ -228,6 +228,15 @@ impl Engine {
             });
         })
         .detach();
+    }
+
+    /// Where everybody stands after a move.
+    fn placed(&mut self, places: Vec<Placed>, cx: &mut Context<Self>) {
+        self.revision += 1;
+        if let Some(stage) = &mut self.stage {
+            stage.places = Some(places);
+        }
+        cx.notify();
     }
 
     /// What one sees in the game needs no message; what waits for its next start does.
