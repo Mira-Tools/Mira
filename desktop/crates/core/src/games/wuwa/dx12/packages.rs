@@ -16,6 +16,7 @@ use regex::Regex;
 use zip::ZipArchive;
 
 use super::{
+    Dx12Channel,
     components::{Dx12Component, Dx12Source, Dx12Update, Dx12Updates, Origin},
     reshade,
 };
@@ -153,6 +154,7 @@ pub fn fetch(url: &str, accept: &str, limit: u64, timeout: Duration) -> Result<V
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Package {
     pub version: String,
+    pub channel: Dx12Channel,
     /// Nothing for a build of the fork, which is not downloaded from here.
     pub info: Option<PackageInfo>,
     pub files: Vec<(String, Vec<u8>)>,
@@ -182,7 +184,7 @@ impl Fork {
 
     pub fn package(&self) -> Result<Package> {
         let files = self.files.iter().map(|(name, file)| Ok((name.clone(), fs::read(file)?)));
-        Ok(Package { version: self.version.clone(), info: None, files: files.collect::<Result<_>>()? })
+        Ok(Package { version: self.version.clone(), channel: Dx12Channel::Fork, info: None, files: files.collect::<Result<_>>()? })
     }
 }
 
@@ -287,7 +289,7 @@ impl Packages {
             ensure!(runtime.ok && runtime.version.as_deref() == Some(&info.version), text!("reShadeRuntimeInvalid"));
         }
         let info = PackageInfo { sha256: Some(sha256(&bytes)), ..info };
-        Ok(Package { version: info.version.clone(), info: Some(info), files })
+        Ok(Package { version: info.version.clone(), channel: Dx12Channel::Official, info: Some(info), files })
     }
 
     fn download(&self, info: &PackageInfo) -> Result<Vec<u8>> {
@@ -359,6 +361,8 @@ pub trait Versions: Send + Sync {
     fn version(&self, component: Dx12Component) -> String;
     fn official(&self, component: Dx12Component) -> Result<Package>;
     fn fork(&self) -> Option<Fork>;
+    /// Whether the author released the add-on under this number.
+    fn is_official(&self, version: &str) -> bool;
     fn state(&self, sources: &BTreeMap<Dx12Component, Dx12Source>) -> Dx12Updates;
     /// Looks for newer versions. What fails for a component is kept for [`state`](Self::state).
     fn check(&self) -> Result<()>;
@@ -379,6 +383,16 @@ impl Versions for Packages {
 
     fn fork(&self) -> Option<Fork> {
         Fork::of(&(self.fork)()?)
+    }
+
+    fn is_official(&self, version: &str) -> bool {
+        // The fork counts on behind the author's three numbers. Once the author had a fourth one, too.
+        let known = || {
+            let catalog = self.catalog();
+            let lists = [&catalog.0.selected, &catalog.0.available];
+            lists.into_iter().filter_map(|list| list.get(&Dx12Component::Addon)).any(|info| info.version == version)
+        };
+        version.split('.').count() <= 3 || version == "2026.11.0.5" || known()
     }
 
     fn state(&self, sources: &BTreeMap<Dx12Component, Dx12Source>) -> Dx12Updates {
@@ -541,6 +555,8 @@ mod tests {
         packages.commit_update(Dx12Component::Addon, &package).unwrap();
 
         let next = open();
+        let numbers = ["2026.10.3", "2026.11.1", "2026.11.0.5", "2026.11.1.4", "2026.11.0.5.2"];
+        assert_eq!(numbers.map(|version| next.is_official(version)), [true, true, true, false, false]);
         assert_eq!(next.official(Dx12Component::Addon).unwrap(), package);
         assert!(!next.state(&BTreeMap::new()).components[&Dx12Component::Addon].update_available);
         *offline.lock().unwrap() = true;

@@ -15,9 +15,9 @@ use std::{
 use regex::Regex;
 
 use self::{
-    components::{Components, Dx12Component, Dx12Source, Dx12Updates, Origin, Steps, is_fork, set_read_only, stamp},
+    components::{Components, Dx12Component, Dx12Source, Dx12Updates, Origin, Steps, set_read_only, stamp},
     launch::{Outcome, Request},
-    packages::{ADDON, Package, Packages, RESHADE, Versions, packages_dir},
+    packages::{ADDON, Fork, Package, Packages, RESHADE, Versions, newer, packages_dir},
     reshade::Reshade,
 };
 use super::{
@@ -44,10 +44,11 @@ macro_rules! text {
     };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Dx12Channel {
     /// The add-on as its author releases it.
+    #[default]
     Official,
     /// The build of the organization fork.
     Fork,
@@ -82,6 +83,9 @@ pub struct ForkBuild {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dx12ChannelState {
     pub current: Dx12Channel,
+    /// The fork's build in the game's folder is older than the one at hand.
+    pub outdated: bool,
+    /// The build at hand.
     pub fork: Option<ForkBuild>,
     pub fork_updates: PackageUpdates,
 }
@@ -303,6 +307,21 @@ fn complaints<'a>(checks: impl IntoIterator<Item = &'a Dx12Check>) -> String {
     lines.join("\n")
 }
 
+/// How the add-on in the game's folder compares with the fork's build at hand.
+fn channel_of(source: &Dx12Source, fork: Option<&Fork>, versions: &dyn Versions) -> (Dx12Channel, bool) {
+    if source.origin != Origin::Managed {
+        return (Dx12Channel::Official, false);
+    }
+    let is_same = fork.is_some_and(|fork| source.sha256.as_ref() == Some(&fork.addon_sha256));
+    let recorded = || source.channel.map_or_else(|| !versions.is_official(&source.version), |channel| channel == Dx12Channel::Fork);
+    if !is_same && !recorded() {
+        return (Dx12Channel::Official, false);
+    }
+    // A build of the same number can have been made anew. A later one came from a manager that has more.
+    let outdated = !is_same && fork.is_some_and(|fork| !newer(&source.version, &fork.version));
+    (Dx12Channel::Fork, outdated)
+}
+
 struct Service {
     host: Box<dyn Host>,
     versions: Box<dyn Versions>,
@@ -391,7 +410,8 @@ impl Service {
             }
         }
         let fork = self.versions.fork();
-        let on_fork = is_fork(fork.as_ref(), &sources[&Dx12Component::Addon]);
+        let (current, outdated) = channel_of(&sources[&Dx12Component::Addon], fork.as_ref(), &*self.versions);
+        let on_fork = current == Dx12Channel::Fork;
         // The fork's numbers say nothing about the official add-on, which only waits to be used then.
         let official: BTreeMap<_, _> =
             sources.iter().filter(|(component, _)| !on_fork || **component != Dx12Component::Addon).map(|(id, source)| (*id, source.clone())).collect();
@@ -403,7 +423,8 @@ impl Service {
             sources,
             updates: self.versions.state(&official),
             channel: Dx12ChannelState {
-                current: if on_fork { Dx12Channel::Fork } else { Dx12Channel::Official },
+                current,
+                outdated,
                 fork_updates: self.releases.state(fork.as_ref().map(|fork| fork.version.as_str())),
                 fork: fork.map(|fork| ForkBuild { version: fork.version, build: fork.build }),
             },
@@ -478,7 +499,7 @@ impl Service {
     fn set_channel(&self, channel: Dx12Channel) -> Result<Dx12Status> {
         self.change(|| {
             let state = self.status()?;
-            if state.channel.current == channel {
+            if state.channel.current == channel && !state.channel.outdated {
                 return Ok(state);
             }
             ensure!(state.sources[&Dx12Component::Addon].origin == Origin::Managed, text!("channelNeedsManaged"));
@@ -500,21 +521,43 @@ impl Service {
     }
 
     /// An installed fork build is replaced with the new one, so the game has to be closed before
-    /// anything is downloaded. An installed official add-on stays.
+    /// anything is downloaded. An installed official add-on stays. Without a newer release the build at
+    /// hand, which comes with the manager, takes the place of an older one.
     fn update_fork(&self) -> Result<Dx12Status> {
         self.change(|| {
             let state = self.status()?;
-            let installed = state.sources[&Dx12Component::Addon].origin == Origin::Managed;
-            let applied = installed && state.channel.current == Dx12Channel::Fork;
+            let Dx12ChannelState { current, outdated, fork, fork_updates } = &state.channel;
+            let applied = *current == Dx12Channel::Fork;
             if applied {
                 self.host.assert_stopped()?;
             }
-            let released = self.releases.update(state.channel.fork.as_ref().map(|fork| fork.version.as_str()))?;
-            if applied {
-                let package = self.versions.fork().with_context(|| text!("forkMissing"))?.package()?;
-                self.replace(&state, Dx12Component::Addon, &package, &|| Ok(()))?;
+            if fork_updates.update_available || !outdated {
+                let released = self.releases.update(fork.as_ref().map(|fork| fork.version.as_str()));
+                if let Err(error) = released.map(drop) {
+                    ensure!(*outdated, error);
+                    warn!("[DX12] the build at hand is used instead of the released one: {error:#}");
+                }
             }
-            Ok(Dx12Status { fork_update: Some(ForkUpdate { version: released.version, applied }), ..self.status()? })
+            let package = self.versions.fork().with_context(|| text!("forkMissing"))?;
+            let version = package.version.clone();
+            if applied {
+                self.replace(&state, Dx12Component::Addon, &package.package()?, &|| Ok(()))?;
+            }
+            Ok(Dx12Status { fork_update: Some(ForkUpdate { version, applied }), ..self.status()? })
+        })
+    }
+
+    /// The fork's build in the game's folder follows the one at hand, as EFMR and the HDR of this game do.
+    fn follow_fork(&self) -> Result<()> {
+        let state = self.status()?;
+        if !state.enabled || !state.channel.outdated {
+            return Ok(());
+        }
+        self.change(|| {
+            let package = self.versions.fork().with_context(|| text!("forkMissing"))?.package()?;
+            self.replace(&state, Dx12Component::Addon, &package, &|| Ok(()))?;
+            info!("[DX12] wwmi-dx12 is {} now", package.version);
+            Ok(())
         })
     }
 
@@ -686,6 +729,10 @@ pub fn check_updates(force: bool) -> Result<Dx12Status> {
 
 /// Starts the game with `-dx12`. `args` are the user's own.
 pub fn launch(args: &[String]) -> Result<Dx12Launch> {
+    // An older build still works, so a failure only goes to the log.
+    if let Err(error) = service().follow_fork() {
+        warn!("[DX12] {error:#}");
+    }
     hdr::refresh();
     service().launch(args)
 }
@@ -736,7 +783,7 @@ pub(in crate::games::wuwa) mod tests {
     }
 
     fn package(version: &str, files: Vec<(String, Vec<u8>)>) -> Package {
-        Package { version: version.into(), info: None, files }
+        Package { version: version.into(), files, ..Default::default() }
     }
 
     #[derive(Default)]
@@ -804,6 +851,9 @@ pub(in crate::games::wuwa) mod tests {
         }
         fn fork(&self) -> Option<packages::Fork> {
             packages::Fork::of(lock(&self.1.fork).as_ref()?)
+        }
+        fn is_official(&self, version: &str) -> bool {
+            version.split('.').count() <= 3
         }
         fn state(&self, _sources: &BTreeMap<Dx12Component, Dx12Source>) -> Dx12Updates {
             Dx12Updates::default()
@@ -1042,6 +1092,52 @@ pub(in crate::games::wuwa) mod tests {
         assert!(!state.enabled && !fixture.win64(ADDON).exists() && state.channel.current == Dx12Channel::Official);
         fixture.service.set_enabled(true).unwrap();
         assert_eq!(fixture.addon(), library("official"));
+    }
+
+    #[test]
+    fn an_older_build_of_the_fork_is_known_and_follows_the_one_at_hand() {
+        let fixture = Fixture::new();
+        *lock(&fixture.state.fork) = Some(fixture.fork("old", "2026.12.2.18"));
+        fixture.service.set_enabled(true).unwrap();
+        let channel = || {
+            let channel = fixture.service.status().unwrap().channel;
+            (channel.current, channel.outdated)
+        };
+        assert_eq!(channel(), (Dx12Channel::Fork, false));
+        // The manager brings a later one, which no release has yet. Both the record and, without it, the number tell.
+        *lock(&fixture.state.fork) = Some(fixture.fork("new", "2026.12.3.46"));
+        assert_eq!(channel(), (Dx12Channel::Fork, true));
+        let record = fs::read_dir(fixture.path("state")).unwrap().next().unwrap().unwrap().path().join("ownership.json");
+        let recorded = fs::read_to_string(&record).unwrap();
+        assert!(recorded.contains(r#""channel":"fork""#) && recorded.contains(r#""channel":"official""#), "{recorded}");
+        let earlier = |version: &str| {
+            let text = recorded.replace(r#","channel":"fork""#, "").replace(r#","channel":"official""#, "");
+            fs::write(&record, text.replace("2026.12.2.18", version)).unwrap();
+        };
+        earlier("2026.12.2");
+        assert_eq!(channel(), (Dx12Channel::Official, false));
+        earlier("2026.12.4.1");
+        assert_eq!(channel(), (Dx12Channel::Fork, false), "a later build stays");
+        earlier("2026.12.2.18");
+        assert_eq!(channel(), (Dx12Channel::Fork, true));
+        // Nothing is asked of the network, and a running game keeps its build.
+        fixture.state.running.store(true, SeqCst);
+        assert!(fixture.service.update_fork().is_err() && fixture.service.follow_fork().is_err());
+        fixture.state.running.store(false, SeqCst);
+        assert_eq!(fixture.addon(), library("old"));
+        let updated = fixture.service.update_fork().unwrap();
+        assert_eq!(updated.fork_update, Some(ForkUpdate { version: "2026.12.3.46".into(), applied: true }));
+        assert_eq!((fixture.state.downloads.load(SeqCst), fixture.addon(), channel()), (0, library("new"), (Dx12Channel::Fork, false)));
+
+        // Before a start it goes along by itself, and the official add-on stays.
+        *lock(&fixture.state.fork) = Some(fixture.fork("next", "2026.12.3.47"));
+        fixture.service.follow_fork().unwrap();
+        assert_eq!((fixture.addon(), fixture.source(Dx12Component::Addon).version.as_str()), (library("next"), "2026.12.3.47"));
+        fixture.service.set_channel(Dx12Channel::Official).unwrap();
+        *lock(&fixture.state.fork) = Some(fixture.fork("last", "2026.12.3.48"));
+        fixture.service.follow_fork().unwrap();
+        assert_eq!((fixture.addon(), channel()), (library(""), (Dx12Channel::Official, false)));
+        assert!(fixture.service.update_fork().is_err(), "nothing newer than what is at hand");
     }
 
     #[test]

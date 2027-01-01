@@ -357,7 +357,8 @@
       "restartHint": "请先退出鸣潮，改动在下次启动时生效"
     },
     "versions": {
-      "downloadForkHint": "下载最新修复版"
+      "downloadForkHint": "下载最新修复版",
+      "updateForkHint": "换成 Mira 自带的新版"
     },
     "eff": {
       "summary": "可与其他加载器一起使用。请避免用多个加载器替换同一角色",

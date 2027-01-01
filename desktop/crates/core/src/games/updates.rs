@@ -456,9 +456,13 @@ fn dx12_items() -> Result<Vec<UpdateItem>> {
         items.push(item(id, component, variant, filled(&update.current_version), latest));
     }
     let fork = &status.channel.fork_updates;
-    if fork.update_available {
+    let outdated = status.channel.outdated;
+    if fork.update_available || outdated {
         let held = status.channel.fork.as_ref().map(|fork| fork.version.clone());
-        items.push(item("addon-fork", Dx12Component::Addon, Some(Variant::Fork), held, fork.latest.clone()));
+        let used = status.sources.get(&Dx12Component::Addon).map(|source| source.version.clone());
+        let latest = if fork.update_available { fork.latest.clone() } else { held.clone() };
+        let installed = if outdated { used } else { held };
+        items.push(item("addon-fork", Dx12Component::Addon, Some(Variant::Fork), installed, latest));
     }
     Ok(items)
 }

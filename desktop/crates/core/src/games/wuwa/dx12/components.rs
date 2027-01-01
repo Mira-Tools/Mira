@@ -1,7 +1,8 @@
 //! ReShade and the `wwmi-dx12` add-on in the game's folder, and which of their files belong to the manager.
 //!
 //! `ownership.json` records every file the manager put there with its digest. A file that is not
-//! listed, or no longer the one listed, is the user's and is never replaced or removed.
+//! listed, or no longer the one listed, is the user's and is never replaced or removed. It also says which
+//! build they are from: an older one of the fork has a digest that no package knows any more.
 
 use std::{
     collections::BTreeMap,
@@ -11,8 +12,8 @@ use std::{
 };
 
 use super::{
-    Dx12Paths, Dx12Status,
-    packages::{ADDON, Fork, Package, RESHADE, Versions, default_package, is_version},
+    Dx12Channel, Dx12Paths, Dx12Status,
+    packages::{ADDON, Package, RESHADE, Versions, default_package, is_version},
 };
 use crate::{
     games::genshin::diagnostics::same_path,
@@ -79,6 +80,8 @@ pub struct Dx12Source {
     pub path: Option<PathBuf>,
     pub sha256: Option<String>,
     pub version: String,
+    /// The build the manager installed. Nothing from before that was recorded.
+    pub channel: Option<Dx12Channel>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -112,6 +115,15 @@ struct Entry {
     activation: bool,
     #[serde(default)]
     version: String,
+    /// Records of earlier managers do not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<Dx12Channel>,
+}
+
+impl Entry {
+    fn new(file: PathBuf, sha256: String, role: Dx12Component, activation: bool, package: &Package) -> Self {
+        Self { file, sha256, role, activation, version: package.version.clone(), channel: Some(package.channel) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +352,7 @@ impl Components {
             active,
             path: Some(target),
             sha256: entry.map(|entry| entry.sha256.clone()),
+            channel: entry.and_then(|entry| entry.channel),
             version: entry.map_or(version, |entry| entry.version.clone()),
         })
     }
@@ -433,7 +446,7 @@ impl Components {
             }
             assert_plain(&target)?;
             let sha256 = sha256(contents);
-            record.set(Entry { file, sha256: sha256.clone(), role: component, activation, version: package.version.clone() });
+            record.set(Entry::new(file, sha256.clone(), component, activation, package));
             if before_sha256.as_ref() != Some(&sha256) {
                 let read_only = fs::metadata(&target).is_ok_and(|data| data.permissions().readonly());
                 let before = if before_sha256.is_some() { Some(fs::read(&target)?) } else { None };
@@ -499,8 +512,8 @@ fn plan_install(
     record: &mut Ownership,
     operations: &mut Vec<Operation>,
 ) -> Result<()> {
-    for (name, contents) in package.files {
-        let file = places.target(&name);
+    for (name, contents) in &package.files {
+        let file = places.target(name);
         // What is there stays, and so does a license both packages bring.
         if file.exists() || operations.iter().any(|operation| same_path(&operation.file, &file)) {
             continue;
@@ -517,14 +530,9 @@ fn plan_install(
         let activation = name == component.activation();
         let known = !activation || !waiting.exists();
         ensure!(known, text!("unknownFileOrigin", fileName = file_name(&waiting)));
-        let sha256 = sha256(&contents);
-        record.set(Entry { file: file.clone(), sha256: sha256.clone(), role: component, activation, version: package.version.clone() });
-        operations.push(Operation { action: Action::Create(contents), file, sha256 });
+        let sha256 = sha256(contents);
+        record.set(Entry::new(file.clone(), sha256.clone(), component, activation, &package));
+        operations.push(Operation { action: Action::Create(contents.clone()), file, sha256 });
     }
     Ok(())
-}
-
-/// Whether the add-on in the game's folder is the fork's build.
-pub(super) fn is_fork(fork: Option<&Fork>, source: &Dx12Source) -> bool {
-    fork.is_some_and(|fork| source.sha256.as_ref() == Some(&fork.addon_sha256))
 }

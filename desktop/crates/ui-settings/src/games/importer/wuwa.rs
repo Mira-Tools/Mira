@@ -98,7 +98,8 @@ impl ImporterPage {
         let locked = self.is_locked(cx);
         let managed = source.origin == Origin::Managed;
         let fork = status.channel.fork.as_ref().filter(|_| addon);
-        let on_fork = fork.is_some() && status.channel.current == Dx12Channel::Fork;
+        let on_fork = addon && status.channel.current == Dx12Channel::Fork;
+        let outdated = on_fork && status.channel.outdated;
         let use_button = |id: &'static str, channel, cx: &mut Context<Self>| {
             Button::new(id, t!("settings.versions.use")).small().disabled(locked || !managed).on_click(
                 cx.listener(move |page, _, _, cx| {
@@ -147,13 +148,16 @@ impl ImporterPage {
 
         let held = fork.map(|fork| fork.version.clone());
         let updates = Some(&status.channel.fork_updates).filter(|_| addon);
-        let release = ForkRelease::new(updates, held.as_deref(), VersionState::Current);
-        if fork.is_some() || release.released {
-            let update = release.released.then(|| {
+        let behind = if outdated { VersionState::Update } else { VersionState::Current };
+        let release = ForkRelease::new(updates, held.as_deref(), behind);
+        if fork.is_some() || on_fork || release.released {
+            let update = (release.released || outdated).then(|| {
+                // Without a newer release the build at hand replaces the older one in use.
+                let hint = if release.released { "downloadForkHint" } else { "updateForkHint" };
                 Button::new("update-fork", t!("settings.mi.update"))
                     .small()
                     .disabled(locked)
-                    .tooltip(t!("settings.versions.downloadForkHint"))
+                    .tooltip(t!(format!("settings.versions.{hint}")))
                     .on_click(cx.listener(|page, _, _, cx| {
                         page.change_dx12("update", wuwa::wuwa_dx12_update_fork, cx);
                     }))
@@ -161,8 +165,8 @@ impl ImporterPage {
             rows.push(
                 VersionRow::new("addon-fork", t!("settings.mi.fork.kinds.fork"))
                     .in_use(!preview && on_fork)
-                    .local(held)
-                    .build(fork.map(|fork| fork.build.clone()))
+                    .local(if on_fork { Some(source.version.clone()) } else { held })
+                    .build(fork.filter(|_| !outdated).map(|fork| fork.build.clone()))
                     .latest(release.latest, release.state)
                     .action((!on_fork && !preview).then(|| use_button("use-fork", Dx12Channel::Fork, cx)))
                     .action(update),
