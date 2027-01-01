@@ -37,7 +37,7 @@ pub struct ComparisonRequest {
     pub versions: Vec<ComparedVersion>,
     /// Indexes of the two sides at the start, the first two when missing.
     pub initial: Option<[usize; 2]>,
-    /// Compares the second side with itself: as it is, and enlarged in each way.
+    /// Compares the second side with itself: as it is, and enlarged in the way that is chosen.
     pub quality: bool,
     pub title: String,
 }
@@ -48,7 +48,7 @@ pub type ReviewSizes = Vec<[[u32; 2]; 2]>;
 #[derive(Clone, Debug)]
 pub struct ComparisonInfo {
     pub title: String,
-    /// One per version, the game's own last. With `quality` one per way of enlarging.
+    /// One per version, the game's own last. With `quality` the plain picture and the enlarged one.
     pub titles: Vec<String>,
     pub initial: [usize; 2],
     pub quality: bool,
@@ -241,7 +241,9 @@ impl Comparison {
                 let title = t!(format!("arknights.visual.modes.{}", mode.as_str()));
                 (title, Side { source: source.clone(), mode, listed: Mutex::default() })
             };
-            HdMode::ALL.into_iter().map(side).unzip()
+            // Where enlarging is switched off the window shows what it would bring.
+            let chosen = if quality::read().mode == HdMode::Fast { HdMode::Fast } else { HdMode::Quality };
+            [HdMode::Off, chosen].into_iter().map(side).unzip()
         } else {
             let in_use = |at: usize| review.is_none() && at == initial[0];
             // Versions are compared by the pixels they bring.
@@ -251,8 +253,7 @@ impl Comparison {
             });
             sides.unzip()
         };
-        let used = if quality::read().mode == HdMode::Fast { 1 } else { 2 };
-        let initial = if quality { [0, used] } else { initial };
+        let initial = if quality { [0, 1] } else { initial };
         let info = ComparisonInfo { title: shortened(&title), titles, initial, quality, review };
         Ok(Self(Arc::new(Session { info, part, sides })))
     }
@@ -495,10 +496,11 @@ mod tests {
     #[test]
     fn quality_compares_one_version_with_itself() {
         let comparison = Comparison::open(request(Some([0, 1]), true)).unwrap();
-        assert_eq!((comparison.info().initial, comparison.info().titles.len()), ([0, 2], 3));
+        assert_eq!((comparison.info().initial, comparison.info().titles.len()), ([0, 1], 2));
         let sides: Vec<_> = comparison.0.sides.iter().map(|side| (&side.source, side.mode)).collect();
         assert!(sides.iter().all(|side| side.0 == sides[0].0));
-        assert_eq!(sides.iter().map(|side| side.1).collect::<Vec<_>>(), HdMode::ALL);
+        // Only the way that is chosen, which is this one to begin with.
+        assert_eq!(sides.iter().map(|side| side.1).collect::<Vec<_>>(), [HdMode::Off, HdMode::Quality]);
         assert!(comparison.details(0, 1).is_err());
     }
 }

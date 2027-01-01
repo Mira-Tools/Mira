@@ -59,9 +59,11 @@ impl Compare {
             let sizes = div().truncate().text_size(text::SMALL).text_color(tokens.fg3).child(sizes.join(" + "));
             return line.child(div().min_w_0().child(name).child(sizes)).into_any_element();
         }
-        if info.quality && self.mode == VersusMode::SideBySide {
-            // All ways are on show, each with its name above it.
-            return div().flex_1().into_any_element();
+        if info.quality {
+            // Side by side each picture has its name above it.
+            let beside = self.mode == VersusMode::SideBySide;
+            let name = div().truncate().font_weight(FontWeight::SEMIBOLD).child(title);
+            return if beside { div().flex_1().into_any_element() } else { line.child(name).into_any_element() };
         }
         let menu = view_menu(cx, move |_, _, cx| {
             Menu::new().items(titles.iter().enumerate().map(|(index, title)| {
@@ -208,7 +210,7 @@ impl Compare {
         // Dark edges show on light paper, light ones on dark paper.
         let light = self.other_paper == tokens.dark;
         let paper = if light { gpui_kit::hsla(0.7, 0.12, 0.93, 1.) } else { gpui_kit::hsla(0.67, 0.13, 0.14, 1.) };
-        let (shown, moving, view) = (self.shown(), self.is_playing(), cx.entity_id());
+        let (shown, moving, view) = (self.pair(), self.is_playing(), cx.entity_id());
         let sides: Vec<&load::Side> = shown.iter().filter_map(|at| sides.get(*at)).collect();
         let mut all_there = true;
         for side in &sides {
@@ -224,14 +226,11 @@ impl Compare {
             paper,
         };
         let line = match self.mode {
-            VersusMode::SideBySide => {
-                let count = shown.len();
-                (1..count).map(|at| dividing_line(at as f32 / count as f32, false, &tokens).into_any_element()).collect()
-            }
+            VersusMode::SideBySide => vec![dividing_line(0.5, false, &tokens).into_any_element()],
             VersusMode::Divided => vec![dividing_line(self.amount, true, &tokens).into_any_element()],
             _ => Vec::new(),
         };
-        let names = self.captions(&shown, cx);
+        let names = self.captions(shown, cx);
         let measured = cx.weak_entity();
         let measure = canvas(
             move |bounds, _, cx| {
@@ -263,19 +262,18 @@ impl Compare {
     }
 
     /// What each side is and what it takes in the game, over its own column or in the corners.
-    fn captions(&self, shown: &[usize], cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn captions(&self, shown: [usize; 2], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tokens = cx.tokens().clone();
         let (Some(comparison), Some(sides)) = (&self.comparison, &self.sides) else { return Vec::new() };
         if !comparison.info().quality {
             return Vec::new();
         }
         let is_beside = self.mode == VersusMode::SideBySide;
-        let count = shown.len() as f32;
-        let caption = |(place, at): (usize, &usize)| {
-            let side = sides.get(*at)?;
+        let caption = |(place, at): (usize, usize)| {
+            let side = sides.get(at)?;
             let title = comparison.info().titles.get(side.version)?.clone();
-            let facts = self.numbers.as_ref().and_then(|numbers| numbers.facts.get(*at)).map(|facts| facts_line(facts));
-            let loss = self.numbers.as_ref().and_then(|numbers| *numbers.losses.get(*at)?);
+            let facts = self.numbers.as_ref().and_then(|numbers| numbers.facts.get(at)).map(|facts| facts_line(facts));
+            let loss = self.numbers.as_ref().and_then(|numbers| *numbers.losses.get(at)?);
             let loss = loss.filter(|loss| loss.is_finite()).map(|loss| t!("desktop.arkPreview.compare.psnr", value = format!("{loss:.1}")));
             let waiting = (side.waiting > 0).then(|| {
                 div().flex().items_center().gap(px(6.)).child(Spinner::new()).child(t!("desktop.arkPreview.sharpening"))
@@ -297,14 +295,14 @@ impl Compare {
                 .children(waiting);
             let area = div().absolute().top(px(12.)).px(px(12.)).flex().child(lines);
             Some(if is_beside {
-                area.left(relative(place as f32 / count)).w(relative(1. / count)).justify_center()
+                area.left(relative(place as f32 / 2.)).w(relative(0.5)).justify_center()
             } else if place == 0 {
                 area.left_0()
             } else {
                 area.right_0()
             }.into_any_element())
         };
-        shown.iter().enumerate().filter_map(caption).collect()
+        shown.into_iter().enumerate().filter_map(caption).collect()
     }
 
     fn press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {

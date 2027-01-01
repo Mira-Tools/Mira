@@ -46,7 +46,7 @@ pub(crate) struct Compare {
     items: [usize; 2],
     /// The clips of both versions, when the part is heard and not seen.
     sounds: Option<sounds::Sounds>,
-    /// What is loaded: both versions, or the plain picture and every way of enlarging it.
+    /// What is loaded: both versions, or the plain picture and the enlarged one.
     sides: Option<Vec<Side>>,
     error: Option<SharedString>,
     mode: VersusMode,
@@ -196,11 +196,6 @@ impl Compare {
     /// The two sides that lie over each other, by their place among what is loaded.
     fn pair(&self) -> [usize; 2] {
         if self.is_quality() { self.versions } else { [0, 1] }
-    }
-
-    /// What is next to each other, or the two that are compared.
-    fn shown(&self) -> Vec<usize> {
-        if self.is_quality() && self.mode == VersusMode::SideBySide { vec![0, 1, 2] } else { self.pair().to_vec() }
     }
 
     /// Takes what both versions have to show.
@@ -411,10 +406,9 @@ impl Compare {
     /// The middle of the area that the side under the pointer has.
     fn center(&self, pointer: Point<Pixels>) -> Point<Pixels> {
         let mut center = self.area.center();
-        let columns = self.shown().len() as f32;
         if self.mode == VersusMode::SideBySide {
-            let wide = self.area.size.width / columns;
-            let column = ((pointer.x - self.area.left()) / wide).floor().clamp(0., columns - 1.);
+            let wide = self.area.size.width / 2.;
+            let column = ((pointer.x - self.area.left()) / wide).floor().clamp(0., 1.);
             center.x = self.area.left() + wide * (column + 0.5);
         }
         center
@@ -440,10 +434,6 @@ impl Compare {
 
     fn set_version(&mut self, side: usize, version: usize, cx: &mut Context<Self>) {
         self.versions[side] = version;
-        if self.is_quality() {
-            // Every side is there already.
-            return cx.notify();
-        }
         self.list(cx);
     }
 
