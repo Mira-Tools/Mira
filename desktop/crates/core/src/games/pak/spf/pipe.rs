@@ -73,7 +73,7 @@ pub fn settings(control: &Control) -> Answer<SettingsReply> {
         text: String,
     }
     let reply: Reply = call(control, &["settings"])?;
-    let problem = |error: FileError| SpfProblem { file: error.file, line: None, text: said::setting(&error.text), field: None };
+    let problem = |error: FileError| SpfProblem { file: error.file, line: None, text: said::setting(&error.text), field: None, wear: None };
     Ok(SettingsReply { errors: reply.errors.into_iter().map(problem).collect() })
 }
 
@@ -573,8 +573,8 @@ pub struct Components {
     pub components: Vec<Component>,
 }
 
-/// A page of a list and where the next one starts.
-fn pages<T>(control: &Control, what: &str, mut take: impl FnMut(Value) -> Option<T>) -> Answer<Vec<T>> {
+/// The pages of a list. Each says where the next one starts.
+pub(super) fn pages<T>(control: &Control, list: [&str; 2], mut take: impl FnMut(Value) -> Option<T>) -> Answer<Vec<T>> {
     /// A scene has hundreds of them; more would only be a loop.
     const MOST: usize = 40;
     control.session(|connection| {
@@ -582,8 +582,8 @@ fn pages<T>(control: &Control, what: &str, mut take: impl FnMut(Value) -> Option
         let mut offset = None::<u64>;
         while pages.len() < MOST {
             let start = offset.map(|offset| offset.to_string());
-            let words: Vec<&str> = std::iter::once(what).chain(start.as_deref()).collect();
-            let page: Value = connection.request("inspect", &words)?.read(control.spec)?;
+            let words: Vec<&str> = std::iter::once(list[1]).chain(start.as_deref()).collect();
+            let page: Value = connection.request(list[0], &words)?.read(control.spec)?;
             let next = page.get("next").and_then(Value::as_u64).filter(|next| offset.is_none_or(|offset| *next > offset));
             pages.push(take(page).ok_or_else(|| control.spec.error(Failure::Protocol))?);
             offset = next;
@@ -596,7 +596,7 @@ fn pages<T>(control: &Control, what: &str, mut take: impl FnMut(Value) -> Option
 }
 
 pub fn components(control: &Control) -> Answer<Components> {
-    let found: Vec<Components> = pages(control, "components", |page| serde_json::from_value(page).ok())?;
+    let found: Vec<Components> = pages(control, ["inspect", "components"], |page| serde_json::from_value(page).ok())?;
     let total = found.first().map(|page| page.total).unwrap_or_default();
     let scanning = found.iter().any(|page| page.scanning);
     Ok(Components { total, scanning, components: found.into_iter().flat_map(|page| page.components).collect() })
@@ -632,7 +632,7 @@ pub fn widgets(control: &Control) -> Answer<Vec<Widget>> {
     struct Page {
         widgets: Vec<Widget>,
     }
-    let found: Vec<Page> = pages(control, "widgets", |page| serde_json::from_value(page).ok())?;
+    let found: Vec<Page> = pages(control, ["inspect", "widgets"], |page| serde_json::from_value(page).ok())?;
     Ok(found.into_iter().flat_map(|page| page.widgets).collect())
 }
 
@@ -682,12 +682,12 @@ pub fn sample(control: &Control, component: u32) -> Answer<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{super::control::SPEC, *};
     use crate::games::endfield::control_pipe::tests::{Answer as Reply, FakePipe};
 
     /// Answers each command with a reply, others as unknown.
-    fn serve(answers: &[(&str, Value)]) -> FakePipe {
+    pub(in super::super) fn serve(answers: &[(&str, Value)]) -> FakePipe {
         let answers: Vec<(String, Value)> = answers.iter().map(|(line, value)| ((*line).to_owned(), value.clone())).collect();
         FakePipe::serve(move |request| {
             let line = std::iter::once(&request.command).chain(&request.arguments).cloned().collect::<Vec<_>>().join(" ");

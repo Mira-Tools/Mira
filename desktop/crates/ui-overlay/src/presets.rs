@@ -1,7 +1,7 @@
 //! Presets: one click switches the whole team.
 
 use qaqr_core::{characters::images::ImageSource, games::definitions::ARKNIGHTS, view::presets as view};
-use qaqr_ui::prelude::*;
+use qaqr_ui::{looks::face, prelude::*};
 use qaqr_ui_arknights::WornSets;
 use qaqr_ui_library::{
     library::LibraryExt as _,
@@ -9,7 +9,6 @@ use qaqr_ui_library::{
 };
 
 use crate::{
-    characters::face,
     chrome::{self, BUTTON, DOCK},
     state::OverlayState,
 };

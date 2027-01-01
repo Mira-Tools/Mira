@@ -18,7 +18,7 @@ use crate::{
     mods::ModsPage,
     presets::PresetsPage,
     settings::SettingsPage,
-    spf::{CameraPage, DiagnosticsPage as SpfDiagnosticsPage, MotionPage, Spf},
+    spf::{CameraPage, DiagnosticsPage as SpfDiagnosticsPage, MotionPage, Spf, StagePage},
     state::OverlayState,
     window::watch_activation,
 };
@@ -35,6 +35,8 @@ pub enum Page {
     Camera,
     /// Movements, through SPF, EFMR or the same engine.
     Motion,
+    /// The weather, outfits and guests, through SPF.
+    Stage,
     /// What is left out of this run, through EFMR.
     Session,
     Dlss5,
@@ -45,7 +47,7 @@ pub enum Page {
 impl Page {
     /// SPF is asked while it is open.
     pub fn is_of_spf(self) -> bool {
-        matches!(self, Self::Camera | Self::Motion | Self::Diagnostics)
+        matches!(self, Self::Camera | Self::Motion | Self::Stage | Self::Diagnostics)
     }
 }
 
@@ -62,6 +64,7 @@ struct Pages {
     spf: Option<Entity<Spf>>,
     camera: Option<Entity<CameraPage>>,
     motion: Option<Entity<MotionPage>>,
+    stage: Option<Entity<StagePage>>,
     efmr_motion: Option<Entity<EfmrMotionPage>>,
     engine: Option<Entity<Engine>>,
     engine_camera: Option<Entity<EngineCameraPage>>,
@@ -92,6 +95,7 @@ impl OverlayView {
                 Page::Camera => !state.has_spf() && !state.has_engine(),
                 Page::Motion => !efmr && !state.has_spf() && !state.has_engine(),
                 Page::Session => !efmr,
+                Page::Stage => !state.has_spf(),
                 Page::Dlss5 => !state.has_dlss(),
                 _ => false,
             };
@@ -264,6 +268,9 @@ impl OverlayView {
         if has_efmr(cx) || state.has_spf() || state.has_engine() {
             items.push(item(Page::Motion, Lucide::Music, t!("desktop.overlay.pages.motion")));
         }
+        if state.has_spf() {
+            items.push(item(Page::Stage, Lucide::Theater, t!("desktop.overlay.pages.stage")));
+        }
         if has_efmr(cx) {
             items.push(item(Page::Session, Lucide::ToggleRight, t!("desktop.efmr.session.page")));
         }
@@ -317,6 +324,11 @@ impl OverlayView {
             Page::Motion => {
                 let spf = self.spf(cx);
                 let page = self.pages.motion.get_or_insert_with(|| cx.new(|cx| MotionPage::new(state, spf, cx)));
+                page.clone().into_any_element()
+            }
+            Page::Stage => {
+                let spf = self.spf(cx);
+                let page = self.pages.stage.get_or_insert_with(|| cx.new(|cx| StagePage::new(state, spf, window, cx)));
                 page.clone().into_any_element()
             }
             Page::Diagnostics if !has_efmr(cx) => {

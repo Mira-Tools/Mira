@@ -1,6 +1,6 @@
 //! SPF as every page of it shows it: what is saved, what the running game says, and one way to change it.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use qaqr_core::{
     api::{
@@ -8,12 +8,12 @@ use qaqr_core::{
         games,
         install::ComponentSource,
         spf::{self, Applied, ControlStatus, Features, Saved, SpfField, SpfFile, SpfMode, SpfSettings, SpfStatus, SpfValue},
-        spf::{ViewCommand, ViewState},
+        spf::{SquadState, StageCommand, StageState, ViewCommand, ViewState, VoiceState, WearChange, WorldState},
     },
     error::Result,
     task,
 };
-use qaqr_ui::{label::Badge, prelude::*};
+use qaqr_ui::{label::Badge, looks, prelude::*};
 
 use super::super::open_path;
 use crate::{
@@ -43,6 +43,8 @@ pub struct Held {
     pub light_panel: bool,
     /// Nothing without the game.
     pub auto_hdr: Option<bool>,
+    /// The player knows what the looks can mean for the account.
+    pub looks_accepted: bool,
 }
 
 impl Held {
@@ -54,6 +56,7 @@ impl Held {
             follows_language: spf::follows_language(),
             light_panel: spf::light_panel(),
             auto_hdr: spf::auto_hdr().unwrap_or_default(),
+            looks_accepted: spf::looks_accepted(),
         })
     }
 }
@@ -65,17 +68,47 @@ pub struct Live {
     pub features: Features,
     /// Nothing where the running SPF has no camera, or the game draws nothing yet.
     pub view: Option<ViewState>,
+    /// The rest is asked for its own page alone.
+    pub world: Option<WorldState>,
+    pub voice: Option<VoiceState>,
+    pub squad: Option<SquadState>,
+    pub stage: Option<StageState>,
+    /// Why characters do not show the outfits that were chosen, by their numbers.
+    pub outfit_problems: HashMap<i64, String>,
+}
+
+/// A page with something of its own to ask the game for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Asks {
+    #[default]
+    Nothing,
+    World,
+    Squad,
+    Stage,
 }
 
 /// Nothing without the game. The text says why a running one does not answer.
-fn ask() -> Option<std::result::Result<Live, String>> {
+fn ask(page: Asks) -> Option<std::result::Result<Live, String>> {
     if !spf::is_running() {
         return None;
     }
     Some(match spf::live() {
         Ok((status, features)) => {
-            let view = features.has("view").then(|| spf::view(&ViewCommand::State).ok()).flatten();
-            Ok(Live { status, features, view })
+            let has = |of: Asks, word: &str| page == of && features.has(word);
+            let problems = || {
+                let errors = spf::errors().unwrap_or_default().errors;
+                errors.iter().filter_map(|error| spf::said::outfit(&error.text)).collect()
+            };
+            Ok(Live {
+                view: features.has("view").then(|| spf::view(&ViewCommand::State).ok()).flatten(),
+                world: has(Asks::World, "world").then(|| spf::world().ok()).flatten(),
+                voice: has(Asks::World, "voice").then(|| spf::voice().ok()).flatten(),
+                squad: has(Asks::Squad, "squad").then(|| spf::squad().ok()).flatten(),
+                stage: has(Asks::Stage, "stage").then(|| spf::stage(&StageCommand::State).ok()).flatten(),
+                outfit_problems: has(Asks::Stage, "stage").then(problems).unwrap_or_default(),
+                status,
+                features,
+            })
         }
         Err(error) => Err(error.to_string()),
     })
@@ -84,10 +117,14 @@ fn ask() -> Option<std::result::Result<Live, String>> {
 pub struct Spf {
     status: Entity<Status<Held>>,
     fields: Outbox<SpfField, Option<SpfValue>>,
+    wear: Outbox<String, Option<i64>>,
+    /// Raised by every change, so that a look at the files from before one does not turn it back.
+    revision: u64,
     camera: Outbox<CameraField, CameraValue>,
     live: Option<std::result::Result<Live, String>>,
     shown: bool,
-    looking: bool,
+    asks: Asks,
+    _look: Option<Task<()>>,
 }
 
 struct Shared(WeakEntity<Spf>);
@@ -102,10 +139,13 @@ impl Spf {
             let spf = cx.new(|cx| Self {
                 status: Status::new(&[ComponentSource::Spf], Held::read, window, cx),
                 fields: Outbox::default(),
+                wear: Outbox::default(),
+                revision: 0,
                 camera: Outbox::default(),
                 live: None,
                 shown: false,
-                looking: false,
+                asks: Asks::Nothing,
+                _look: None,
             });
             cx.set_global(Shared(spf.downgrade()));
             spf
@@ -115,7 +155,11 @@ impl Spf {
     }
 
     pub fn show(&mut self, shown: bool, cx: &mut Context<Self>) {
-        self.shown = shown;
+        self.show_and_ask(shown, Asks::Nothing, cx);
+    }
+
+    pub fn show_and_ask(&mut self, shown: bool, asks: Asks, cx: &mut Context<Self>) {
+        (self.shown, self.asks) = (shown, asks);
         self.status.update(cx, |status, cx| status.show(shown, cx));
         if shown {
             self.look(cx);
@@ -126,16 +170,23 @@ impl Spf {
         self.status.update(cx, |status, cx| status.refresh(cx));
     }
 
+    /// Asks the game for the page that shows now, at once and then again and again.
     fn look(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.looking, true) {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            loop {
-                let live = task::attempt(|| Ok(ask())).await.unwrap_or_default();
+        let asks = self.asks;
+        self._look = Some(cx.spawn(async move |this, cx| {
+            while let Ok(revision) = this.read_with(cx, |this, _| this.revision) {
+                // Keys in the game change the files of these pages, too.
+                let read = move || {
+                    let live = ask(asks);
+                    let follows = live.is_some() && asks != Asks::Nothing;
+                    Ok((live, follows.then(spf::settings)))
+                };
+                let (live, settings) = task::attempt(read).await.unwrap_or_default();
                 let go_on = this.update(cx, |this, cx| {
                     this.live = live;
-                    this.looking = this.shown;
+                    if let Some(settings) = settings {
+                        this.follow(settings, revision, cx);
+                    }
                     cx.notify();
                     this.shown
                 });
@@ -144,8 +195,7 @@ impl Spf {
                 }
                 cx.background_executor().timer(LOOK).await;
             }
-        })
-        .detach();
+        }));
     }
 
     pub fn held<'a>(&self, cx: &'a App) -> Option<&'a Held> {
@@ -170,6 +220,14 @@ impl Spf {
         self.live.as_ref()?.as_ref().err().map(String::as_str)
     }
 
+    /// Takes over what the game wrote into the files.
+    fn follow(&mut self, settings: SpfSettings, revision: u64, cx: &mut Context<Self>) {
+        let is_sending = self.fields.is_sending() || self.wear.is_sending();
+        if revision == self.revision && !is_sending && self.held(cx).is_some_and(|held| held.settings != settings) {
+            self.change(cx, |held| held.settings = settings);
+        }
+    }
+
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Held)) {
         self.status.update(cx, |status, cx| {
             if let Some(mut held) = status.value().cloned() {
@@ -185,6 +243,45 @@ impl Spf {
 
     pub fn set_all(&mut self, changes: Vec<(SpfField, Option<SpfValue>)>, cx: &mut Context<Self>) {
         send(self, changes, cx);
+    }
+
+    /// Dresses characters. `None` gives one its own outfit back.
+    pub fn wear(&mut self, changes: Vec<WearChange>, cx: &mut Context<Self>) {
+        send(self, changes, cx);
+    }
+
+    /// The switch of a part of the looks, which says what keeps it from its work in the running game. The first one
+    /// that is switched on asks the player.
+    pub fn master(this: &Entity<Self>, field: SpfField, blocked: Option<&str>, cx: &App) -> Option<SettingRow> {
+        let held = this.read(cx).held(cx)?;
+        let (on, accepted) = (held.settings.is_on(field), held.looks_accepted);
+        let locked = held.settings.protected(field.file()).is_some();
+        let spf = this.downgrade();
+        let switch = Switch::new(field.name(), on).disabled(locked).on_change(move |on: &bool, window, cx| {
+            if accepted || !*on {
+                let _ = spf.update(cx, |spf, cx| spf.set(field, *on, cx));
+                return;
+            }
+            let spf = spf.clone();
+            looks::ask(window, cx, move |_, cx| {
+                let _ = spf.update(cx, |spf, cx| {
+                    spf.change(cx, |held| held.looks_accepted = true);
+                    let work = move || spf::accept_looks().and_then(|()| spf::set(&[(field, Some(true.into()))]));
+                    spf.run(work, |saved| Some(Self::told(&saved.applied)), cx);
+                });
+            });
+        });
+        let name = field.name();
+        let row = SettingRow::new(name, text(&format!("{name}.{name}"))).disabled(locked).control(switch);
+        let hint = format!("desktop.spf.{name}.{name}Hint");
+        let row = row.when(qaqr_core::i18n::exists(&hint), |row| row.description(t!(hint)));
+        Some(match blocked.filter(|_| on) {
+            Some(reason) => {
+                let tone = if matches!(reason, "unsupported" | "failed") { Tone::Warning } else { Tone::Info };
+                row.note(tone, spf::blocked(reason))
+            }
+            None => row,
+        })
     }
 
     /// Runs what is no plain setting, says how it went and reads everything again.
@@ -225,6 +322,7 @@ impl Spf {
     }
 
     fn delivered_with<T>(&mut self, answer: Result<Saved<T>>, cx: &mut Context<Self>, keep: impl FnOnce(&mut Held, T)) {
+        self.revision += 1;
         match answer {
             Ok(saved) => {
                 Self::told(&saved.applied).key(SAVED).show(cx);
@@ -260,7 +358,9 @@ impl Spf {
                 let _ = spf.update(cx, |spf, cx| spf.run(move || games::spf_set_mode(mode), done, cx));
             })
         };
-        let is_idle = !(status.needed || status.controller || status.features || status.running);
+        // What is switched on here brings SPF along by itself.
+        let looks: Vec<&str> = files.iter().filter_map(|file| file.looks()).collect();
+        let is_idle = looks.is_empty() && !(status.needed || status.controller || status.features || status.running);
         match status.mode {
             SpfMode::Off if !spf.is_running() => notes.push(
                 Notice::new(Tone::Warning, text("notes.off")).action(mode("turn-on", text("notes.turnOn"), SpfMode::Auto)),
@@ -270,12 +370,12 @@ impl Spf {
             ),
             _ => {}
         }
-        if status.old {
+        if status.old || status.old_looks && !looks.is_empty() {
             let update = Button::new("update", text("notes.update"))
                 .small()
                 .on_click(|_, _, cx| session::open(Route::GameSettings(Some("pak".into())), cx));
             notes.push(Notice::new(Tone::Info, text("notes.old")).action(update));
-        } else if spf.live().is_some_and(|live| live.features.is_old()) {
+        } else if spf.live().is_some_and(|live| live.features.is_old() || looks.iter().any(|word| !live.features.has(word))) {
             notes.push(Notice::new(Tone::Info, text("notes.oldInGame")));
         }
         if let Some(silence) = spf.silence() {
@@ -296,12 +396,14 @@ impl Spf {
             let key = if problem.file == SpfFile::Main.name() { "problem" } else { "refusedFile" };
             let key = format!("desktop.spf.notes.{key}");
             let words = t!(key, file = problem.file, line = line, text = problem.text);
-            let (spf, field) = (this.downgrade(), problem.field);
+            let (spf, field, wear) = (this.downgrade(), problem.field, problem.wear.clone());
             let repair = Button::new(SharedString::from(format!("repair-{}", problem.text)), text("notes.repair"))
                 .small()
                 .on_click(move |_, _, cx| {
-                    let change = field.map(|field| (field, None)).into_iter().collect();
-                    let _ = spf.update(cx, |spf, cx| spf.set_all(change, cx));
+                    let _ = spf.update(cx, |spf, cx| match &wear {
+                        Some(pawn) => spf.wear(vec![(pawn.clone(), None)], cx),
+                        None => spf.set_all(field.map(|field| (field, None)).into_iter().collect(), cx),
+                    });
                 });
             notes.push(Notice::new(Tone::Warning, words).action(repair));
         }
@@ -340,6 +442,20 @@ impl Sends<SpfField, Option<SpfValue>> for Spf {
     }
 }
 
+impl Sends<String, Option<i64>> for Spf {
+    type Answer = Saved<SpfSettings>;
+
+    fn outbox(&mut self) -> &mut Outbox<String, Option<i64>> {
+        &mut self.wear
+    }
+    fn deliver(&self) -> Delivery<String, Option<i64>, Self::Answer> {
+        Box::new(|changes| spf::set_all(&[], &changes))
+    }
+    fn delivered(&mut self, answer: Result<Self::Answer>, cx: &mut Context<Self>) {
+        self.delivered_with(answer, cx, |held, settings| held.settings = settings);
+    }
+}
+
 impl Sends<CameraField, CameraValue> for Spf {
     type Answer = Saved<CameraSettings>;
 
@@ -361,7 +477,7 @@ impl FieldHost for Spf {
     const TEXTS: &'static str = "desktop.spf";
 
     fn key(field: SpfField) -> &'static str {
-        field.key()
+        field.name()
     }
     fn is_on(settings: &SpfSettings, field: SpfField) -> bool {
         settings.is_on(field)
@@ -449,6 +565,25 @@ fn flight(this: &Entity<Spf>, cx: &App) -> Option<SettingGroup> {
 }
 
 impl Spf {
+    /// Has the stage of the running game change, which answers with how it is then.
+    pub fn stage(&mut self, command: StageCommand, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let answer = task::attempt(move || spf::stage(&command)).await;
+            let _ = this.update(cx, |this, cx| {
+                match answer {
+                    Ok(stage) => {
+                        if let Some(Ok(live)) = &mut this.live {
+                            live.stage = Some(stage);
+                        }
+                    }
+                    Err(error) => Toast::error(&error).key(SAVED).show(cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Uses the view of the running game, which answers with how it is then.
     pub fn view(&mut self, command: ViewCommand, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {

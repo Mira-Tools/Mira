@@ -43,11 +43,12 @@ enum Filter {
 }
 
 impl Filter {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::All,
         Self::Of(SpfKeySource::Framework),
         Self::Of(SpfKeySource::Camera),
         Self::Of(SpfKeySource::Motion),
+        Self::Of(SpfKeySource::Looks),
         Self::Of(SpfKeySource::Mod),
         Self::Conflict,
     ];
@@ -59,6 +60,7 @@ impl Filter {
             Self::Of(SpfKeySource::Framework) => "framework",
             Self::Of(SpfKeySource::Camera) => "camera",
             Self::Of(SpfKeySource::Motion) => "motion",
+            Self::Of(SpfKeySource::Looks) => "looks",
             Self::Of(SpfKeySource::Mod) => "mod",
             Self::Conflict => "conflict",
         }
@@ -76,12 +78,16 @@ impl Filter {
 /// The rows a filter and a search leave, as positions in the list.
 #[derive(Clone, Debug, Default)]
 struct Visible {
-    own: [Vec<usize>; 3],
+    own: [Vec<usize>; 4],
     mods: Vec<Vec<usize>>,
 }
 
-const OWN: [(SpfKeySource, &str); 3] =
-    [(SpfKeySource::Framework, "framework"), (SpfKeySource::Camera, "camera"), (SpfKeySource::Motion, "motion")];
+const OWN: [(SpfKeySource, &str); 4] = [
+    (SpfKeySource::Framework, "framework"),
+    (SpfKeySource::Camera, "camera"),
+    (SpfKeySource::Motion, "motion"),
+    (SpfKeySource::Looks, "looks"),
+];
 
 fn visible(keys: &SpfKeys, filter: Filter, query: &str) -> Visible {
     let query = query.trim().to_lowercase();
@@ -237,7 +243,7 @@ impl KeysPage {
     fn row(&self, keys: &SpfKeys, index: usize, cx: &mut Context<Self>) -> SettingRow {
         let row = &keys.rows[index];
         let hint = match &row.target {
-            SpfKeyTarget::Setting(field) => format!("desktop.spf.keys.hints.{}", field.key()),
+            SpfKeyTarget::Setting(field) => format!("desktop.spf.keys.hints.{}", field.name()),
             SpfKeyTarget::Camera(CameraAction::Freeze) => "desktop.spf.keys.hints.freeze".into(),
             SpfKeyTarget::Camera(action @ (CameraAction::Toggle | CameraAction::Hold)) => {
                 format!("settings.efmrKeys.hints.{}", action.name())
@@ -525,7 +531,7 @@ mod tests {
         rows[1].taken_by = Some("Hat:F7".into());
         let keys = SpfKeys { rows, ..Default::default() };
         let all = visible(&keys, Filter::All, "");
-        assert_eq!((all.own, all.mods), ([vec![0], vec![1], vec![]], vec![vec![2, 4], vec![3]]));
+        assert_eq!((all.own, all.mods), ([vec![0], vec![1], vec![], vec![]], vec![vec![2, 4], vec![3]]));
         assert_eq!(visible(&keys, Filter::Conflict, "").own[1], [1]);
         assert_eq!(visible(&keys, Filter::Of(SpfKeySource::Mod), "coat").mods, [vec![2, 4]]);
         let found = visible(&keys, Filter::All, " f7 ");

@@ -7,8 +7,12 @@ mod inspect;
 mod keys;
 mod motion;
 mod panel;
+mod skins;
+mod squad;
+mod stage;
 mod state;
 mod view;
+mod world;
 
 use qaqr_ui::prelude::*;
 
@@ -61,8 +65,36 @@ pub fn pages() -> Vec<PageDef> {
                 "desktop.spf.motion.volume",
                 "desktop.spf.motion.camera",
                 "desktop.spf.motion.loop",
+                "desktop.spf.motion.dancers",
+                "desktop.spf.motion.cast",
                 "desktop.spf.motion.offset_ms",
             ],
+        ),
+        PageDef::game("spf-world", |_, window, cx| cx.new(|cx| world::WorldPage::new(window, cx)).into()).finds(
+            "",
+            &[
+                "desktop.spf.world.world",
+                "desktop.spf.world.time",
+                "desktop.spf.world.weather",
+                "desktop.spf.voice.voice",
+            ],
+        ),
+        PageDef::game("spf-squad", |_, window, cx| cx.new(|cx| squad::SquadPage::new(window, cx)).into()).finds(
+            "",
+            &[
+                "desktop.spf.squad.squad",
+                "desktop.spf.squad.outline",
+                "desktop.spf.squad.light",
+                "desktop.spf.squad.wet",
+                "desktop.spf.squad.effects",
+                "desktop.spf.squad.radial_blur",
+            ],
+        ),
+        PageDef::game("spf-skins", |_, window, cx| cx.new(|cx| skins::SkinsPage::new(window, cx)).into())
+            .finds("", &["desktop.spf.skins.skins"]),
+        PageDef::game("spf-stage", |_, window, cx| cx.new(|cx| stage::StagePage::new(window, cx)).into()).finds(
+            "",
+            &["desktop.spf.stage.stage", "desktop.spf.stage.most", "desktop.spf.stage.follow_photo", "desktop.spf.stage.dance"],
         ),
         PageDef::game("spf-hotkeys", |_, window, cx| cx.new(|cx| keys::KeysPage::new(window, cx)).into())
             .wide()
@@ -75,6 +107,17 @@ pub fn pages() -> Vec<PageDef> {
                 ],
             )
             .finds("camera", &["desktop.spf.keys.camera"])
+            .finds(
+                "looks",
+                &[
+                    "desktop.spf.keys.actions.next_time",
+                    "desktop.spf.keys.actions.next_weather",
+                    "desktop.spf.keys.actions.world_toggle",
+                    "desktop.spf.keys.actions.next_language",
+                    "desktop.spf.keys.actions.voice_toggle",
+                    "desktop.spf.keys.actions.squad_toggle",
+                ],
+            )
             .finds("mod", &["desktop.spf.keys.mod", "desktop.spf.keys.menu_only"]),
         PageDef::game("spf-panel", |_, window, cx| cx.new(|cx| panel::PanelPage::new(window, cx)).into()).finds(
             "",

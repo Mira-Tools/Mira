@@ -9,10 +9,12 @@ pub mod choices;
 pub mod control;
 pub mod key;
 pub mod keys;
+pub mod looks;
 pub mod manifest;
 pub mod motion;
 pub mod page;
 pub mod pipe;
+pub mod roster;
 pub(crate) mod running;
 pub mod said;
 pub mod settings;
@@ -21,7 +23,7 @@ pub mod tools;
 
 use std::fs;
 
-use self::settings::{Applied, SpfField, SpfFile, SpfSettings, SpfValue};
+use self::settings::{Applied, SpfField, SpfFile, SpfSettings, SpfValue, WearChange};
 use super::aurora;
 use crate::{
     games::{
@@ -57,6 +59,10 @@ const MODE: &str = "spfMode";
 const FOLLOWS_LANGUAGE: &str = "spfFollowsLanguage";
 /// The first SPF that has the camera, the movements and the other settings of its features.
 pub(crate) const FEATURES_SINCE: Version = [1, 0, 6, 3];
+/// The first one that changes the weather, the voices, the look of the squad and outfits, and has guests on a stage.
+pub(crate) const LOOKS_SINCE: Version = [1, 0, 6, 12];
+/// The player knows what changing the running game can mean for the account.
+const LOOKS_ACCEPTED: &str = "spfLooksAccepted";
 
 /// How SPF reads its files.
 pub(in crate::games) const fn dialect(wins: Wins) -> Dialect {
@@ -97,7 +103,7 @@ pub struct SpfStatus {
     pub needed: bool,
     /// A controller goes through it.
     pub controller: bool,
-    /// The player set something of its camera, picture or movements.
+    /// The player set something of its camera, picture or movements, or switched the looks on.
     pub features: bool,
     pub version: Option<String>,
     /// The short source commit.
@@ -110,6 +116,8 @@ pub struct SpfStatus {
     /// The build for the next start is from before the settings of the camera, the picture, movements and the rest.
     /// They can be set and take effect with an update.
     pub old: bool,
+    /// The same for the looks: weather, voices, the squad, outfits and the stage.
+    pub old_looks: bool,
     pub folder: PathBuf,
 }
 
@@ -139,12 +147,21 @@ pub fn control() -> Control {
     Control::new(&control::SPEC, root())
 }
 
+/// Whether the player was told what the looks can mean for the account.
+pub fn looks_accepted() -> bool {
+    games::game(SILVER_PALACE).and_then(|game| game.0.get(LOOKS_ACCEPTED).and_then(Value::as_bool)).unwrap_or_default()
+}
+
+pub fn accept_looks() -> Result<()> {
+    games::update_game(SILVER_PALACE, |game| game.set(LOOKS_ACCEPTED, true)).map(drop)
+}
+
 /// Changes settings, with or without the game. `None` goes back to SPF's own.
-pub fn set(changes: &[(SpfField, Option<SpfValue>)]) -> Result<Saved<SpfSettings>> {
+pub fn set(changes: &[(SpfField, Option<SpfValue>)], wear: &[WearChange]) -> Result<Saved<SpfSettings>> {
     if changes.iter().any(|(field, _)| *field == SpfField::Language) {
         games::update_game(SILVER_PALACE, |game| game.set(FOLLOWS_LANGUAGE, false))?;
     }
-    settings::write(&root(), changes)?;
+    settings::write_all(&root(), changes, wear)?;
     Ok(saved(settings::read(&root())))
 }
 
@@ -160,14 +177,16 @@ pub fn follows_language() -> bool {
     own.unwrap_or(chosen.is_empty() || chosen.eq_ignore_ascii_case("auto"))
 }
 
-/// Whether the camera, the picture or movements were set to something else than they are at first.
+/// Whether the camera, the picture or movements were set to something else than they are at first, or the looks are on.
 fn features_in_use(root: &Path) -> bool {
     let settings = settings::read(root);
     let set = |field: &&SpfField| {
         let is_feature = matches!(field.file(), SpfFile::View | SpfFile::Motion);
         is_feature && settings.saved(**field).is_some_and(|value| *value != field.default_value())
     };
-    SpfField::ALL.iter().find(set).is_some() || camera::is_set_up(root)
+    SpfField::ALL.iter().find(set).is_some()
+        || settings::LOOKS.into_iter().any(|field| settings.is_on(field))
+        || camera::is_set_up(root)
 }
 
 fn own_language() -> &'static str {
@@ -227,6 +246,7 @@ pub(super) fn status(mods: &[PathBuf]) -> SpfStatus {
         error: package.err().map(|error| error.to_string()),
         running: control::SPEC.game_process(&root()).is_some(),
         old: older_than(version.as_deref(), FEATURES_SINCE),
+        old_looks: older_than(version.as_deref(), LOOKS_SINCE),
         version,
         folder: root(),
     }
@@ -440,6 +460,18 @@ mod tests {
         fs::write(root().join("view.ini"), "[camera]\nmove_speed=8\n").unwrap();
         assert_eq!((attach(&game, &[]), listed().len()), (None, 1));
         fs::remove_file(root().join("view.ini")).unwrap();
+        // The looks count only while they are on.
+        for (file, text, loads) in [
+            ("world.ini", "[world]\nenabled=off\nweather=rainy\n", 0),
+            ("world.ini", "[world]\nenabled=on\n", 1),
+            ("stage.ini", "[stage]\nmost=2\n[wear]\n1001=100102\n", 0),
+            ("stage.ini", "[skins]\nenabled=on\n", 1),
+        ] {
+            fs::write(root().join(file), text).unwrap();
+            assert_eq!((attach(&game, &[]), listed().len()), (None, loads), "{text}");
+            detach(&game);
+            fs::remove_file(root().join(file)).unwrap();
+        }
         attach(&game, &[plain.clone(), coat.clone()]);
         let text = fs::read_to_string(link(&game)).unwrap();
         assert_eq!(text.lines().skip(1).collect::<Vec<_>>(), [&root().to_string_lossy(), &coat.to_string_lossy()]);

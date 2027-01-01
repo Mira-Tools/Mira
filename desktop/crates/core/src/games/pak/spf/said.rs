@@ -75,6 +75,30 @@ const MOVEMENTS: &[(&str, &[&str])] = &[
     ("silent", &["there is no sound in the file"]),
     ("brokenSound", &["the file broke off"]),
 ];
+/// The sentences about the sky, the voices, outfits and guests, in the same way.
+const LOOKS: &[(&str, &[&str])] = &[
+    ("noSky", &["the game has no sky for"]),
+    ("noSkyChange", &["the game's table of skies cannot be read", "the sky does not take another one", "the sky cannot be given another one"]),
+    ("noVoices", &["the game has no voices in"]),
+    ("looksUnsupported", &["this version of the game", "the game has no photo mode"]),
+    ("keepsItsOwn", &["the game keeps setting", "the game has moved it back"]),
+    ("noVoiceChange", &["the game does not take another language", "the language cannot be set"]),
+    ("unknownCharacter", &["the game does not know this character", "the game has no such character"]),
+    ("alreadyThere", &["the character is there already"]),
+    ("stageFull", &["the game has no room for another one"]),
+    ("noPlace", &["there is no room for it here", "the place is not valid"]),
+    ("gone", &["the game has lost it", "the game's character is gone", "the game has taken it away"]),
+    ("noPhotoMode", &["the game's photo system is not available"]),
+    ("tooSlow", &["its files took too long to load"]),
+    (
+        "unknownOutfit",
+        &["the game does not know this outfit", "the files of this outfit are not known", "the game gave it another outfit", "it has no outfit"],
+    ),
+    ("notWorn", &["the game does not put outfit", "outfit"]),
+    ("wornUnknown", &["what it wears cannot be told"]),
+    ("outfitBack", &["the game puts its own outfit back"]),
+    ("notMade", &["the game could not make it", "the game could not prepare it", "its files could not be loaded"]),
+];
 const MISSING: &str = " names a missing file";
 /// The end of a show that needs no explanation.
 const USUAL: [&str; 3] = ["finished", "stopped", "replaced"];
@@ -83,12 +107,16 @@ fn words(key: &str) -> String {
     t!(format!("desktop.spf.said.{key}"))
 }
 
+fn find(table: &[(&str, &[&str])], text: &str) -> Option<String> {
+    let fits = |known: &str| text.strip_prefix(known).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':', ',']));
+    table.iter().find(|(_, sentences)| sentences.iter().any(|known| fits(known))).map(|(key, _)| words(key))
+}
+
 fn known_movement(text: &str) -> Option<String> {
     if let Some(key) = text.strip_suffix(MISSING).filter(|key| !key.contains(' ')) {
         return Some(t!("desktop.spf.said.missing", key = key));
     }
-    let fits = |known: &str| text.strip_prefix(known).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']));
-    MOVEMENTS.iter().find(|(_, sentences)| sentences.iter().any(|known| fits(known))).map(|(key, _)| words(key))
+    find(MOVEMENTS, text)
 }
 
 /// Why a work cannot be played or what goes wrong while it plays: `error` and `problem` of the movements.
@@ -103,6 +131,25 @@ pub fn movement(text: &str) -> String {
             Some(t!("desktop.spf.said.file", file = file, text = known_movement(rest)?))
         })
         .unwrap_or_else(|| text.to_owned())
+}
+
+/// Why a character does not show its outfit, with the number of the character.
+pub fn outfit(text: &str) -> Option<(i64, String)> {
+    let (pawn, reason) = text.strip_prefix("[wear] ")?.split_once(": ")?;
+    Some((pawn.parse().ok()?, looks(reason)))
+}
+
+fn known_look(text: &str) -> Option<String> {
+    let language = text.strip_prefix("the voices in ").and_then(|text| Some(text.split_once(" are not installed")?.0));
+    if let Some(language) = language {
+        return Some(t!("desktop.spf.said.notInstalled", language = super::looks::language_name(language)));
+    }
+    find(LOOKS, text)
+}
+
+/// What went wrong with the sky, the voices, an outfit or a guest.
+pub fn looks(text: &str) -> String {
+    known_look(text).unwrap_or_else(|| text.to_owned())
 }
 
 /// Why a show ended or did not begin. Nothing when it played to its end or was stopped.
@@ -127,10 +174,13 @@ fn range(text: &str) -> Option<String> {
 /// What an entry has to be.
 fn wanted(text: &str) -> Option<String> {
     match text {
-        "a key, such as f7, or none" => return Some(words("aKey")),
+        "a color, such as ffcc00" => return Some(words("aColor")),
         "a single key" => return Some(words("singleKey")),
         "two different buttons, such as l3+r3" => return Some(words("twoButtons")),
         _ => {}
+    }
+    if text.starts_with("a key, such as ") {
+        return Some(words("aKey"));
     }
     if let Some(buttons) = text.strip_prefix("off or a button: ") {
         return Some(t!("desktop.spf.said.button", buttons = buttons));
@@ -173,7 +223,9 @@ pub fn setting(text: &str) -> String {
         Some((line, rest)) if line.parse::<u32>().is_ok() => (Some(line), rest),
         _ => (None, text),
     };
-    let rest = known_setting(rest).unwrap_or_else(|| rest.to_owned());
+    // What came of a setting has its file, too.
+    let known = outfit(rest).map(|(_, reason)| reason).or_else(|| known_look(rest)).or_else(|| known_setting(rest));
+    let rest = known.unwrap_or_else(|| rest.to_owned());
     line.map(|line| t!("desktop.spf.said.line", line = line, text = rest)).unwrap_or(rest)
 }
 
@@ -195,6 +247,21 @@ mod tests {
             assert!(movement(unknown).ends_with(unknown.trim_start_matches("music: ")), "{unknown}");
         }
         for (key, _) in MOVEMENTS {
+            assert!(i18n::exists(&format!("desktop.spf.said.{key}")), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_looks_are_told_in_the_same_way() {
+        let missing = looks("the voices in Korean are not installed, or not all of them");
+        assert_eq!(missing, "韩语语音包没有装全，请先在游戏设置里下载");
+        assert_eq!(looks("the game has no sky for rainy dusk"), "游戏没有这种时间和天气的组合，画面保持原样");
+        assert_eq!(outfit("[wear] 1001: it has no outfit 7"), Some((1001, looks("the files of this outfit are not known"))));
+        assert_eq!(outfit("line 3: most cannot be \"9\""), None);
+        assert_eq!(looks("what it wears cannot be told, so it stays as it is"), "认不出原来穿的是哪件皮肤，所以没有更换");
+        assert_eq!(looks("outfit 7 was taken by the game but is not to be seen"), looks("the game does not put outfit 7 on"));
+        assert_eq!(looks("something new"), "something new");
+        for (key, _) in LOOKS {
             assert!(i18n::exists(&format!("desktop.spf.said.{key}")), "{key}");
         }
     }
@@ -228,6 +295,11 @@ mod tests {
             ("toggle and hold have the same key, F7", "toggle 和 hold 使用了同一个按键 F7"),
             ("pad_move and pad_turn have the same stick", "pad_move 和 pad_turn 使用了同一个手柄按键或摇杆"),
             ("larger than 64 KiB", "文件超过 64 KiB"),
+            ("line 5: next_time has to be a key, such as ctrl+f7, or none", "第 5 行：next_time 的可用值：按键名（例如 f7）或 none"),
+            ("line 6: light_color has to be a color, such as ffcc00", "第 6 行：light_color 的可用值：六位颜色值（例如 ffcc00）"),
+            ("line 7: wet has to be game, dry, or a number from 0 to 1", "第 7 行：wet 的可用值：game、dry 或 0 到 1"),
+            ("[wear] 1001: it has no outfit 7", "游戏里没有这件皮肤的文件"),
+            ("the language cannot be set", "游戏没有接受这种语言，重启游戏后会再试"),
             ("line 9: something new", "第 9 行：something new"),
             ("something new", "something new"),
         ] {

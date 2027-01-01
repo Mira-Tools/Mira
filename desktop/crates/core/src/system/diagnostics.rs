@@ -429,6 +429,7 @@ fn loader_sources() -> Vec<Source> {
     let spf = data.join("SPF");
     let of_spf = [
         "spf.log", "runtime-status.json", "spf.ini", "state.ini", "view.ini", "motion.ini", "media.ini", "inspect.ini",
+        "world.ini", "voice.ini", "squad.ini", "stage.ini",
         "ue54_offsets.ini", "diagnostics_dump.txt",
     ];
     let profiles = names_in(&spf, false).into_iter().filter(|name| {

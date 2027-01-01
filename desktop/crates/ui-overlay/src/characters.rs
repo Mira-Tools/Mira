@@ -6,10 +6,10 @@ use qaqr_core::{
     prefs,
     view::{
         categories::tab_label,
-        character_list::{CharacterPreferences, CharacterRow, cover_initials, in_game},
+        character_list::{CharacterPreferences, CharacterRow, in_game},
     },
 };
-use qaqr_ui::{label::tooltip, prelude::*, surface::hairline};
+use qaqr_ui::{label::tooltip, looks::face, prelude::*, surface::hairline};
 use qaqr_ui_library::{
     library::{Library, LibraryEvent, LibraryExt as _, LoadState},
     overview::LibraryTools,
@@ -212,23 +212,6 @@ impl Characters {
             return self.rows.iter().map(face).collect();
         }
         library.index().search(query).into_iter().map(|index| face(&library.row(index))).collect()
-    }
-}
-
-/// A character's face, or the first letters of its name.
-pub fn face(cover: Option<&ImageSource>, name: &str, size: Pixels, corner: Pixels, tokens: &Tokens) -> Div {
-    let place = div().size(size).flex_none().rounded(corner).overflow_hidden();
-    match cover {
-        Some(cover) => place.child(Picture::source(cover).rounded(corner).focus(0.5, 0.1)),
-        None => place
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(tokens.placeholder())
-            .text_size(size * 0.34)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tokens.fg2)
-            .child(cover_initials(name)),
     }
 }
 

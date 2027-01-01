@@ -25,14 +25,16 @@ pub use crate::games::{
         keys::{
             FRAMEWORK, SpfKeyInactive, SpfKeyOwner, SpfKeyRow, SpfKeySource, SpfKeyTarget, SpfKeys, setting_label,
         },
+        looks::{Arrival, Guest, SquadState, StageCommand, StageState, VoiceState, WorldState, blocked, language_name},
         manifest::Declared,
         pipe::{
             Active, ActiveCharacter, ActiveMod, CameraBlock, CameraMode, CameraState, Component, Components, Cost, Features,
             HudState, KeyChange, LoadError, LoadErrors, MediaState, MediaTextures, MotionCommand, MotionSet, MotionSets, MotionState, Perf, Playing,
             Scene, Severity, Slot, Slots, ViewCommand, ViewState, Widget, WidgetPart,
         },
+        roster::{Known, Outfit, Performer, Roster},
         said,
-        settings::{Applied, SpfField, SpfFile, SpfProblem, SpfSettings, SpfValue},
+        settings::{Applied, SpfField, SpfFile, SpfProblem, SpfSettings, SpfValue, WearChange},
         state::{SavedMod, SavedState},
     },
 };
@@ -44,8 +46,23 @@ pub fn settings() -> SpfSettings {
 
 /// Changes settings, with or without the game. `None` goes back to SPF's own.
 pub fn set(changes: &[(SpfField, Option<SpfValue>)]) -> Result<Saved<SpfSettings>> {
-    let keys: Vec<_> = changes.iter().map(|(field, _)| field.key()).collect();
-    operation_log::run("settings:spf", json!({ "keys": keys }), || service::set(changes))
+    set_all(changes, &[])
+}
+
+/// The same with the outfits characters show.
+pub fn set_all(changes: &[(SpfField, Option<SpfValue>)], wear: &[WearChange]) -> Result<Saved<SpfSettings>> {
+    let keys = changes.iter().map(|(field, _)| field.name().to_owned());
+    let keys: Vec<_> = keys.chain(wear.iter().map(|(pawn, _)| format!("wear {pawn}"))).collect();
+    operation_log::run("settings:spf", json!({ "keys": keys }), || service::set(changes, wear))
+}
+
+/// Whether the player was told what changing the running game can mean for the account.
+pub fn looks_accepted() -> bool {
+    service::looks_accepted()
+}
+
+pub fn accept_looks() -> Result<()> {
+    operation_log::run("settings:spf-looks", (), service::accept_looks)
 }
 
 /// Whether the panel speaks the language of this program.
@@ -144,6 +161,41 @@ pub fn active() -> Result<Active> {
 
 pub fn view(command: &ViewCommand) -> Result<ViewState> {
     operation_log::run("spf:view", command, || Ok(service::pipe::view(&service::control(), command)?))
+}
+
+pub fn world() -> Result<WorldState> {
+    Ok(service::looks::world(&service::control())?)
+}
+
+pub fn voice() -> Result<VoiceState> {
+    Ok(service::roster::voice(&service::root(), &service::control())?)
+}
+
+pub fn squad() -> Result<SquadState> {
+    Ok(service::looks::squad(&service::control())?)
+}
+
+/// What the game said about its characters and voices the last time it ran.
+pub fn known() -> Known {
+    service::roster::known(&service::root())
+}
+
+/// Everybody who can be dressed or called, from the running game or as they were the last time.
+pub fn roster() -> Roster {
+    let control = service::control();
+    let is_served = control.is_running() && service::pipe::features(&control).is_ok_and(|features| features.has("stage"));
+    service::roster::read(&service::root(), &control, is_served)
+}
+
+pub fn stage(command: &StageCommand) -> Result<StageState> {
+    let run = || {
+        service::looks::stage(&service::control(), command).map_err(|error| match (command, error.remote()) {
+            (StageCommand::Call { .. }, Some("range")) => Error::msg(t!("desktop.spf.stage.full")),
+            _ => error.into(),
+        })
+    };
+    // A slider puts somebody elsewhere many times a second.
+    if matches!(command, StageCommand::State | StageCommand::Place { .. }) { run() } else { operation_log::run("spf:stage", command, run) }
 }
 
 /// The folder of the works for SPF's movements.

@@ -23,6 +23,7 @@ pub mod icon;
 pub mod keys;
 pub mod label;
 pub mod log_view;
+pub mod looks;
 pub mod menu;
 pub mod motion;
 pub mod nav;

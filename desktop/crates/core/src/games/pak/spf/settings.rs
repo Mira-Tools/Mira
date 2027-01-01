@@ -24,10 +24,24 @@ pub enum SpfFile {
     Motion,
     Media,
     Inspect,
+    World,
+    Voice,
+    Squad,
+    Stage,
 }
 
 impl SpfFile {
-    pub const ALL: [Self; 5] = [Self::Main, Self::View, Self::Motion, Self::Media, Self::Inspect];
+    pub const ALL: [Self; 9] = [
+        Self::Main,
+        Self::View,
+        Self::Motion,
+        Self::Media,
+        Self::Inspect,
+        Self::World,
+        Self::Voice,
+        Self::Squad,
+        Self::Stage,
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -36,6 +50,21 @@ impl SpfFile {
             Self::Motion => "motion.ini",
             Self::Media => "media.ini",
             Self::Inspect => "inspect.ini",
+            Self::World => "world.ini",
+            Self::Voice => "voice.ini",
+            Self::Squad => "squad.ini",
+            Self::Stage => "stage.ini",
+        }
+    }
+
+    /// The command of an SPF that reads the file, for those that came after the other features (`LOOKS_SINCE`).
+    pub const fn looks(self) -> Option<&'static str> {
+        match self {
+            Self::World => Some("world"),
+            Self::Voice => Some("voice"),
+            Self::Squad => Some("squad"),
+            Self::Stage => Some("stage"),
+            _ => None,
         }
     }
 
@@ -57,15 +86,22 @@ impl SpfFile {
 enum Kind {
     Switch(bool),
     Number { low: f64, high: f64, default: f64 },
-    /// `game`, or a number of the player's own.
-    OrGame { low: f64, high: f64 },
+    /// One of a few words, or a number of the player's own. The first word is the default.
+    OrNumber { words: &'static [&'static str], low: f64, high: f64 },
     /// The first is the default.
     Words(&'static [&'static str]),
     Text(&'static str),
     Key(&'static str),
+    /// Six digits for red, green and blue.
+    Color(&'static str),
 }
 
 const GAME: &str = "game";
+
+/// `game`, or a number.
+const fn or_game(low: f64, high: f64) -> Kind {
+    OrNumber { words: &[GAME], low, high }
+}
 
 macro_rules! fields {
     ($($(#[$note:meta])* $name:ident $file:ident $section:literal $key:literal $kind:expr;)*) => {
@@ -84,7 +120,7 @@ macro_rules! fields {
     };
 }
 
-use Kind::{Key, Number, OrGame, Switch, Text, Words};
+use Kind::{Color, Key, Number, OrNumber, Switch, Text, Words};
 
 const PICTURE: Kind = Words(&[GAME, "off"]);
 
@@ -124,9 +160,9 @@ fields! {
     Vignette View "picture" "vignette" PICTURE;
     Grain View "picture" "film_grain" PICTURE;
     Bloom View "picture" "bloom" PICTURE;
-    Sharpen View "picture" "sharpen" OrGame { low: 0., high: 3. };
-    ViewDistance View "picture" "view_distance" OrGame { low: 0.5, high: 4. };
-    FpsLimit View "picture" "fps_limit" OrGame { low: 30., high: 360. };
+    Sharpen View "picture" "sharpen" or_game(0., 3.);
+    ViewDistance View "picture" "view_distance" or_game(0.5, 4.);
+    FpsLimit View "picture" "fps_limit" or_game(30., 360.);
 
     Motion Motion "motion" "enabled" Switch(false);
     /// Empty for the folder beside SPF's.
@@ -161,6 +197,8 @@ fields! {
     MotionStopKey Motion "motion" "stop_key" Key("none");
     MotionNextKey Motion "motion" "next_key" Key("none");
     MotionPreviousKey Motion "motion" "previous_key" Key("none");
+    /// Who dances beside the player. With the guests alone one of them leads.
+    MotionCast Motion "motion" "cast" Words(&["both", "team", "guests"]);
 
     Audio Media "media" "audio" Switch(true);
     AudioVolume Media "media" "volume" Number { low: 0., high: 2., default: 0.8 };
@@ -174,6 +212,54 @@ fields! {
     PerfOverlay Inspect "perf" "overlay" Switch(false);
     PerfCorner Inspect "perf" "corner" Words(&["top_right", "top_left", "bottom_left", "bottom_right"]);
     Inspector Inspect "inspect" "enabled" Switch(false);
+
+    World World "world" "enabled" Switch(false);
+    WorldTime World "world" "time" Words(&[GAME, "dawn", "noon", "dusk", "evening", "night", "midnight"]);
+    WorldWeather World "world" "weather" Words(&[GAME, "sunny", "rainy", "after_rain", "foggy"]);
+    WorldNextTime World "world" "next_time" Key("none");
+    WorldNextWeather World "world" "next_weather" Key("none");
+    WorldKey World "world" "toggle" Key("none");
+
+    Voice Voice "voice" "enabled" Switch(false);
+    /// As the game calls it.
+    VoiceLanguage Voice "voice" "language" Text(GAME);
+    VoiceNext Voice "voice" "next_language" Key("none");
+    VoiceKey Voice "voice" "toggle" Key("none");
+
+    Squad Squad "squad" "enabled" Switch(false);
+    Outline Squad "squad" "outline" Switch(false);
+    OutlineColor Squad "squad" "outline_color" Color("ffffff");
+    OutlineWidth Squad "squad" "outline_width" Number { low: 0.5, high: 4., default: 1. };
+    Wet Squad "squad" "wet" OrNumber { words: &[GAME, "dry"], low: 0., high: 1. };
+    Light Squad "squad" "light" Switch(false);
+    LightColor Squad "squad" "light_color" Color("ffffff");
+    LightStrength Squad "squad" "light_strength" Number { low: 0., high: 4., default: 1. };
+    /// Of the squad's own effects, 1 for as they are.
+    Effects Squad "squad" "effects" Number { low: 0., high: 1., default: 1. };
+    RadialBlur Squad "squad" "radial_blur" PICTURE;
+    SquadKey Squad "squad" "toggle" Key("none");
+
+    Stage Stage "stage" "enabled" Switch(false);
+    /// Guests at the same time.
+    StageMost Stage "stage" "most" Number { low: 1., high: 8., default: 4. };
+    /// Guests leave before the game's own photo mode.
+    StageFollowPhoto Stage "stage" "follow_photo" Switch(true);
+    /// Outfits are shown on this PC.
+    Skins Stage "skins" "enabled" Switch(false);
+}
+
+/// What switches a part of the looks on. All of them change the running game, which the player is told of once.
+pub const LOOKS: [SpfField; 5] = [SpfField::World, SpfField::Voice, SpfField::Squad, SpfField::Stage, SpfField::Skins];
+
+/// Which outfit a character shows, both by the numbers of the game: a section of the stage with an entry for each.
+const WEAR: &str = "wear";
+
+/// The outfit for a character, by the key in the file. `None` takes the entry out.
+pub type WearChange = (String, Option<i64>);
+
+/// A number the game gives a character or an outfit.
+fn game_number(text: &str) -> Option<i64> {
+    text.parse().ok().filter(|number| *number > 0)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -219,13 +305,27 @@ impl SpfField {
         self.entry().2
     }
 
+    /// A name no other entry on the same page has, which is also the one of its text.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::World => "world",
+            Self::WorldKey => "world_toggle",
+            Self::Voice => "voice",
+            Self::VoiceKey => "voice_toggle",
+            Self::Squad => "squad",
+            Self::SquadKey => "squad_toggle",
+            Self::Stage => "stage",
+            Self::Skins => "skins",
+            field => field.key(),
+        }
+    }
+
     pub fn default_value(self) -> SpfValue {
         match self.entry().3 {
             Switch(on) => on.into(),
             Number { default, .. } => default.into(),
-            OrGame { .. } => GAME.into(),
-            Words(words) => words[0].into(),
-            Text(text) => text.into(),
+            OrNumber { words, .. } | Words(words) => words[0].into(),
+            Text(text) | Color(text) => text.into(),
             Key(key) => SpfKey::parse(key).into(),
         }
     }
@@ -242,6 +342,7 @@ impl SpfField {
     /// The value SPF makes of a text, or nothing when it would refuse it.
     fn parse(self, text: &str) -> Option<SpfValue> {
         let number = |low: f64, high: f64| text.parse::<f64>().ok().filter(|value| (low..=high).contains(value));
+        let word = |words: &[&str]| words.iter().find(|word| word.eq_ignore_ascii_case(text)).map(|word| (*word).into());
         match self.entry().3 {
             Switch(_) => ini::switch(text).map(SpfValue::Switch),
             // SPF brings the numbers of its own file into range.
@@ -249,10 +350,10 @@ impl SpfField {
                 text.parse::<f64>().ok().filter(|value| value.is_finite()).map(|value| value.clamp(low, high).into())
             }
             Number { low, high, .. } => number(low, high).map(SpfValue::Number),
-            OrGame { .. } if text.eq_ignore_ascii_case(GAME) => Some(GAME.into()),
-            OrGame { low, high } => number(low, high).map(SpfValue::Number),
-            Words(words) => words.iter().find(|word| word.eq_ignore_ascii_case(text)).map(|word| (*word).into()),
+            OrNumber { words, low, high } => word(words).or_else(|| number(low, high).map(SpfValue::Number)),
+            Words(words) => word(words),
             Text(_) => Some(text.into()),
+            Color(_) => is_color(text).then(|| text.to_ascii_lowercase().as_str().into()),
             Key(_) => Some(SpfKey::parse(text)).filter(|key| self.takes(key.as_ref())).map(Into::into),
         }
     }
@@ -273,16 +374,20 @@ impl SpfField {
         let fits = match (self.entry().3, value) {
             (Switch(_), SpfValue::Switch(_)) => true,
             (Key(_), SpfValue::Key(key)) => self.takes(key.as_ref()),
-            (Number { low, high, .. } | OrGame { low, high }, SpfValue::Number(number)) => (low..=high).contains(number),
-            (OrGame { .. }, SpfValue::Word(word)) => word == GAME,
-            (Words(words), SpfValue::Word(word)) => words.contains(&word.as_str()),
+            (Number { low, high, .. } | OrNumber { low, high, .. }, SpfValue::Number(number)) => (low..=high).contains(number),
+            (OrNumber { words, .. } | Words(words), SpfValue::Word(word)) => words.contains(&word.as_str()),
             (Text(_), SpfValue::Word(word)) => !word.contains(['\r', '\n', ';', '"']),
+            (Color(_), SpfValue::Word(word)) => is_color(word),
             _ => false,
         };
         // The panel could not be opened again without its key.
         let is_left_open = !(self == Self::PanelKey && *value == SpfValue::Key(None));
         (fits && is_left_open).then_some(written)
     }
+}
+
+fn is_color(text: &str) -> bool {
+    text.len() == 6 && text.bytes().all(|digit| digit.is_ascii_hexdigit())
 }
 
 /// An entry SPF cannot use. It keeps what it had, or takes its default at the next start.
@@ -295,6 +400,8 @@ pub struct SpfProblem {
     pub text: String,
     /// The entry that is wrong, which `None` as its value puts right.
     pub field: Option<SpfField>,
+    /// The same for the outfit of a character.
+    pub wear: Option<String>,
 }
 
 /// Everything that can be set, as the files have it.
@@ -302,6 +409,8 @@ pub struct SpfProblem {
 #[serde(rename_all = "camelCase", default)]
 pub struct SpfSettings {
     values: BTreeMap<SpfField, SpfValue>,
+    /// The outfits characters show instead of their own.
+    pub wear: BTreeMap<i64, i64>,
     /// Files with something in them that the manager would destroy, and why.
     protected: BTreeMap<SpfFile, String>,
     pub problems: Vec<SpfProblem>,
@@ -371,8 +480,22 @@ pub fn read(root: &Path) -> SpfSettings {
                 line: Some(entry.line + 1),
                 text: format!("{key}={}", entry.value),
                 field: Some(*field),
+                wear: None,
             }),
         }
+    }
+    for entry in files.get(&SpfFile::Stage).map(|ini| ini.section(WEAR)).unwrap_or_default() {
+        if let Some((pawn, skin)) = game_number(entry.key).zip(game_number(entry.value)) {
+            settings.wear.insert(pawn, skin);
+            continue;
+        }
+        settings.problems.push(SpfProblem {
+            file: SpfFile::Stage.name().into(),
+            line: Some(entry.line + 1),
+            text: format!("{}={}", entry.key, entry.value),
+            field: None,
+            wear: Some(entry.key.to_owned()),
+        });
     }
     settings
 }
@@ -400,23 +523,35 @@ pub(super) fn writing() -> std::sync::MutexGuard<'static, ()> {
 
 /// Writes entries. `None` goes back to SPF's own.
 pub(super) fn write(root: &Path, changes: &[(SpfField, Option<SpfValue>)]) -> Result<()> {
+    write_all(root, changes, &[])
+}
+
+/// The same with outfits of characters.
+pub(super) fn write_all(root: &Path, changes: &[(SpfField, Option<SpfValue>)], wear: &[WearChange]) -> Result<()> {
+    let invalid = || t!("desktop.spf.file.invalidValue");
     let _writing = writing();
     let mut files: BTreeMap<SpfFile, Ini> = BTreeMap::new();
-    for (field, value) in changes {
-        let (file, section, key, _) = field.entry();
+    let mut put = |(file, section): (SpfFile, &str), key: &str, text: Option<String>| -> Result<()> {
         let ini = match files.entry(file) {
             std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
             std::collections::btree_map::Entry::Vacant(place) => {
                 place.insert(file.read(root)?.unwrap_or_else(|| Ini::new(file.dialect())))
             }
         };
-        match value {
-            Some(value) => {
-                let text = field.text(value).with_context(|| t!("desktop.spf.file.invalidValue"))?;
-                ini.set(section, key, &text);
-            }
+        match text {
+            Some(text) => ini.set(section, key, &text),
             None => ini.remove(section, key),
         }
+        Ok(())
+    };
+    for (field, value) in changes {
+        let (file, section, key, _) = field.entry();
+        let text = value.as_ref().map(|value| field.text(value).with_context(invalid)).transpose()?;
+        put((file, section), key, text)?;
+    }
+    for (pawn, skin) in wear {
+        ensure!(skin.is_none_or(|skin| skin > 0 && game_number(pawn).is_some()), invalid());
+        put((SpfFile::Stage, WEAR), pawn, skin.map(|skin| skin.to_string()))?;
     }
     files.into_iter().try_for_each(|(file, ini)| ini.write(&root.join(file.name())))
 }
@@ -492,7 +627,7 @@ mod tests {
             ("spf.ini", "[UI]\nui_scale=9\nfont_size=big\n"),
         ]);
         let settings = read(folder.path());
-        let found = SpfProblem { file: "view.ini".into(), line: Some(3), text: "bloom=less".into(), field: Some(Bloom) };
+        let found = SpfProblem { file: "view.ini".into(), line: Some(3), text: "bloom=less".into(), field: Some(Bloom), wear: None };
         assert_eq!(settings.problems, [found]);
         assert_eq!((settings.word(Bloom).as_str(), settings.number(Sharpen)), ("game", Some(2.)));
         // SPF brings this one into range by itself.
@@ -504,9 +639,58 @@ mod tests {
     }
 
     #[test]
+    fn the_looks_are_switched_on_one_by_one_and_take_words_numbers_and_colours() {
+        let folder = folder(&[("squad.ini", "[squad]\nwet=Dry\noutline_color=FF8040\nlight_color=red\n")]);
+        let root = folder.path();
+        let first = read(root);
+        assert!(LOOKS.iter().all(|field| !first.is_on(*field)));
+        assert_eq!((first.word(Wet).as_str(), first.number(Wet), first.word(OutlineColor).as_str()), ("dry", None, "ff8040"));
+        assert_eq!((first.word(LightColor).as_str(), first.problems[0].field), ("ffffff", Some(LightColor)));
+        assert_eq!((first.word(VoiceLanguage).as_str(), first.number(StageMost)), ("game", Some(4.)));
+        let changes = [
+            (Squad, Some(true.into())),
+            (Wet, Some(0.35.into())),
+            (LightColor, Some("80c0ff".into())),
+            (WorldWeather, Some("after_rain".into())),
+            (VoiceLanguage, Some("English(US)".into())),
+            (MotionCast, Some("guests".into())),
+        ];
+        write(root, &changes).unwrap();
+        let text = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!(text("squad.ini"), "[squad]\nwet=0.35\noutline_color=FF8040\nlight_color=80c0ff\nenabled=on\n");
+        assert_eq!(text("voice.ini"), "[voice]\r\nlanguage=English(US)\r\n");
+        let saved = read(root);
+        assert!(saved.is_on(Squad) && !saved.is_on(Voice) && saved.problems.is_empty());
+        assert_eq!((saved.number(Wet), saved.word(MotionCast).as_str()), (Some(0.35), "guests"));
+    }
+
+    #[test]
+    fn a_character_has_an_entry_of_its_own_and_the_others_stay() {
+        let stage = "; mine\n[stage]\nmost=2\n[wear]\n; Alf\n1001=100102\n 1002 = 100201 ; Mia\nAlf=3\n[later]\nx=1\n";
+        let folder = folder(&[("stage.ini", stage)]);
+        let root = folder.path();
+        let wear = |pawn: &str, skin: Option<i64>| (pawn.to_owned(), skin);
+        let first = read(root);
+        assert_eq!(first.wear, BTreeMap::from([(1001, 100_102), (1002, 100_201)]));
+        let wrong = (first.problems[0].line, first.problems[0].text.as_str(), first.problems[0].wear.as_deref());
+        assert_eq!(wrong, (Some(8), "Alf=3", Some("Alf")));
+        let changes = [wear("1002", Some(100_202)), wear("1003", Some(100_301)), wear("Alf", None)];
+        write_all(root, &[(Skins, Some(true.into()))], &changes).unwrap();
+        write_all(root, &[], &[wear("1001", None)]).unwrap();
+        let text = fs::read_to_string(root.join("stage.ini")).unwrap();
+        let wanted = "; mine\n[stage]\nmost=2\n[wear]\n; Alf\n 1002 = 100202 ; Mia\n1003=100301\n[later]\nx=1\n\n[skins]\nenabled=on\n";
+        assert_eq!(text, wanted);
+        let saved = read(root);
+        assert!(saved.is_on(Skins) && saved.problems.is_empty() && saved.wear[&1002] == 100_202);
+        for refused in [wear("0", Some(1)), wear("Alf", Some(1)), wear("1001", Some(0))] {
+            assert!(write_all(root, &[], std::slice::from_ref(&refused)).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
     fn nothing_spf_refuses_is_written_and_a_broken_file_stays() {
         let folder = folder(&[]);
-        let refused: [(SpfField, SpfValue); 10] = [
+        let refused: [(SpfField, SpfValue); 14] = [
             (Sharpen, 3.5.into()),
             (FpsLimit, 10.0.into()),
             (FpsLimit, "off".into()),
@@ -517,6 +701,10 @@ mod tests {
             (AudioVolume, f64::NAN.into()),
             (Lod0, "all".into()),
             (HudKey, SpfKey::parse("PAD_LB+PAD_UP").into()),
+            (OutlineColor, "#ffffff".into()),
+            (Wet, "wet".into()),
+            (WorldTime, "morning".into()),
+            (StageMost, 9.0.into()),
         ];
         for (field, value) in refused {
             assert!(write(folder.path(), &[(field, Some(value.clone()))]).is_err(), "{field:?} {value:?}");

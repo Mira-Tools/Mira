@@ -1,23 +1,25 @@
-//! SPF of Silver Palace while playing: the camera and the picture, movements, and how it runs. The three pages share one
-//! connection, which asks the game only while one of them is open.
+//! SPF of Silver Palace while playing: the camera and the picture, movements, the stage, and how it runs. The pages share
+//! one connection, which asks the game only while one of them is open.
 
 mod camera;
 mod diagnostics;
 mod motion;
+mod stage;
 
 use std::{rc::Rc, time::Duration};
 
 use qaqr_core::{
     api::spf::{
-        self, Applied, CameraField, CameraSettings, CameraValue, ControlStatus, Features, LoadErrors, MotionCommand, MotionSets,
-        MotionState, Perf, Playing, Saved, SpfField, SpfSettings, SpfValue, ViewCommand, ViewState,
+        self, Applied, CameraField, CameraSettings, CameraValue, ControlStatus, Features, LoadErrors, MotionCommand,
+        MotionSets, MotionState, Perf, Playing, Roster, Saved, SpfField, SpfSettings, SpfValue, StageCommand, StageState,
+        ViewCommand, ViewState, WearChange, WorldState,
     },
     error::Result,
     task,
 };
-use qaqr_ui::prelude::*;
+use qaqr_ui::{placing::PlaceEvent, prelude::*};
 
-pub use self::{camera::CameraPage, diagnostics::DiagnosticsPage, motion::MotionPage};
+pub use self::{camera::CameraPage, diagnostics::DiagnosticsPage, motion::MotionPage, stage::StagePage};
 use crate::{say, state::OverlayState, view::Page};
 
 const LOOK: Duration = Duration::from_secs(1);
@@ -46,6 +48,10 @@ struct Answer {
     link: Link,
     view: Option<ViewState>,
     motion: Option<MotionState>,
+    world: Option<WorldState>,
+    stage: Option<StageState>,
+    player: Option<String>,
+    settings: Option<SpfSettings>,
     perf: Option<Perf>,
 }
 
@@ -63,6 +69,14 @@ fn ask(page: Page) -> Answer {
             }
             if page == Page::Motion && has("motion") {
                 answer.motion = spf::motion(&MotionCommand::State).ok();
+            }
+            if page == Page::Stage {
+                answer.world = has("world").then(|| spf::world().ok()).flatten();
+                answer.stage = has("stage").then(|| spf::stage(&StageCommand::State).ok()).flatten();
+                let player = || Some(spf::active().ok()?.player?.code);
+                answer.player = has("active").then(player).flatten();
+                // Keys in the game change the files, too.
+                answer.settings = Some(spf::settings());
             }
             if page == Page::Diagnostics && has("perf") {
                 answer.perf = spf::perf().ok();
@@ -82,6 +96,15 @@ pub struct Spf {
     view: Option<ViewState>,
     motion: Option<MotionState>,
     sets: Option<Rc<MotionSets>>,
+    world: Option<WorldState>,
+    stage: Option<StageState>,
+    /// Whom the player moves, by the name in resource paths.
+    player: Option<String>,
+    roster: Option<Rc<Roster>>,
+    /// The generation the characters were read with, or that there was no game.
+    roster_of: Option<Option<u32>>,
+    /// The player knows what the looks can mean for the account.
+    looks_accepted: bool,
     perf: Option<Rc<Perf>>,
     errors: Option<Rc<LoadErrors>>,
     /// The Mods of this generation were asked about.
@@ -119,6 +142,12 @@ impl Spf {
             view: None,
             motion: None,
             sets: None,
+            world: None,
+            stage: None,
+            player: None,
+            roster: None,
+            roster_of: None,
+            looks_accepted: false,
             perf: None,
             errors: None,
             asked: None,
@@ -132,9 +161,10 @@ impl Spf {
     /// Reads the settings and the works again: a page was opened.
     pub fn read(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let read = task::attempt(|| Ok((spf::settings(), spf::camera()))).await;
+            let read = task::attempt(|| Ok((spf::settings(), spf::camera(), spf::looks_accepted()))).await;
             let _ = this.update(cx, |this, cx| {
-                if let Ok((settings, camera)) = read {
+                if let Ok((settings, camera, accepted)) = read {
+                    this.looks_accepted = accepted;
                     this.settings = Some(Rc::new(settings));
                     this.camera = Some(Rc::new(camera));
                 }
@@ -143,6 +173,25 @@ impl Spf {
         })
         .detach();
         self.read_sets(cx);
+    }
+
+    fn read_roster(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let roster = task::attempt(|| Ok(spf::roster())).await;
+            let scanning = this.update(cx, |this, cx| {
+                if let Ok(roster) = roster {
+                    this.roster = Some(Rc::new(roster));
+                }
+                cx.notify();
+                this.state.read(cx).open_page() == Some(Page::Stage) && this.roster.as_ref().is_some_and(|roster| roster.scanning)
+            });
+            // The game still looks for its characters.
+            if scanning.unwrap_or(false) {
+                cx.background_executor().timer(LOOK).await;
+                let _ = this.update(cx, |this, cx| this.read_roster(cx));
+            }
+        })
+        .detach();
     }
 
     fn read_sets(&mut self, cx: &mut Context<Self>) {
@@ -166,7 +215,7 @@ impl Spf {
 
     /// Returns whether something moves on the page.
     fn receive(&mut self, answer: Answer, revision: u64, cx: &mut Context<Self>) -> bool {
-        let Answer { link, view, motion, perf } = answer;
+        let Answer { link, view, motion, world, stage, player, settings, perf } = answer;
         let generation = match &link {
             Link::Live(live) => live.0.generation,
             _ => None,
@@ -179,10 +228,19 @@ impl Spf {
             self.read_errors(cx);
             self.read_sets(cx);
         }
+        if self.state.read(cx).open_page() == Some(Page::Stage) && self.roster_of != Some(generation) {
+            self.roster_of = Some(generation);
+            self.read_roster(cx);
+        }
         if revision == self.revision {
             self.view = view;
             self.motion = motion;
+            self.stage = stage;
+            if let Some(settings) = settings {
+                self.settings = Some(Rc::new(settings));
+            }
         }
+        (self.world, self.player) = (world, player);
         self.perf = perf.map(Rc::new);
         cx.notify();
         let flies = self.view.as_ref().is_some_and(|view| view.camera.on);
@@ -252,6 +310,33 @@ impl Spf {
         .detach();
     }
 
+    fn command_stage(&mut self, command: StageCommand, window: &mut Window, cx: &mut Context<Self>) {
+        self.revision += 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = task::attempt(move || spf::stage(&command)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.revision += 1;
+                match answer {
+                    Ok(stage) => this.stage = Some(stage),
+                    Err(error) => say::failed(&error, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A guest stands elsewhere. An answer from before it does not turn it back.
+    fn placed(&mut self, event: &PlaceEvent) {
+        self.revision += 1;
+        let (PlaceEvent::Placed(places), Some(stage)) = (event, &mut self.stage) else { return };
+        for guest in &mut stage.guests {
+            if let Some(placed) = places.iter().find(|placed| placed.dancer == guest.id) {
+                guest.put(placed.spot);
+            }
+        }
+    }
+
     /// What one sees in the game needs no message; what SPF refuses does.
     fn told(applied: &Applied, window: &mut Window, cx: &mut App) {
         if let Some(problem) = applied.errors.first() {
@@ -270,9 +355,11 @@ impl Spf {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.revision += 1;
         cx.spawn_in(window, async move |this, cx| {
             let answer = task::attempt(work).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.revision += 1;
                 match answer {
                     Ok(saved) => {
                         keep(this, saved.settings);
@@ -295,6 +382,18 @@ impl Spf {
         self.save(move || spf::set(&[change]), |this, settings| this.settings = Some(Rc::new(settings)), window, cx);
     }
 
+    /// Dresses a character.
+    fn wear(&mut self, change: WearChange, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(move || spf::set_all(&[], &[change]), |this, settings| this.settings = Some(Rc::new(settings)), window, cx);
+    }
+
+    /// Switches a part of the looks on, for a player who was just told what that can mean.
+    fn accept(&mut self, field: SpfField, window: &mut Window, cx: &mut Context<Self>) {
+        self.looks_accepted = true;
+        let work = move || spf::accept_looks().and_then(|()| spf::set(&[(field, Some(true.into()))]));
+        self.save(work, |this, settings| this.settings = Some(Rc::new(settings)), window, cx);
+    }
+
     fn set_camera(&mut self, field: CameraField, value: impl Into<CameraValue>, window: &mut Window, cx: &mut Context<Self>) {
         let change = (field, value.into());
         self.save(move || spf::set_camera(&[change]), |this, camera| this.camera = Some(Rc::new(camera)), window, cx);
@@ -305,8 +404,8 @@ impl Spf {
 fn switch(spf: &Entity<Spf>, field: SpfField, label: String, settings: &SpfSettings) -> SettingRow {
     let locked = settings.protected(field.file()).is_some();
     let spf = spf.clone();
-    SettingRow::new(field.key(), label).disabled(locked).control(
-        Switch::new(field.key(), settings.is_on(field))
+    SettingRow::new(field.name(), label).disabled(locked).control(
+        Switch::new(field.name(), settings.is_on(field))
             .disabled(locked)
             .on_change(move |on: &bool, window, cx| spf.update(cx, |spf, cx| spf.set(field, *on, window, cx))),
     )

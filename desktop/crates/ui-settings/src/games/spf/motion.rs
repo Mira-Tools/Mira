@@ -25,6 +25,7 @@ const LOOK: Duration = Duration::from_millis(500);
 const COMMAND: &str = "motion";
 /// Where the face gets its expressions from.
 const EXPRESSIONS: [&str; 4] = ["auto", "morphs", "bones", "off"];
+const CASTS: [&str; 3] = ["both", "team", "guests"];
 const SPEEDS: [f64; 5] = [0.5, 0.75, 1., 1.25, 1.5];
 
 pub struct MotionPage {
@@ -280,12 +281,18 @@ impl MotionPage {
                 let _ = spf.update(cx, |spf, cx| spf.set(SpfField::MotionDancers, count, cx));
             });
         let dancers = SettingRow::new("dancers", text("motion.dancers")).description(text("motion.dancersHint")).control(dancers);
+        // An SPF without a stage refuses the whole file for it.
+        let spf = self.spf.read(cx);
+        let has_stage = spf.held(cx).is_some_and(|held| !held.status.old_looks) && spf.live().is_none_or(|live| live.features.has("stage"));
+        let casts = CASTS.map(|word| (word, text(&format!("motion.casts.{word}"))));
+        let cast = (has_stage || settings.saved(SpfField::MotionCast).is_some()).then(|| rows.choice(SpfField::MotionCast, &casts));
         SettingGroup::new(text("motion.settings"))
             .child(rows.switch(SpfField::MotionMusic))
             .when(music, |group| group.child(rows.percent(SpfField::MotionVolume, [0., 1., 0.05])))
             .child(rows.switch(SpfField::MotionCamera))
             .child(rows.switch(SpfField::MotionLoop))
             .child(dancers)
+            .children(cast)
             .child(rows.switch(SpfField::MotionCloth))
             .child(rows.switch(SpfField::MotionStopOnMove))
             .child(rows.switch(SpfField::MotionStopInFight))

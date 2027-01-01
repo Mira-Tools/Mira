@@ -39,6 +39,8 @@ enum Axis {
 
 impl Axis {
     const ALL: [Self; 4] = [Self::Side, Self::Forward, Self::Up, Self::Turn];
+    /// For somebody whom the game keeps on the ground.
+    const FLAT: [Self; 3] = [Self::Side, Self::Forward, Self::Turn];
 
     /// The name of its text.
     const fn name(self) -> &'static str {
@@ -108,6 +110,8 @@ pub struct PlacePanel {
     hint: String,
     /// It stands on a page of settings.
     rows: bool,
+    /// The page says who is moved, and there is no stage and no height.
+    single: bool,
     /// Who the sliders are about.
     dancer: u32,
     /// The place chosen last, until the runtime has it.
@@ -120,7 +124,7 @@ impl EventEmitter<PlaceEvent> for PlacePanel {}
 impl PlacePanel {
     pub fn new(commands: PlaceCommands) -> Self {
         let hint = text("hint");
-        Self { commands, standing: Standing::default(), hint, rows: false, dancer: STAGE, spot: None, sending: false }
+        Self { commands, standing: Standing::default(), hint, rows: false, single: false, dancer: STAGE, spot: None, sending: false }
     }
 
     /// Lays it out as rows of settings, with another explanation.
@@ -129,8 +133,19 @@ impl PlacePanel {
         self
     }
 
+    /// Only the sliders, for the one dancer it is told of.
+    pub fn single(mut self) -> Self {
+        self.single = true;
+        self
+    }
+
     pub fn show(&mut self, standing: Standing, cx: &mut Context<Self>) {
         if self.standing != standing {
+            if let (true, Some((dancer, _))) = (self.single, standing.dancers.first())
+                && *dancer != self.dancer
+            {
+                (self.dancer, self.spot) = (*dancer, None);
+            }
             self.standing = standing;
             cx.notify();
         }
@@ -227,6 +242,11 @@ impl Render for PlacePanel {
         let chosen = if everybody.iter().any(|(number, _)| *number == self.dancer) { self.dancer } else { STAGE };
         let own = self.place(chosen);
         let spot = self.spot.filter(|_| chosen == self.dancer).or(own).unwrap_or_default();
+        let fill = || div().flex_1().min_w_0();
+        if self.single {
+            let sliders = Axis::FLAT.map(|axis| line(text(axis.name())).child(fill().child(self.slider(axis, chosen, spot, cx))));
+            return div().flex().flex_col().gap(px(2.)).children(sliders).into_any_element();
+        }
         let who = everybody.into_iter().fold(Select::new("dancer", chosen), |who, (number, name)| who.option(number, name));
         let who = who.on_change(cx.listener(|panel, dancer: &u32, _, cx| {
             (panel.dancer, panel.spot) = (*dancer, None);
@@ -247,11 +267,10 @@ impl Render for PlacePanel {
                 SettingRow::new(axis.name(), text(axis.name())).control(div().w(px(280.)).child(slider.field()))
             });
             let who = SettingRow::new("who", text("who")).control(back).control(who.width(px(200.)));
-            return group.child(who).children(sliders);
+            return group.child(who).children(sliders).into_any_element();
         }
-        let fill = || div().flex_1().min_w_0();
         let who = line(text("who")).child(fill().child(who.wide())).child(back);
         let sliders = sliders.map(|(axis, slider)| line(text(axis.name())).child(fill().child(slider)));
-        group.child(div().pt(px(6.)).flex().flex_col().gap(px(2.)).child(who).children(sliders))
+        group.child(div().pt(px(6.)).flex().flex_col().gap(px(2.)).child(who).children(sliders)).into_any_element()
     }
 }

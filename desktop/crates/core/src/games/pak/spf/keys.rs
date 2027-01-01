@@ -28,6 +28,8 @@ pub enum SpfKeySource {
     Framework,
     Camera,
     Motion,
+    /// The weather and the look of the squad.
+    Looks,
     Mod,
 }
 
@@ -138,6 +140,14 @@ impl SpfKeys {
 pub const FRAMEWORK: [SpfField; 4] = [SpfField::PanelKey, SpfField::AsiPanelKey, SpfField::ReloadKey, SpfField::PauseKey];
 const MOTION: [SpfField; 4] =
     [SpfField::MotionPlayKey, SpfField::MotionStopKey, SpfField::MotionNextKey, SpfField::MotionPreviousKey];
+const LOOKS: [SpfField; 6] = [
+    SpfField::WorldNextTime,
+    SpfField::WorldNextWeather,
+    SpfField::WorldKey,
+    SpfField::VoiceNext,
+    SpfField::VoiceKey,
+    SpfField::SquadKey,
+];
 
 struct ModKey {
     binding: String,
@@ -205,12 +215,12 @@ fn from_game(live: LiveKeys, title: &dyn Fn(&Path, &str) -> String) -> Vec<ModKe
 }
 
 fn setting_id(field: SpfField) -> String {
-    format!("setting:{}", field.key())
+    format!("setting:{}", field.name())
 }
 
 /// The name of a key of SPF's own.
 pub fn setting_label(field: SpfField) -> String {
-    t!(format!("desktop.spf.keys.actions.{}", field.key()))
+    t!(format!("desktop.spf.keys.actions.{}", field.name()))
 }
 
 fn own_rows(settings: &SpfSettings, camera: &CameraKeys) -> Vec<SpfKeyRow> {
@@ -256,6 +266,16 @@ fn own_rows(settings: &SpfSettings, camera: &CameraKeys) -> Vec<SpfKeyRow> {
     rows.extend(known.map(|(action, key)| action_row(action, &key.key, key.active)));
     let off = (!settings.is_on(SpfField::Motion)).then_some(SpfKeyInactive::MotionOff);
     rows.extend(MOTION.map(|field| setting(SpfKeySource::Motion, field, off)));
+    rows.extend(LOOKS.map(|field| {
+        let whole = match field {
+            SpfField::WorldNextTime | SpfField::WorldNextWeather => Some(SpfField::World),
+            SpfField::VoiceNext => Some(SpfField::Voice),
+            // The others switch the whole thing on.
+            _ => None,
+        };
+        let off = whole.is_some_and(|whole| !settings.is_on(whole));
+        setting(SpfKeySource::Looks, field, off.then_some(SpfKeyInactive::GroupOff))
+    }));
     rows
 }
 
@@ -337,7 +357,7 @@ fn build(settings: &SpfSettings, camera: &CameraKeys, mods: Vec<ModKeys>, live: 
     let mut rows = own_rows(settings, camera);
     rows.extend(mod_rows(mods, menu_only));
     find_conflicts(&mut rows);
-    let files = [SpfFile::Main, SpfFile::View, SpfFile::Motion];
+    let files = [SpfFile::Main, SpfFile::View, SpfFile::Motion, SpfFile::World, SpfFile::Voice, SpfFile::Squad];
     let protected = files.into_iter().filter_map(|file| Some((file, settings.protected(file)?.to_owned())));
     let mut protected: Vec<_> = protected.collect();
     if camera.read_only && protected.iter().all(|(file, _)| *file != SpfFile::View) {
@@ -412,7 +432,7 @@ pub fn change(root: &Path, control: &Control, target: &SpfKeyTarget, change: &Ke
             ensure!(field.is_key(), t!("desktop.spf.file.invalidValue"));
             if let KeyChange::Set(key) = change {
                 let settings = settings::read(root);
-                let others = FRAMEWORK.into_iter().chain([SpfField::HudKey]).chain(MOTION).filter(|other| other != field);
+                let others = FRAMEWORK.into_iter().chain([SpfField::HudKey]).chain(MOTION).chain(LOOKS).filter(|other| other != field);
                 let taken = others.into_iter().find(|other| settings.key(*other).as_ref() == Some(key));
                 if let Some(other) = taken {
                     bail!(t!("desktop.spf.keys.taken", name = setting_label(other)));
@@ -539,6 +559,8 @@ mod tests {
         assert_eq!(row(&keys, "camera:toggle").taken_by.as_deref(), Some("mod:hat:keyview"));
         assert!(!row(&keys, "camera:forward").is_in_conflict());
         assert_eq!(row(&keys, "camera:path_add").inactive, Some(SpfKeyInactive::GroupOff));
+        assert_eq!(row(&keys, "setting:next_time").inactive, Some(SpfKeyInactive::GroupOff));
+        assert_eq!(row(&keys, "setting:world_toggle").inactive, None);
         assert_eq!(keys.conflicts(), 5);
         // In flight this is the camera's, and the panel's otherwise.
         write(&root, "view.ini", "[camera]\npath=on\n");
@@ -575,6 +597,7 @@ mod tests {
             (SpfKeyTarget::Setting(SpfField::HudKey), to("W")),
             (SpfKeyTarget::Camera(CameraAction::Forward), to("S")),
             (SpfKeyTarget::Setting(SpfField::Bloom), to("F1")),
+            (SpfKeyTarget::Setting(SpfField::SquadKey), to("F9")),
         ] {
             assert!(change(&root, &control, &target, &change_to).is_err(), "{target:?}");
         }
