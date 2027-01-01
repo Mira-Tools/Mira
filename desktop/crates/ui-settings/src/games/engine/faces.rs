@@ -135,7 +135,7 @@ impl FacesPart {
         }
         self.engine.update(cx, |engine, cx| {
             let work = move |game_id: &str| engine::set_expression(game_id, &face, &expression, &keys);
-            let done = move |applied: engine::Applied, _: &mut Context<Engine>| {
+            let done = move |applied: engine::Applied, _: &mut App| {
                 Some(if applied.note.is_some() { told(&applied) } else { Toast::new(said).success() })
             };
             engine.run(work, done, cx);

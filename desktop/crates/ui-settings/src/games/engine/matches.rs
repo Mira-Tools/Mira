@@ -130,9 +130,14 @@ impl MatchesPage {
     fn forget(&mut self, cx: &mut Context<Self>) {
         let page = cx.weak_entity();
         self.engine.update(cx, |engine, cx| {
-            let done = move |(), cx: &mut Context<Engine>| {
-                let _ = page.update(cx, |page, cx| page.look_for_record(cx));
-                Some(Toast::new(text("matches.forgotten")).success())
+            let said = if engine.is_running() { "matches.forgottenNow" } else { "matches.forgotten" };
+            let done = move |(), cx: &mut App| {
+                let _ = page.update(cx, |page, cx| {
+                    page.look_for_record(cx);
+                    // The running game looks again from here on.
+                    page.asked = None;
+                });
+                Some(Toast::new(text(said)).success())
             };
             engine.run(engine::forget_matches, done, cx);
         });

@@ -212,27 +212,26 @@ impl Engine {
         send(self, [(field, Some(value.into()))], cx);
     }
 
-    /// Runs what is no plain setting, says how it went and reads everything again.
+    /// Runs what is no plain setting, says how it went and reads everything again. `said` may use this entity.
     pub fn run<T: Send + 'static>(
         &mut self,
         work: impl FnOnce(&str) -> Result<T> + Send + 'static,
-        said: impl FnOnce(T, &mut Context<Self>) -> Option<Toast> + 'static,
+        said: impl FnOnce(T, &mut App) -> Option<Toast> + 'static,
         cx: &mut Context<Self>,
     ) {
         let game_id = self.game_id.clone();
         cx.spawn(async move |this, cx| {
             let answer = task::attempt(move || work(&game_id)).await;
-            let _ = this.update(cx, |this, cx| {
-                match answer {
-                    Ok(answer) => {
-                        if let Some(toast) = said(answer, cx) {
-                            toast.key(SAVED).show(cx);
-                        }
-                    }
-                    Err(error) => Toast::error(&error).key(SAVED).show(cx),
+            cx.update(|cx| {
+                let toast = match answer {
+                    Ok(answer) => said(answer, cx),
+                    Err(error) => Some(Toast::error(&error)),
+                };
+                if let Some(toast) = toast {
+                    toast.key(SAVED).show(cx);
                 }
-                this.refresh(cx);
             });
+            let _ = this.update(cx, |this, cx| this.refresh(cx));
         })
         .detach();
     }

@@ -2655,6 +2655,8 @@
       "forgetRunning": "请先关闭游戏，再重新识别",
       "forgotten": "已清除，下次进入游戏时重新检查",
       "forgetNothing": "还没有适配结果",
+      "forgetNow": "清除之前的适配结果，马上重新检查",
+      "forgottenNow": "已清除，正在重新检查",
       "bones": "骨骼核对",
       "bonesGood": "比对了 {{compared}} 个没有变化的模型，{{agree}} 个骨骼数一致，可以放心用来判断变过的模型",
       "bonesWaiting": "正在收集样本（{{compared}}/3），多换几个用了 Mod 的角色就好",

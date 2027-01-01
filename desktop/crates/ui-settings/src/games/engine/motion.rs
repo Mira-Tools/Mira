@@ -226,7 +226,7 @@ impl MotionPage {
     ) {
         let page = cx.weak_entity();
         self.engine.update(cx, |engine, cx| {
-            let done = move |applied: Applied, cx: &mut Context<Engine>| {
+            let done = move |applied: Applied, cx: &mut App| {
                 let _ = page.update(cx, |page, cx| page.read(cx));
                 Some(match applied.note {
                     Some(_) => told(&applied),
@@ -240,7 +240,7 @@ impl MotionPage {
     fn import(&mut self, pick: fn(&str) -> Result<Option<Saved<Imported>>>, cx: &mut Context<Self>) {
         let page = cx.weak_entity();
         self.engine.update(cx, |engine, cx| {
-            let done = move |imported: Option<Saved<Imported>>, cx: &mut Context<Engine>| {
+            let done = move |imported: Option<Saved<Imported>>, cx: &mut App| {
                 let imported = imported?.settings;
                 let _ = page.update(cx, |page, cx| page.read(cx));
                 let toast = Toast::new(t!("desktop.engine.works.imported", count = imported.works.len())).success();
