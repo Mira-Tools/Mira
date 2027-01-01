@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 
 use super::{
     appearance::{ScanOptions, ScanStats},
-    deployment::threads,
     files::{self, Listing},
     filing,
+    plan::threads,
     stat::{self, Kind},
 };
 use crate::{
@@ -116,16 +116,37 @@ fn load(lane: Lane, requests: &[Request], all: bool) -> HashMap<String, Saved> {
     })
 }
 
-/// What the answer for a folder depends on beside its files.
-fn signature(request: &Request) -> Result<String> {
-    let owner = store::owner(&request.directory);
-    let mut digest = Sha256::new();
-    digest.update(&request.variant);
-    for field in FIELDS {
-        digest.update("\0");
-        digest.update(store::text(&owner, field)?.unwrap_or_default());
+/// What the database says about many Mods, read field by field instead of Mod by Mod.
+struct Metadata(Option<[HashMap<String, String>; FIELDS.len()]>);
+
+impl Metadata {
+    fn read(requests: usize) -> Result<Self> {
+        const FEW: usize = 64;
+        if requests <= FEW {
+            return Ok(Self(None));
+        }
+        let all: Vec<_> = FIELDS.iter().map(|field| filing::all_values(field)).collect::<Result<_>>()?;
+        Ok(Self(all.try_into().ok()))
     }
-    Ok(files::hexadecimal(&digest.finalize()))
+
+    fn text(&self, owner: &str, at: usize) -> Result<Option<String>> {
+        match &self.0 {
+            Some(all) => Ok(all[at].get(owner).cloned()),
+            None => store::text(owner, FIELDS[at]),
+        }
+    }
+
+    /// What the answer for a folder depends on beside its files.
+    fn signature(&self, request: &Request) -> Result<String> {
+        let owner = store::owner(&request.directory);
+        let mut digest = Sha256::new();
+        digest.update(&request.variant);
+        for at in 0..FIELDS.len() {
+            digest.update("\0");
+            digest.update(self.text(&owner, at)?.unwrap_or_default());
+        }
+        Ok(files::hexadecimal(&digest.finalize()))
+    }
 }
 
 /// The state of the watched folders and files. A folder changes when an entry appears, disappears
@@ -183,17 +204,25 @@ pub fn batch<T: Serialize + DeserializeOwned + Send>(
     is_usable: impl Fn(&T) -> bool + Sync,
 ) -> Batch<T> {
     let saved = load(lane, requests, options.library.is_some());
+    // A quick answer is checked right after it, so nothing but the folder's name has to fit.
+    let metadata = if options.fast { Ok(Metadata(None)) } else { Metadata::read(requests.len()) };
     let answer = |at: usize| {
         let request = &requests[at];
         let directory = request.directory.as_path();
-        let signature = signature(request).ok();
+        let kept = saved.get(&*directory.to_string_lossy());
+        if options.fast
+            && let Some(value) = kept.and_then(|row| serde_json::from_str(&row.result).ok()).filter(&is_usable)
+        {
+            return Answer::Saved(value);
+        }
+        let signature = metadata.as_ref().ok().and_then(|metadata| metadata.signature(request).ok());
         let take = || {
-            let row = saved.get(&*directory.to_string_lossy())?;
+            let row = kept?;
             if signature.as_ref() != Some(&row.signature) || digest(&row.watched, &row.result) != row.digest {
                 return None;
             }
             let watched: Vec<String> = serde_json::from_str(&row.watched).ok()?;
-            if !options.fast && stamp(directory, &watched).as_ref() != Some(&row.stamp) {
+            if stamp(directory, &watched).as_ref() != Some(&row.stamp) {
                 return None;
             }
             serde_json::from_str(&row.result).ok().filter(&is_usable)

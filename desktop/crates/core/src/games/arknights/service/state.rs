@@ -1,4 +1,4 @@
-//! Who works on the library or the loader, and what the last deployment came to.
+//! Who works on the library or the loader, and what is known about the enabled Mods.
 
 use std::{
     collections::HashSet,
@@ -7,30 +7,30 @@ use std::{
     time::Instant,
 };
 
-use super::{SyncState, deploying::LastReports};
+use super::enabled::Known;
 use crate::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Holder {
     #[default]
     Nobody,
-    /// Something the user asked for. Another request is refused meanwhile.
+    /// A launch, a conversion, or another thing that takes its time. Whatever cannot wait for it
+    /// is refused.
     Operation,
-    /// The manager following changes to files. It is short: requests wait for it.
-    Upkeep,
+    /// Folders are renamed for a switch, or the manager follows changes made in Explorer. It is
+    /// short: everyone waits for it.
+    Moment,
 }
 
 #[derive(Default)]
 pub(super) struct State {
     holder: Holder,
-    /// The thread that follows changes, which must not wait for itself.
-    follower: Option<ThreadId>,
-    /// Files changed during an operation. They are deployed when it ends.
-    pub pending: bool,
-    pub sync: Option<SyncState>,
-    /// What the last deployment was made of.
-    pub signature: String,
-    pub reports: Option<LastReports>,
+    /// The thread of a [`Holder::Moment`], which must not wait for itself.
+    own: Option<ThreadId>,
+    /// Ends the build that takes in enlarged pictures. Nobody asked for it, so a switch goes first.
+    pub refresh: Option<CancelToken>,
+    /// What was read of the enabled Mods. Nothing after files were changed outside.
+    pub known: Option<Known>,
     /// Libraries that have a folder for every operator.
     pub initialized: HashSet<PathBuf>,
     /// An older library is being brought over. Everything else is refused.
@@ -66,15 +66,15 @@ pub(super) fn is_busy() -> bool {
 pub(super) struct Busy(());
 
 impl Busy {
-    fn take(holder: Holder) -> Option<Self> {
+    fn take(holder: Holder, ready: impl Fn(&State) -> bool) -> Option<Self> {
         let own = thread::current().id();
         when(
-            |state| state.holder != Holder::Upkeep || state.follower == Some(own),
+            |state| ready(state) || state.own == Some(own),
             |state| {
                 let free = state.holder == Holder::Nobody && !state.bringing;
                 if free {
                     state.holder = holder;
-                    state.follower = (holder == Holder::Upkeep).then_some(own);
+                    state.own = (holder == Holder::Moment).then_some(own);
                 }
                 // Not `then_some`: one that is made is also dropped, which takes the lock again.
                 free.then(|| Self(()))
@@ -84,25 +84,42 @@ impl Busy {
 
     /// Fails at once while another operation is going on.
     pub fn operation() -> Result<Self> {
-        Self::take(Holder::Operation).with_context(|| t!("arknights.errors.busy"))
+        Self::take(Holder::Operation, |state| state.holder != Holder::Moment)
+            .with_context(|| t!("arknights.errors.busy"))
+    }
+
+    /// Like [`Self::operation`], but waits for the build that takes in enlarged pictures. It is
+    /// nearly done, and stopping it would cost the start more.
+    pub fn launch() -> Result<Self> {
+        let refreshing = with(|state| state.refresh.is_some());
+        Self::take(Holder::Operation, |state| {
+            state.holder == Holder::Nobody || (state.holder == Holder::Operation && !refreshing)
+        })
+        .with_context(|| t!("arknights.errors.busy"))
+    }
+
+    /// Waits for its turn, also for the end of a launch.
+    pub fn turn() -> Result<Self> {
+        if let Some(refresh) = with(|state| state.refresh.take()) {
+            refresh.cancel();
+        }
+        Self::take(Holder::Moment, |state| state.holder == Holder::Nobody && !state.bringing)
+            .with_context(|| t!("arknights.errors.busy"))
     }
 
     /// Nothing while an operation is going on.
     pub fn upkeep() -> Option<Self> {
-        Self::take(Holder::Upkeep)
+        Self::take(Holder::Moment, |state| state.holder != Holder::Moment)
     }
 }
 
 impl Drop for Busy {
     fn drop(&mut self) {
-        let pending = with(|state| {
+        with(|state| {
             state.holder = Holder::Nobody;
-            std::mem::take(&mut state.pending)
+            state.own = None;
         });
         CHANGED.notify_all();
-        if pending && !thread::panicking() {
-            super::on_mods_changed(super::GAME);
-        }
     }
 }
 
@@ -125,13 +142,10 @@ pub(super) fn wait_for_operations() {
 pub(super) fn stop_bringing(error: Option<&Error>) {
     with(|state| {
         state.bringing = false;
-        state.signature.clear();
-        state.reports = None;
+        state.known = None;
         if let Some(error) = error {
             state.bring_error = error.to_string();
             state.bring_failed = Some(Instant::now());
-            let error = t!("arknights.errors.layout", error = error);
-            state.sync = Some(SyncState { error: Some(error), ..SyncState::default() });
         }
     });
     CHANGED.notify_all();

@@ -1,6 +1,9 @@
 //! The in-game window: the key that opens it and what it does in the game.
 
-use qaqr_core::api::overlay::{self, HotkeyState, OverlaySettings, OverlaySettingsUpdate};
+use qaqr_core::{
+    api::overlay::{self, HotkeyState, OverlaySettings, OverlaySettingsUpdate},
+    games::definitions::ARKNIGHTS,
+};
 use qaqr_ui::prelude::*;
 
 use crate::{
@@ -31,6 +34,15 @@ const CHOICES: [Choice; 3] = [
         |on| OverlaySettingsUpdate { clickable_hotkeys_enabled: Some(on), ..Default::default() },
     ),
 ];
+
+/// What a game's loader has no use for is not offered for it. Arknights reads no keys.
+fn choices(cx: &App) -> Vec<Choice> {
+    if !cx.session().read(cx).is_game(ARKNIGHTS) {
+        return CHOICES.to_vec();
+    }
+    let preset = CHOICES.into_iter().filter(|choice| choice.0 == "settings.overlay.reloadAfterPreset");
+    preset.map(|choice| ("desktop.ark.overlay.presetNow", "desktop.ark.overlay.presetNowHint", choice.2, choice.3)).collect()
+}
 
 #[derive(Default)]
 pub struct OverlayPage {
@@ -116,10 +128,9 @@ impl Render for OverlayPage {
             .child(match settings {
                 None => self.settings.placeholder(handler(cx, |page, _, cx| page.read(cx))),
                 Some(settings) => SettingGroup::new(t!("desktop.settings.overlayActions"))
-                    .children(CHOICES.iter().map(|(title, hint, read, write)| {
-                        let write = *write;
-                        SettingRow::new(*title, t!(title)).description(t!(hint)).control(
-                            Switch::new(SharedString::from(*title), read(settings))
+                    .children(choices(cx).into_iter().map(|(title, hint, read, write)| {
+                        SettingRow::new(title, t!(title)).description(t!(hint)).control(
+                            Switch::new(SharedString::from(title), read(settings))
                                 .on_change(cx.listener(move |page, on: &bool, _, cx| page.set(write(*on), cx))),
                         )
                     }))

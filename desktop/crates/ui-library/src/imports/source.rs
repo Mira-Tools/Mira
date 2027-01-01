@@ -26,6 +26,8 @@ impl ImportSheet {
                 crate::overview::perform(move || files::open_url(address).map(|()| String::new()), window, cx);
             })
         };
+        let arknights = self.flow.read(cx).game_id() == qaqr_core::games::arknights::GAME;
+        let others = arknights.then(|| self.arknights_sources(cx).into_any_element());
         div()
             .size_full()
             .p(px(20.))
@@ -88,6 +90,7 @@ impl ImportSheet {
                             )),
                     ),
             )
+            .children(others)
             .child(
                 div()
                     .flex()

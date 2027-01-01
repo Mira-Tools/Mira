@@ -207,12 +207,6 @@ pub(super) fn run_native_with_cancel(
     if result["code"] == INVALID_MANIFEST { Err(coded(INVALID_MANIFEST, message)) } else { bail!(message) }
 }
 
-/// Whether the game runs, as the loader sees it.
-pub fn is_running() -> Result<bool> {
-    let running = run_native(&["--status"])?["running"].as_bool();
-    running.with_context(|| t!("arknights.errors.componentInvalid"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

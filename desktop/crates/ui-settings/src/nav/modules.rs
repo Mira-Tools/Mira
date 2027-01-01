@@ -182,6 +182,7 @@ pub fn of_game(game_id: &str) -> Vec<Module> {
             loader.push(page("genshin-compatibility", Lucide::Activity, t!("settings.game.compatibility")));
         }
         if arknights {
+            loader.push(hotkeys("arknights-hotkeys", &name));
             loader.push(page("arknights-input", Lucide::MousePointer2, t!("arknights.settings.input")));
         }
         modules.push(Module { loader: endfield.then_some("efmi"), ..module("loader", name, loader) });
@@ -317,7 +318,15 @@ mod tests {
         );
         assert_eq!(
             ids(&of_game("arknights")),
-            ["game-paths", "steam-bridge", "controllers", "arknights-quality", "loader-overview", "arknights-input"]
+            [
+                "game-paths",
+                "steam-bridge",
+                "controllers",
+                "arknights-quality",
+                "loader-overview",
+                "arknights-hotkeys",
+                "arknights-input"
+            ]
         );
         let own = [
             "game-paths",

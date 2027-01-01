@@ -11,8 +11,11 @@ use std::{
     fmt::Write as _,
     io::{Read as _, Write as _},
     rc::Rc,
-    sync::{Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
@@ -37,6 +40,10 @@ pub enum StoreValue {
 /// The folder of the database, `data\Manager`.
 pub fn directory() -> PathBuf {
     paths::data_root().join("Manager")
+}
+
+pub fn file() -> PathBuf {
+    directory().join("mods.sqlite")
 }
 
 const SCHEMA: &str = "
@@ -87,14 +94,28 @@ fn idle() -> MutexGuard<'static, Idle> {
     IDLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Until when, in milliseconds since 1970, whoever waits for the file waits without giving up.
+static PATIENCE: AtomicU64 = AtomicU64::new(0);
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64)
+}
+
+/// Another connection writes. Waits half a minute, and as long as it takes while the file is
+/// compacted.
+fn wait_for_others(tries: i32) -> bool {
+    std::thread::sleep(Duration::from_millis(if tries < 20 { 5 } else { 50 }));
+    tries < 600 || now() < PATIENCE.load(Ordering::Relaxed)
+}
+
 fn open() -> Result<Connection> {
     // Two connections cannot switch a new file to WAL at once, however long they would wait.
     static OPENING: Mutex<()> = Mutex::new(());
     let _opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = directory();
     std::fs::create_dir_all(&folder)?;
-    let connection = Connection::open(folder.join("mods.sqlite"))?;
-    connection.busy_timeout(Duration::from_secs(30))?;
+    let mut connection = Connection::open(file())?;
+    connection.busy_handler(Some(wait_for_others))?;
     connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
     connection.execute_batch(SCHEMA)?;
     connection.set_prepared_statement_cache_capacity(64);
@@ -180,6 +201,50 @@ pub(crate) fn revision() -> Result<i64> {
         Some((_, connection)) => Ok(connection.query_row("PRAGMA data_version", [], |row| row.get(0))?),
         None => Ok(0),
     }
+}
+
+/// Lets a field be found for all owners without reading the whole table. In a file with years of
+/// pictures this takes some seconds the first time, so it is no part of [`open`]. Others can read
+/// meanwhile, and everything works without it.
+pub fn index_fields() -> Result<()> {
+    with(|connection| Ok(connection.execute_batch("CREATE INDEX IF NOT EXISTS by_field ON preferences(field,owner)")?))
+}
+
+/// What the database takes on disk, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Space {
+    pub used: u64,
+    /// What [`compact`] gives back.
+    pub free: u64,
+}
+
+pub fn space() -> Result<Space> {
+    with(|connection| {
+        let number = |name: &str| connection.query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0));
+        let (page, pages, free) = (number("page_size")?, number("page_count")?, number("freelist_count")?);
+        Ok(Space { used: ((pages - free) * page) as u64, free: (free * page) as u64 })
+    })
+}
+
+/// Writes the file anew without its unused pages. Others can read meanwhile; whoever writes waits.
+/// It needs room for the used part twice: in the temporary folder, and beside the database until
+/// the new pages are taken over.
+pub fn compact(cancel: &task::CancelToken) -> Result<()> {
+    with(|connection| {
+        ensure!(connection.is_autocommit(), "a transaction is open");
+        let handle = connection.get_interrupt_handle();
+        cancel.on_cancel(move || handle.interrupt());
+        cancel.check()?;
+        PATIENCE.store(u64::MAX, Ordering::Relaxed);
+        let written = connection.execute_batch("VACUUM");
+        // Those who waited take turns afterwards.
+        PATIENCE.store(now() + 30_000, Ordering::Relaxed);
+        cancel.check()?;
+        written?;
+        // Another reader can keep the log as large as it is; then it is used again and again.
+        let _ = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    })
 }
 
 /// Closes the idle connections, so that the folder can be moved. The next call opens it again.
@@ -517,6 +582,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(source, "B/New/sub/x.ini");
+    }
+
+    #[test]
+    fn compacting_gives_unused_pages_back() {
+        set("compact", "kept", "text").unwrap();
+        set("compact", "large", vec![7; 4 << 20]).unwrap();
+        set("compact", "large", None::<&str>).unwrap();
+        let before = space().unwrap();
+        assert!(before.free >= 4 << 20);
+        compact(&task::CancelToken::new()).unwrap();
+        assert!(space().unwrap().free < before.free);
+        assert_eq!(text("compact", "kept").unwrap().as_deref(), Some("text"));
+        let stopped = task::CancelToken::new();
+        stopped.cancel();
+        assert!(is_canceled(&compact(&stopped).unwrap_err()));
     }
 
     #[test]

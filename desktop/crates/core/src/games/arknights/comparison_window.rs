@@ -8,10 +8,11 @@ use std::{
 use indexmap::IndexMap;
 
 use super::{
-    files,
-    preview::{self, ExtractRequest, ItemKind, PreviewItem, PreviewSource, Priority, Role},
+    preview::{self, ExtractRequest, ItemFiles, ItemKind, PreviewItem, PreviewSource, Priority, Role},
+    quality::{self, HdMode},
     resource_groups::{Resource, bundle_of, group_resources, selection_key},
     service,
+    view::spine::{ModelFiles, Page},
 };
 use crate::{error::anyhow, prelude::*};
 
@@ -36,7 +37,7 @@ pub struct ComparisonRequest {
     pub versions: Vec<ComparedVersion>,
     /// Indexes of the two sides at the start, the first two when missing.
     pub initial: Option<[usize; 2]>,
-    /// Compares the second side with itself, before and after high resolution.
+    /// Compares the second side with itself: as it is, and enlarged in each way.
     pub quality: bool,
     pub title: String,
 }
@@ -47,7 +48,7 @@ pub type ReviewSizes = Vec<[[u32; 2]; 2]>;
 #[derive(Clone, Debug)]
 pub struct ComparisonInfo {
     pub title: String,
-    /// One per version, the game's own last.
+    /// One per version, the game's own last. With `quality` one per way of enlarging.
     pub titles: Vec<String>,
     pub initial: [usize; 2],
     pub quality: bool,
@@ -103,12 +104,28 @@ impl ComparedItem {
     }
 }
 
-/// Files of one side.
-#[derive(Clone, Debug, PartialEq)]
+/// A sound of a part.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComparedSound {
+    pub name: String,
+    /// What is said in it, where the game has a name for that.
+    pub title: String,
+    pub length: f64,
+}
+
+/// A clip's name without the extension of whatever file it came in.
+fn clip_name(name: &str) -> &str {
+    let known = |extension: &str| ["wav", "ogg", "mp3", "fsb", "m4a"].contains(&extension.to_ascii_lowercase().as_str());
+    name.rsplit_once('.').filter(|(_, extension)| known(extension)).map_or(name, |(name, _)| name)
+}
+
+/// What one side shows.
+#[derive(Clone, Debug)]
 pub enum ComparedContent {
-    Image(PathBuf),
-    /// A model for [`super::view::spine_model`].
-    Model(PathBuf),
+    Image(Page),
+    Model(Arc<ModelFiles>),
+    /// A story portrait with its figures and faces.
+    Portrait(Arc<ItemFiles>),
 }
 
 /// How the files of two versions differ.
@@ -171,8 +188,8 @@ pub enum Similarity {
 /// One side a comparison can show.
 struct Side {
     source: PreviewSource,
-    /// High resolution or the original pixels; the user's setting when missing.
-    enhance: Option<bool>,
+    /// How its pictures are enlarged.
+    mode: HdMode,
     /// The key of the listing and its items of the part, once they were asked for.
     listed: Mutex<Option<(String, Vec<PreviewItem>)>>,
 }
@@ -219,25 +236,23 @@ impl Comparison {
         let initial = initial.unwrap_or([0, 1]);
         ensure!(initial.iter().all(|at| *at < sides.len()), invalid());
         let (titles, sides): (Vec<_>, Vec<_>) = if quality {
-            let (title, source) = &sides[initial[1]];
-            [("before", false), ("after", true)]
-                .map(|(name, enhance)| {
-                    let title = format!("{} · {title}", t!(format!("arknights.visual.{name}")));
-                    (title, Side { source: source.clone(), enhance: Some(enhance), listed: Mutex::default() })
-                })
-                .into_iter()
-                .unzip()
+            let source = &sides[initial[1]].1;
+            let side = |mode: HdMode| {
+                let title = t!(format!("arknights.visual.modes.{}", mode.as_str()));
+                (title, Side { source: source.clone(), mode, listed: Mutex::default() })
+            };
+            HdMode::ALL.into_iter().map(side).unzip()
         } else {
             let in_use = |at: usize| review.is_none() && at == initial[0];
-            // An import is compared by the pixels it brings.
-            let enhance = review.is_some().then_some(false);
+            // Versions are compared by the pixels they bring.
             let sides = sides.into_iter().enumerate().map(|(at, (title, source))| {
                 let title = if in_use(at) { format!("{} · {title}", t!("arknights.parts.inUse")) } else { title };
-                (title, Side { source, enhance, listed: Mutex::default() })
+                (title, Side { source, mode: HdMode::Off, listed: Mutex::default() })
             });
             sides.unzip()
         };
-        let initial = if quality { [0, 1] } else { initial };
+        let used = if quality::read().mode == HdMode::Fast { 1 } else { 2 };
+        let initial = if quality { [0, used] } else { initial };
         let info = ComparisonInfo { title: shortened(&title), titles, initial, quality, review };
         Ok(Self(Arc::new(Session { info, part, sides })))
     }
@@ -273,6 +288,53 @@ impl Comparison {
         Ok(found)
     }
 
+    /// The sounds a version has of the part, by the names the game uses.
+    pub fn sounds(&self, version: usize) -> Result<Vec<ComparedSound>> {
+        let side = self.side(version)?;
+        let listing = preview::open_for(&side.source, Priority::User, false)?;
+        let own = |item: &&PreviewItem| item.kind == ItemKind::Audio && listing.in_part(item, &self.0.part);
+        let items: Vec<PreviewItem> = listing.items.iter().filter(own).cloned().collect();
+        let sounds = items.iter().map(|item| ComparedSound {
+            name: clip_name(&item.name).to_owned(),
+            title: item.title.clone(),
+            length: item.length,
+        });
+        let sounds = sounds.collect();
+        *side.listed.lock().unwrap_or_else(PoisonError::into_inner) = Some((listing.key, items));
+        Ok(sounds)
+    }
+
+    /// Unpacks a sound of [`Comparison::sounds`].
+    pub fn load_sound(&self, version: usize, name: &str) -> Result<PathBuf> {
+        let side = self.side(version)?;
+        let (key, id) = {
+            let listed = side.listed.lock().unwrap_or_else(PoisonError::into_inner);
+            let (key, items) = listed.as_ref().ok_or_else(invalid)?;
+            (key.clone(), items.iter().find(|item| clip_name(&item.name) == name).ok_or_else(invalid)?.id.clone())
+        };
+        let files = preview::extract(&ExtractRequest::new(side.source.clone(), key, vec![id.clone()]))?;
+        let files = files.get(&id).ok_or_else(invalid)?;
+        let Some(audio) = &files.audio else {
+            let reason = files.error.clone();
+            bail!(reason.unwrap_or_else(|| t!("arknights.preview.audioUnknown")));
+        };
+        Ok(files.path(audio))
+    }
+
+    /// How the pictures of a side are enlarged.
+    pub fn mode(&self, version: usize) -> HdMode {
+        self.0.sides.get(version).map_or(HdMode::Off, |side| side.mode)
+    }
+
+    /// The bundle an item of [`Comparison::items`] belongs to.
+    pub fn bundle(&self, version: usize, item: usize) -> String {
+        let own = |side: &Side| {
+            let listed = side.listed.lock().unwrap_or_else(PoisonError::into_inner);
+            Some(preview::bundle_of_item(listed.as_ref()?.1.get(item)?).to_owned())
+        };
+        self.0.sides.get(version).and_then(own).unwrap_or_default()
+    }
+
     /// Unpacks one item of [`Comparison::items`].
     pub fn load(&self, version: usize, item: usize) -> Result<ComparedContent> {
         let side = self.side(version)?;
@@ -281,21 +343,19 @@ impl Comparison {
             let (key, items) = listed.as_ref().ok_or_else(invalid)?;
             (key.clone(), items.get(item).ok_or_else(invalid)?.id.clone())
         };
-        let mut request = ExtractRequest::new(side.source.clone(), key, vec![id.clone()]);
-        request.enhance = side.enhance;
+        let request = ExtractRequest::new(side.source.clone(), key, vec![id.clone()]);
         let files = preview::extract(&request)?.remove(&id).ok_or_else(invalid)?;
         if let Some(error) = &files.error {
             bail!("{error}");
         }
-        let figure = files.variants.first().map(|figure| &figure.image);
-        let content = match (&files.model, files.image.as_ref().or(figure)) {
-            (Some(model), _) => ComparedContent::Model(files.path(model)),
-            (None, Some(image)) => ComparedContent::Image(files.path(image)),
-            (None, None) => return Err(invalid()),
-        };
-        let (ComparedContent::Model(file) | ComparedContent::Image(file)) = &content;
-        files::assert_no_links(file)?;
-        Ok(content)
+        if files.parts.is_some() || files.model.is_some() {
+            return files.model_files().map(ComparedContent::Model);
+        }
+        if let Some(picture) = files.picture() {
+            return Ok(ComparedContent::Image(picture));
+        }
+        ensure!(!files.variants.is_empty(), invalid());
+        Ok(ComparedContent::Portrait(Arc::new(files)))
     }
 
     /// Compares the files of two versions of the library.
@@ -435,10 +495,10 @@ mod tests {
     #[test]
     fn quality_compares_one_version_with_itself() {
         let comparison = Comparison::open(request(Some([0, 1]), true)).unwrap();
-        assert_eq!((comparison.info().initial, comparison.info().titles.len()), ([0, 1], 2));
-        let sides: Vec<_> = comparison.0.sides.iter().map(|side| (&side.source, side.enhance)).collect();
-        assert_eq!(sides[0].0, sides[1].0);
-        assert_eq!((sides[0].1, sides[1].1), (Some(false), Some(true)));
+        assert_eq!((comparison.info().initial, comparison.info().titles.len()), ([0, 2], 3));
+        let sides: Vec<_> = comparison.0.sides.iter().map(|side| (&side.source, side.mode)).collect();
+        assert!(sides.iter().all(|side| side.0 == sides[0].0));
+        assert_eq!(sides.iter().map(|side| side.1).collect::<Vec<_>>(), HdMode::ALL);
         assert!(comparison.details(0, 1).is_err());
     }
 }

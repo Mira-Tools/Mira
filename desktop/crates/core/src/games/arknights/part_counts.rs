@@ -103,7 +103,7 @@ pub fn count<'a>(originals: &'a [String], versions: impl IntoIterator<Item = (&'
     for (key, active) in versions {
         all.insert(key);
         // What the loader cannot take supplies nothing.
-        if active && !key.starts_with('?') && !key.starts_with("audio/") {
+        if active && !key.starts_with('?') {
             enabled.insert(key);
         }
     }
@@ -118,7 +118,7 @@ mod tests {
     fn a_part_counts_once_and_unknown_ones_are_never_in_use() {
         let originals = ["a".to_owned(), "b".to_owned()];
         let versions = [("a", true), ("a", false), ("c", true), ("?raw", true), ("audio/x", true)];
-        assert_eq!(count(&originals, versions), (5, 2));
+        assert_eq!(count(&originals, versions), (5, 3));
     }
 
     #[test]

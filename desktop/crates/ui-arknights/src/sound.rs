@@ -5,14 +5,30 @@ use std::{
     fs::File,
     path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use anyhow::{Context as _, Result};
+use qaqr_core::{api::arknights_preview::arknights_preview_volume, task};
 use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, SampleRate, Source};
+
+/// How loud every sound is, as the bits of a number from 0 to 1.
+static VOLUME: LazyLock<AtomicU32> = LazyLock::new(|| AtomicU32::new(arknights_preview_volume(None).to_bits()));
+
+pub fn volume() -> f32 {
+    f32::from_bits(VOLUME.load(Ordering::Relaxed))
+}
+
+/// What plays gets louder or quieter at once. `kept` writes it down for the next start.
+pub fn set_volume(volume: f32, kept: bool) {
+    VOLUME.store(volume.clamp(0., 1.).to_bits(), Ordering::Relaxed);
+    if kept {
+        task::detach("preview-volume", move || _ = arknights_preview_volume(Some(volume)));
+    }
+}
 
 /// A sound in memory. Decoding takes a moment, so do it on a worker.
 pub struct Sound {
@@ -116,7 +132,9 @@ impl Iterator for Playing {
             at = turn;
             self.shared.at.store(at + 1, Ordering::Relaxed);
         }
-        self.sound.samples.get(at).copied()
+        // Loudness is heard by proportion, not by difference.
+        let volume = volume();
+        self.sound.samples.get(at).map(|sample| sample * volume * volume)
     }
 }
 

@@ -1,11 +1,23 @@
 //! The presets of the current game, one list for all windows.
 
 use qaqr_core::{
-    api::presets::{self as api, PRESETS_CHANGED, Preset, PresetBinding, PresetList, PresetPrimary, PresetRequest, PresetUpdate},
+    api::{
+        arknights_sets::HotkeyAction,
+        presets::{
+            self as api, PRESETS_CHANGED, Preset, PresetBinding, PresetList, PresetPrimary, PresetRequest, PresetUpdate,
+        },
+    },
+    games::{arknights::service::is_building, definitions::ARKNIGHTS},
     task,
     view::presets as view,
 };
 use qaqr_ui::prelude::*;
+use qaqr_ui_extras::hotkeys;
+
+use super::share;
+
+/// Lines of what went wrong in a message. The rest is counted.
+const LISTED: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Load {
@@ -172,6 +184,9 @@ pub fn apply(id: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// The message about a preset in use. The next one takes its place.
+const APPLIED: &str = "preset";
+
 fn use_preset(preset: Preset, primary: Option<PresetPrimary>, cx: &mut App) {
     let presets = shared(cx);
     presets.update(cx, |presets, cx| {
@@ -179,6 +194,9 @@ fn use_preset(preset: Preset, primary: Option<PresetPrimary>, cx: &mut App) {
         cx.notify();
     });
     let request = request(&preset, primary);
+    if cx.session().read(cx).is_game(ARKNIGHTS) && is_building() {
+        Toast::new(t!("desktop.arknights.afterBuild")).info().key(APPLIED).sticky().show(cx);
+    }
     cx.spawn(async move |cx| {
         let result = task::attempt(move || api::preset_activate(&request)).await;
         presets.update(cx, |presets, cx| {
@@ -186,10 +204,13 @@ fn use_preset(preset: Preset, primary: Option<PresetPrimary>, cx: &mut App) {
             presets.reload(cx);
         });
         match result {
-            Err(error) => cx.update(|cx| Toast::error(&error).show(cx)),
+            Err(error) => cx.update(|cx| {
+                Toast::dismiss(APPLIED, cx);
+                Toast::error(&error).show(cx);
+            }),
             Ok(results) => {
                 let sentence = view::result_sentence(&preset, &results);
-                let complete = results.missing == 0 && results.errors.is_empty();
+                let complete = results.missing == 0 && results.errors.is_empty() && results.reload_error.is_none();
                 presets.update(cx, |_, cx| {
                     cx.emit(PresetsEvent::Applied {
                         id: preset.id.clone().into(),
@@ -201,9 +222,13 @@ fn use_preset(preset: Preset, primary: Option<PresetPrimary>, cx: &mut App) {
                     0 => Toast::new(sentence),
                     _ => crate::restart::offer(sentence),
                 };
-                let toast = toast.key("preset");
+                let toast = toast.key(APPLIED);
                 let toast = if complete { toast.success() } else { toast.warning() };
-                let failed: Vec<_> = results.errors.iter().take(3).cloned().collect();
+                let reload = results.reload_error.map(|error| t!("arknights.reloadToggleFailed", error = error));
+                let mut failed: Vec<_> = reload.into_iter().chain(results.errors.iter().take(LISTED).cloned()).collect();
+                if results.errors.len() > LISTED {
+                    failed.push(t!("desktop.arknights.andMore", count = results.errors.len() - LISTED));
+                }
                 let toast = if failed.is_empty() { toast } else { toast.detail(failed.join("\n")).sticky() };
                 cx.update(|cx| toast.show(cx));
             }
@@ -222,7 +247,7 @@ pub fn snapshot(id: &str, window: &mut Window, cx: &mut App) {
             .detail(t!("mods.presets.bindSnapshot", loader = primary.label))
             .action(t!("mods.presets.confirmSnapshot", loader = primary.label)),
         None => Question::new(t!("desktop.presets.snapshotTitle", name = preset.name))
-            .detail(t!("desktop.presets.snapshotDetail"))
+            .detail(t!(if preset.only { "desktop.ark.sets.snapshotDetail" } else { "desktop.presets.snapshotDetail" }))
             .action(t!("common.actions.update")),
     };
     let request = request(&preset, primary);
@@ -291,17 +316,37 @@ pub fn menu(id: &str, cx: &App) -> Menu {
 
 /// Adds the entries of a preset to a menu that already has some.
 pub(super) fn entries(menu: Menu, id: &str, cx: &App) -> Menu {
-    let known = cx.try_global::<Shared>().and_then(|shared| shared.0.read(cx).get(id));
-    let Some(preset) = known.filter(|preset| !preset.is_built_in) else { return menu };
+    let Some(preset) = own(id, cx) else { return menu };
+    let update = if preset.only { "desktop.ark.sets.update" } else { "settings.presets.updateSnapshot" };
+    let id = preset.id.clone();
+    let update = MenuItem::new(t!(update)).icon(Lucide::RefreshCw).on_click(move |_, window, cx| snapshot(&id, window, cx));
+    manage(menu.separator().item(update), &preset.id, cx)
+}
+
+/// A preset of the user's.
+fn own<'a>(id: &str, cx: &'a App) -> Option<&'a Preset> {
+    cx.try_global::<Shared>()?.0.read(cx).get(id).filter(|preset| !preset.is_built_in)
+}
+
+/// Adds what can be done with a preset whatever it holds: its name, its key, sharing, deleting.
+pub fn manage(menu: Menu, id: &str, cx: &App) -> Menu {
+    let Some(preset) = own(id, cx) else { return menu };
     let on = |act: fn(&str, &mut Window, &mut App)| {
         let id = preset.id.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| act(&id, window, cx)
     };
-    menu.separator()
-        .item(
-            MenuItem::new(t!("settings.presets.updateSnapshot")).icon(Lucide::RefreshCw).on_click(on(snapshot)),
-        )
+    let (action, name) = (HotkeyAction::Preset(preset.id.clone()), view::name(preset));
+    let menu = menu
         .item(MenuItem::new(t!("common.actions.edit")).icon(Lucide::Pencil).on_click(on(super::edit)))
-        .separator()
+        .item(
+            MenuItem::new(t!("desktop.ark.hotkeys.set"))
+                .icon(Lucide::Keyboard)
+                .on_click(move |_, window, cx| hotkeys::ask(action.clone(), &name, window, cx)),
+        );
+    let menu = match cx.session().read(cx).is_game(ARKNIGHTS) {
+        true => menu.item(share::item(vec![preset.id.clone()], view::name(preset))),
+        false => menu,
+    };
+    menu.separator()
         .item(MenuItem::new(t!("common.actions.delete")).icon(Lucide::Trash).danger().on_click(on(delete)))
 }

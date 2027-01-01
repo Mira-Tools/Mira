@@ -10,7 +10,7 @@ use crate::{prelude::*, support::collate};
 
 /// The kinds of file the PC client's loader takes. The extension is in lower case with its dot.
 pub fn is_loadable(extension: &str) -> bool {
-    matches!(extension, ".png" | ".skel" | ".atlas" | ".json")
+    matches!(extension, ".png" | ".skel" | ".atlas" | ".json") || files::is_sound(extension)
 }
 
 /// The parts a package of the older layout had switched on, in one spelling and sorted.

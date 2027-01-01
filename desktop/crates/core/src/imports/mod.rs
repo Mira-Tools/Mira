@@ -12,6 +12,7 @@ mod folder;
 mod framework;
 pub mod integrated;
 pub mod local;
+mod nested;
 pub mod plan;
 pub mod shared_namespaces;
 pub mod stage;
@@ -23,7 +24,7 @@ pub use framework::Framework;
 
 pub use crate::{
     desktop::notifications::ALL_CHARACTERS,
-    games::arknights::{layout::ModName, service::SkippedVersion},
+    games::arknights::{layout::ModName, pack::PackPresets, service::SkippedVersion},
     install::managed::ManagedTarget,
 };
 
@@ -168,6 +169,10 @@ pub struct PreparedImport {
     pub integrated: Option<IntegratedCounts>,
     pub integrated_ambiguous: bool,
     pub multi_mods: Vec<String>,
+    /// Each of these folders is a Mod of its own: the package wrapped several archives, or says so.
+    pub several: bool,
+    /// What was left out of it.
+    pub remark: Option<String>,
     pub managed: Option<ManagedTarget>,
     /// The character the contents are for, empty when they do not tell.
     pub character_name: String,
@@ -238,6 +243,8 @@ pub struct ImportResult {
     pub versions: Vec<ModName>,
     pub unavailable_versions: Vec<ModName>,
     pub skipped_versions: Vec<SkippedVersion>,
+    /// Presets that came with them.
+    pub presets: Option<PackPresets>,
 }
 
 impl Default for ImportItem {

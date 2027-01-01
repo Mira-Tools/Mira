@@ -52,6 +52,10 @@ pub fn start_overlay() {
         overlay::start();
         Ok(())
     });
+    step("hotkeys", || {
+        arknights::hotkeys::start();
+        Ok(())
+    });
 }
 
 /// Everything else. The window is there already.
@@ -65,6 +69,9 @@ pub fn start() {
         };
         step("path report", done(lifecycle::started));
         step("Arknights", done(open_arknights));
+        step("rotation", done(arknights::rotation::start));
+        step("shared presets", done(arknights::preset_exchange::follow_library));
+        step("import folder", done(arknights::watch_folder::follow_game));
         step("Steam", done(games::steam::bridge::initialize));
         step("Genshin Impact", done(genshin::anticrash::recover_orphan));
         step("software updates", done(software_updates::start));
@@ -79,14 +86,24 @@ fn open_arknights() {
         task::detach("arknights-preview-warm", arknights::preview::warm);
         arknights::service::initialize();
         arknights::thumbnails::sweep();
+        arknights::covers::tend();
+        arknights::enhance::resume();
     }
 }
 
 /// Another game is current.
 pub fn game_switched() {
     task::detach("game", || {
+        step("hotkeys", || {
+            arknights::hotkeys::refresh();
+            Ok(())
+        });
         step("Arknights", || {
             open_arknights();
+            Ok(())
+        });
+        step("import folder", || {
+            arknights::watch_folder::follow_game();
             Ok(())
         });
     });
@@ -110,6 +127,8 @@ pub fn stop(with_overlay: bool) {
     }
     step("wish history", done(wuwa::wuwa_gacha_close));
     step("downloads", done(market::shutdown));
+    step("Arknights covers", done(arknights::covers::stop));
+    step("import folder", done(arknights::watch_folder::stop));
     step("Arknights", done(arknights::service::shutdown));
     // What an interrupted session left behind is recovered at the next start as well.
     step("Genshin Impact", || {

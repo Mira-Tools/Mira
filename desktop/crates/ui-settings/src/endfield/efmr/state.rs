@@ -180,7 +180,7 @@ impl Efmr {
                                 Toast::new(t!("desktop.efmr.appliedWithFailures", count = report.failures)).warning()
                             }
                             Reload::Channel(_) => Toast::new(t!("desktop.efmr.applied")).success(),
-                            Reload::Keys | Reload::None => Toast::new(t!("desktop.efmr.keySent")).info(),
+                            Reload::Keys | Reload::Arknights(_) | Reload::None => Toast::new(t!("desktop.efmr.keySent")).info(),
                         };
                         toast.key(SAVED).show(cx);
                     }

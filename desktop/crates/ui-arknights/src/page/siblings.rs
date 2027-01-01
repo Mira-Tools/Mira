@@ -142,8 +142,7 @@ impl Render for Siblings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let section = self.section;
         let title = section.map(Section::name).unwrap_or_default();
-        let tab = self.library.read(cx).directory().item(&self.open).map(|item| item.tab).unwrap_or_default();
-        let open = self.links.open.clone();
+        let back = self.links.back.clone();
         let bar = div()
             .w_full()
             .flex()
@@ -156,7 +155,7 @@ impl Render for Siblings {
                     .gap(px(4.))
                     .child(
                         IconButton::new("back", Lucide::ArrowLeft, t!("common.actions.back"))
-                            .on_click(move |_, window, cx| open(Target::Tab(tab), None, window, cx)),
+                            .on_click(move |_, window, cx| back(window, cx)),
                     )
                     .child(
                         div()

@@ -9,19 +9,23 @@ use std::{
 
 use qaqr_core::{
     api::{
+        arknights_sets::arknights_displaced,
         maintenance::{config_export, config_import},
         mods::{Mod, detect_mod_conflicts, get_mods, mod_cover},
         presets::{Preset, preset_current},
     },
     characters::images::ImageSource,
     desktop::notifications::{ALL_CHARACTERS, MODS_CHANGED, ModsChanged},
-    games::{arknights::view::listed::Tab, definitions::ARKNIGHTS},
+    games::{
+        arknights::{identity::PartSet, view::listed::Tab},
+        definitions::ARKNIGHTS,
+    },
     task,
     view::presets::{self as view, Change, Contents, Entry},
 };
 use qaqr_ui::prelude::*;
 
-use super::{Load, Presets, PresetsEvent, shared};
+use super::{Load, Presets, PresetsEvent, share, shared};
 use crate::library::{Library, LibraryExt as _};
 
 /// What the right side shows.
@@ -57,6 +61,10 @@ pub struct PresetsPage {
     pub(super) tab: Option<SharedString>,
     /// What is enabled now, `Err` when it could not be read.
     pub(super) current: Option<Result<Rc<Preset>, SharedString>>,
+    /// The Mods that make room when the preset of chosen parts with this id is used.
+    displaced: (SharedString, HashSet<(String, String)>),
+    /// Presets of chosen parts that are what is in use now.
+    pub(super) worn: HashSet<String>,
     pub(super) contents: Rc<Contents>,
     /// The Mods listed, after filter and search, each after its character.
     pub(super) listed: Rc<Vec<(SharedString, Entry)>>,
@@ -71,6 +79,7 @@ pub struct PresetsPage {
     /// Mods changed while another page was open.
     stale: bool,
     reading: Option<Task<()>>,
+    comparing: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -114,6 +123,8 @@ impl PresetsPage {
             search: SharedString::default(),
             tab: None,
             current: None,
+            displaced: Default::default(),
+            worn: HashSet::new(),
             contents: Rc::default(),
             listed: Rc::default(),
             installed: HashMap::new(),
@@ -124,6 +135,7 @@ impl PresetsPage {
             busy: false,
             stale: true,
             reading: None,
+            comparing: None,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -171,6 +183,7 @@ impl PresetsPage {
                     Err(error) => Err(format!("{error:#}").into()),
                 });
                 this.sort_out(cx);
+                this.compare(cx);
             });
             if known.is_err() {
                 return;
@@ -216,8 +229,26 @@ impl PresetsPage {
             self.shown = shown;
             self.filter = Filter::Contents;
             self.grid.scroll_to_top();
+            self.compare(cx);
         }
         self.sort_out(cx);
+    }
+
+    /// Finds out which Mods make room for a preset that changes only some parts.
+    fn compare(&mut self, cx: &mut Context<Self>) {
+        let preset = self.preset(cx).filter(|preset| preset.only);
+        let Some(id) = preset.map(|preset| SharedString::from(preset.id.clone())) else {
+            self.comparing = None;
+            return;
+        };
+        self.comparing = Some(cx.spawn(async move |this, cx| {
+            let wanted = id.to_string();
+            let Ok(displaced) = task::attempt(move || arknights_displaced(&wanted)).await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.displaced = (id, displaced);
+                this.sort_out(cx);
+            });
+        }));
     }
 
     /// Compares the shown preset with the present state and applies filter and search.
@@ -229,10 +260,13 @@ impl PresetsPage {
         self.contents = Rc::new(match self.preset(cx) {
             Some(preset) => {
                 let comparable = self.other_loader(preset, cx).is_none();
-                view::contents(preset, self.now().filter(|_| comparable).map(Rc::as_ref))
+                let none = HashSet::new();
+                let displaced = if *self.displaced.0 == *preset.id { &self.displaced.1 } else { &none };
+                view::contents(preset, self.now().filter(|_| comparable).map(Rc::as_ref), displaced)
             }
-            None => self.now().map(|now| view::contents(now, None)).unwrap_or_default(),
+            None => self.now().map(|now| view::contents(now, None, &HashSet::new())).unwrap_or_default(),
         });
+        self.worn = self.now().map(|now| worn(self.presets.read(cx).all(), now)).unwrap_or_default();
         self.list_mods(cx);
         cx.notify();
     }
@@ -318,11 +352,31 @@ impl PresetsPage {
         None
     }
 
-    pub(super) fn import(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// What can be done with all presets.
+    pub(super) fn menu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Menu {
+        let import = || MenuItem::new(t!("mods.presets.import")).icon(Lucide::Download);
+        let export = || MenuItem::new(t!("mods.presets.export")).icon(Lucide::Upload);
+        if self.library.read(cx).game_id() != ARKNIGHTS {
+            return Menu::new()
+                .item(import().on_click(cx.listener(Self::import)))
+                .item(export().on_click(cx.listener(Self::export)));
+        }
+        let own = self.presets.read(cx).all().iter().filter(|preset| !preset.is_built_in);
+        let ids: Vec<_> = own.map(|preset| preset.id.clone()).collect();
+        let paste = MenuItem::new(t!("desktop.ark.sets.paste")).icon(Lucide::ClipboardPaste);
+        Menu::new()
+            .item(paste.on_click(|_, window, cx| share::paste(window, cx)))
+            .item(import().on_click(|_, window, cx| share::open_file(window, cx)))
+            .item(export().disabled(ids.is_empty()).on_click(move |_, window, cx| {
+                share::write(ids.clone(), t!("navigation.presetSettings"), window, cx);
+            }))
+    }
+
+    fn import(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.transfer(cx, || Ok(config_import()?.map(|_| t!("mods.presets.imported"))));
     }
 
-    pub(super) fn export(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn export(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.transfer(cx, || Ok(config_export()?.map(|path| t!("mods.presets.exported", path = path.display()))));
     }
 
@@ -349,6 +403,17 @@ impl PresetsPage {
         })
         .detach();
     }
+}
+
+/// The presets of chosen parts that are what is in use now.
+fn worn(presets: &[Preset], now: &Preset) -> HashSet<String> {
+    let enabled: HashSet<(&str, &str)> =
+        now.mods.iter().map(|item| (item.character_name.as_str(), item.mod_name.as_str())).collect();
+    let used: PartSet = now.mods.iter().filter_map(|item| item.part()).collect();
+    let is_worn = |preset: &&Preset| {
+        view::is_worn(preset, |name| enabled.contains(&(name.character_name.as_str(), name.mod_name.as_str())), &used)
+    };
+    presets.iter().filter(is_worn).map(|preset| preset.id.clone()).collect()
 }
 
 impl Render for PresetsPage {

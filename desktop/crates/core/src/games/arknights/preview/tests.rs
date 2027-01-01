@@ -17,6 +17,7 @@ use crate::{
         names::{Names, Outfit},
         quality::Quality,
         resource_groups::PartKind,
+        storage,
         story_index::StoryCatalogue,
     },
     task::CancelToken,
@@ -90,6 +91,9 @@ impl Host for Fake {
     fn ask(&self, request: Value, priority: Priority) -> Result<Value> {
         (self.ask)(&request, priority)
     }
+    fn is_warm(&self) -> bool {
+        true
+    }
     fn enabled_mods(&self, bundles: &HashSet<String>) -> Result<Vec<EnabledMod>> {
         let enabled = self.enabled.lock().unwrap().clone();
         Ok(enabled.into_iter().filter(|own| own.parts.iter().any(|part| bundles.contains(&part.bundle))).collect())
@@ -159,14 +163,14 @@ fn a_mod_is_listed_once_for_each_state_and_its_items_are_unpacked_once() {
         aliases: vec!["char_001_demo@summer#1".into()],
         ..Default::default()
     }];
-    let folder = host.file("DISABLED_Mod", "illust_char_001_demo.png", "picture");
+    let folder = host.file("DISABLED_Mod", "art.ab", "bundle");
     let previews = Previews::new(host);
     let opened = previews.open(&source("Mod"), Opening::default()).unwrap();
     assert_eq!((opened.items[1].skin.as_str(), opened.items[2].base), ("Summer", true));
     assert_eq!(previews.open(&source("Mod"), Opening::default()).unwrap().key, opened.key);
     let request = ExtractRequest::new(source("Mod"), opened.key.clone(), vec![id('a')]);
     let files = previews.extract(&request).unwrap().remove(&id('a')).unwrap();
-    assert!(files.image_path().unwrap().is_file());
+    assert!(files.picture().unwrap().path.is_file());
     previews.extract(&request).unwrap();
     assert!(previews.extract(&ExtractRequest { ids: vec!["../outside".into()], ..request.clone() }).is_err());
     let asked: Vec<_> = asked.try_iter().collect();
@@ -177,7 +181,7 @@ fn a_mod_is_listed_once_for_each_state_and_its_items_are_unpacked_once() {
     // Switching a Mod on only renames its folder. Another file makes it another Mod.
     fs::rename(&folder, folder.with_file_name("Mod")).unwrap();
     assert_eq!(previews.open(&source("Mod"), Opening::default()).unwrap().key, opened.key);
-    previews.host.file("Mod", "illust_char_001_demo.png", "another picture");
+    previews.host.file("Mod", "art.ab", "another bundle");
     assert!(previews.extract(&request).is_err());
     assert_ne!(previews.open(&source("Mod"), Opening::default()).unwrap().key, opened.key);
 }
@@ -191,7 +195,7 @@ fn unpacking_names_the_same_work_once_whatever_the_selection_order() {
         assert_eq!(request["items"], json!([id('a'), id('b')]));
         Ok(json!({ "results": { id('a'): { "model": "a.json" }, id('b'): { "image": "b.png" } } }))
     });
-    host.file("Art", "art.png", "unchanged");
+    host.file("Art", "art.ab", "unchanged");
     let previews = Previews::new(host);
     let key = previews.open(&source("Art"), Opening::default()).unwrap().key;
     for ids in [vec![id('b'), id('a'), id('b')], vec![id('a'), id('b')]] {
@@ -201,14 +205,55 @@ fn unpacking_names_the_same_work_once_whatever_the_selection_order() {
     }
 }
 
-/// The Electron manager reads and writes the same folders.
+/// A Mod of whole models and pictures is read where it lies, without the tools.
 #[test]
-fn results_are_named_as_the_electron_manager_names_them() {
-    let parts = [json!("game"), json!(["char_002_amiya"]), json!("d:\\games\\arknights.exe"), json!("26-12-16")];
-    // digest(["game", ["char_002_amiya"], "d:\\games\\arknights.exe", "26-12-16"]) of preview.cjs
-    assert_eq!(source::digest(&parts), "41003a9d3608c17e961c9b58");
-    let parts = [json!("bundle"), json!("a.ab"), json!(5), json!(1766638800123.4568), json!(""), json!("")];
-    assert_eq!(source::digest(&parts), "6f6385638f62eaec1182b906");
+fn a_loose_mod_is_listed_drawn_and_followed_without_the_tools() {
+    let asked = Arc::new(Mutex::new(0));
+    let count = asked.clone();
+    let host = Fake::new(move |request, _| {
+        *count.lock().unwrap() += 1;
+        bail!("nobody asks the tools: {request}")
+    });
+    let skeleton = json!({
+        "skeleton": { "spine": "3.8.99" }, "bones": [{ "name": "root" }],
+        "slots": [{ "name": "body", "bone": "root", "attachment": "a" }],
+        "skins": [{ "name": "default", "attachments": { "body": { "a": { "width": 80, "height": 40 } } } }],
+        "animations": { "Idle": {} }
+    });
+    let folder = host.file("Mod", "front_char_001_demo_summer#1.skel", &skeleton.to_string());
+    host.file("Mod", "front_char_001_demo_summer#1.atlas", "page.png\nsize: 8,8\na\nbounds: 0,0,8,8\n");
+    let picture = |name: &str, color: [u8; 4]| image::RgbaImage::from_pixel(8, 8, image::Rgba(color)).save(folder.join(name)).unwrap();
+    picture("front_char_001_demo_summer#1.png", [255, 0, 0, 255]);
+    picture("illust_char_001_demo_2.png", [0, 255, 0, 255]);
+    picture("illust_char_001_demo_2[alpha].png", [255, 255, 255, 255]);
+    picture("illust_char_001_demo_2b.png", [0, 255, 0, 255]);
+    let previews = Previews::new(host);
+    let listing = previews.open(&source("Mod"), Opening { comparison: true, ..Default::default() }).unwrap();
+    let shown: Vec<_> = listing.items.iter().map(|item| (item.name.as_str(), item.kind, item.role, listing.part_keys[&item.id].as_str())).collect();
+    let (figure, art) = ("skinpack/char_001_demo.ab::battle::char_001_demo_summer#1", "chararts/char_001_demo.ab::illustration::char_001_demo_2");
+    assert_eq!(shown, [
+        ("front_char_001_demo_summer#1", ItemKind::Spine, Some(Role::Front), figure),
+        ("illust_char_001_demo_2.png", ItemKind::Image, None, art),
+        ("illust_char_001_demo_2b.png", ItemKind::Image, None, art),
+    ]);
+    assert_eq!((listing.items[1].stage, listing.items[2].companion_of.as_str()), (Some(Stage::Elite2), listing.items[1].id.as_str()));
+    assert_eq!(listing.atlas_files.len(), 1, "the page of the model is no picture of its own");
+    let cancel = CancelToken::new();
+    let Some(ImageSource::File { path, .. }) = previews.still(&source("Mod"), figure, &cancel).unwrap() else { panic!("no picture") };
+    let drawn = image::open(path).unwrap().into_rgba8();
+    assert!(drawn.get_pixel(drawn.width() / 2, drawn.height() / 2).0[0] > 240);
+    let request = ExtractRequest::new(source("Mod"), listing.key.clone(), vec![listing.items[1].id.clone()]);
+    let page = previews.extract(&request).unwrap().remove(&listing.items[1].id).unwrap().picture().unwrap();
+    assert_eq!((page.path, page.mask.is_some()), (folder.join("illust_char_001_demo_2.png"), true));
+    // Switched off it lies somewhere else and is the same.
+    let moved = folder.with_file_name("DISABLED_Mod");
+    fs::rename(&folder, &moved).unwrap();
+    let page = previews.extract(&request).unwrap().remove(&listing.items[1].id).unwrap().picture().unwrap();
+    assert_eq!(page.path, moved.join("illust_char_001_demo_2.png"));
+    // Pages without their skeleton need the one of the game.
+    previews.host.file("Pages", "front_char_001_demo_summer#1.png", "page");
+    assert!(previews.open(&source("Pages"), Opening::default()).is_err());
+    assert_eq!(*asked.lock().unwrap(), 1);
 }
 
 #[test]
@@ -230,7 +275,7 @@ fn a_missing_file_kept_as_an_error_is_unpacked_again_through_a_rename() {
         }
         Ok(json!({ "results": { id('b'): { "image": "image.png" } } }))
     });
-    host.file("DISABLED_Art", "art.png", "unchanged");
+    host.file("DISABLED_Art", "art.ab", "unchanged");
     let previews = Previews::new(host);
     let key = previews.open(&source("Art"), Opening::default()).unwrap().key;
     for (id, result) in [(id('a'), json!({ "image": "kept.png" })), (id('b'), json!({ "error": "[Errno 2] No such file or directory" }))] {
@@ -257,9 +302,11 @@ fn covers_and_hovering_never_remove_what_is_on_screen_or_being_written() {
     })
     .with_game();
     let picked = host.file("picked", "bundle.ab", "bundle").join("bundle.ab");
-    let previews = Previews::new(host);
+    let mut previews = Previews::new(host);
+    previews.limit = 20 << 10;
+    let previews = previews;
     let open = |name: &str, priority| {
-        previews.host.file(name, "note.png", name);
+        previews.host.file(name, "note.ab", name);
         previews.open(&source(name), Opening { priority, ..Default::default() }).unwrap().key
     };
     let key = open("pending", Priority::Prefetch);
@@ -268,22 +315,24 @@ fn covers_and_hovering_never_remove_what_is_on_screen_or_being_written() {
         let writing = scope.spawn(|| previews.extract(&request).unwrap());
         let mut shown = Vec::new();
         let game = PreviewSource::Game { character_name: "Demo".into(), effective: false };
-        previews.host.file("shown", "note.png", "shown");
+        previews.host.file("shown", "note.ab", "shown");
         for source in [source("shown"), game, PreviewSource::File { path: picked.clone() }] {
             let key = previews.open(&source, Opening::default()).unwrap().key;
             let request = ExtractRequest::new(source, key.clone(), vec![id('a')]);
-            shown.push(previews.extract(&request).unwrap()[&id('a')].image_path().unwrap());
+            shown.push(previews.extract(&request).unwrap()[&id('a')].picture().unwrap().path);
             age(&previews.root().join(&key).join("index.json"), 1000);
         }
         for at in 0..80 {
             open(&format!("other-{at}"), if at % 2 == 0 { Priority::Prefetch } else { Priority::Background });
         }
-        *gate.0.lock().unwrap() = true;
-        gate.1.notify_all();
-        assert!(writing.join().unwrap()[&id('a')].image_path().unwrap().is_file());
         // A folder that was renamed to be removed can stay a moment while another program reads it.
         let kept = fs::read_dir(previews.root()).unwrap().flatten();
-        assert_eq!(kept.filter(|entry| !entry.file_name().to_string_lossy().starts_with('.')).count(), 64);
+        let kept: Vec<_> = kept.filter(|entry| !entry.file_name().to_string_lossy().starts_with('.')).collect();
+        let bytes: u64 = kept.iter().map(|entry| storage::size(&entry.path())).sum();
+        assert!((5..80).contains(&kept.len()) && bytes <= previews.limit, "{} results take {bytes}", kept.len());
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        assert!(writing.join().unwrap()[&id('a')].picture().unwrap().path.is_file());
         assert!(shown.iter().all(|file| file.is_file()));
         // The versions of a part are on screen together: the Mods opened last stay too.
         for at in 0..8 {
@@ -308,7 +357,7 @@ fn a_still_outlives_the_files_it_was_drawn_from() {
         sender.lock().unwrap().send(priority).unwrap();
         Ok(pictures(request, json!([{ "id": id('a'), "kind": "image", "name": "illust_char_001_demo_1.png", "bundle": "chararts/char_001_demo.ab" }])))
     });
-    host.file("art", "illust_char_001_demo_1.png", "one");
+    host.file("art", "art.ab", "one");
     let previews = Previews::new(host);
     let part = "chararts/char_001_demo.ab::illustration::char_001_demo_1";
     let cancel = CancelToken::new();
@@ -322,12 +371,12 @@ fn a_still_outlives_the_files_it_was_drawn_from() {
     assert_eq!(still(part).unwrap(), ImageSource::File { path: path.clone(), version: version(&path) });
     assert_eq!(asked.try_iter().count(), 0, "and read without the tools");
     assert_eq!(still("chararts/char_001_demo.ab::illustration::char_001_demo_2"), None, "another part has its own");
-    previews.host.file("art", "illust_char_001_demo_1.png", "another");
+    previews.host.file("art", "art.ab", "another");
     let Some(ImageSource::File { path: next, .. }) = still(part) else { panic!("no picture") };
     assert_ne!(next, path, "a changed Mod is drawn anew");
     cancel.cancel();
     fs::remove_file(&next).unwrap();
-    assert_eq!(still(part), None);
+    assert!(is_canceled(&previews.still(&source("art"), part, &cancel).unwrap_err()), "giving up says nothing about the part");
 }
 
 fn version(path: &Path) -> String {
@@ -347,7 +396,7 @@ fn part(bundle: &str, key: &str, targets: &[&str]) -> BundlePart {
 }
 
 fn enabled(folder: PathBuf, name: &str, part: BundlePart) -> EnabledMod {
-    let entry = ModEntry { path: folder, name: format!("Demo/{name}"), character_ids: Vec::new() };
+    let entry = ModEntry { path: folder, name: format!("Demo/{name}") };
     EnabledMod { entry, character_name: "Demo".into(), mod_name: name.into(), parts: vec![part] }
 }
 

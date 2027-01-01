@@ -8,8 +8,9 @@ use qaqr_core::{
     view::search::normalize,
 };
 use qaqr_ui::{label::tooltip, prelude::*};
+use qaqr_ui_library::presets;
 
-use super::{CompactOptions, Links, Target, picker, tiles::mod_counts};
+use super::{CompactOptions, Links, Target, picker, sets, tiles::mod_counts};
 use crate::{
     actions::Operations,
     library::ArknightsLibrary,
@@ -64,6 +65,9 @@ impl PartsList {
         let (operations, library) = (Operations::global(cx), ArknightsLibrary::global(cx));
         cx.observe(&operations, |_, _, cx| cx.notify()).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        let (presets, worn) = (presets::shared(cx), sets::WornSets::global(cx));
+        cx.observe(&presets, |_, _, cx| cx.notify()).detach();
+        cx.observe(&worn, |_, _, cx| cx.notify()).detach();
         Self {
             target,
             title: SharedString::default(),
@@ -327,6 +331,7 @@ impl PartsList {
                             .text_color(tokens.fg3)
                             .child(format!("{} / {total} {}", self.parts.in_use(), t!("arknights.parts.activeParts"))),
                     )
+                    .children(operator.clone().map(|name| sets::button(name, self.parts.clone(), cx)))
                     .children(operator.map(QualitySwitch::operator)),
             )
             .child(

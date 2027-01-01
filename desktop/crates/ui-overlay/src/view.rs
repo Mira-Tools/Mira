@@ -175,6 +175,15 @@ impl OverlayView {
         if let (Page::Controls, Some(controls)) = (page, &self.pages.controls) {
             controls.update(cx, |controls, cx| controls.read(cx));
         }
+        if let (Page::Settings, Some(settings)) = (page, &self.pages.settings) {
+            settings.update(cx, |settings, cx| settings.read(cx));
+        }
+        if let (Page::Presets, Some(Library::Arknights(library))) = (page, &self.library) {
+            let operator = library.read(cx).operator().cloned();
+            let state = self.state.clone();
+            let presets = self.pages.presets.get_or_insert_with(|| cx.new(|cx| PresetsPage::new(state, window, cx)));
+            presets.update(cx, |presets, cx| presets.show_first(operator, cx));
+        }
         if let Some(spf) = self.pages.spf.clone().filter(|_| page.is_of_spf()) {
             spf.update(cx, |spf, cx| spf.read(cx));
         }

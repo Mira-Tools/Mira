@@ -1,10 +1,14 @@
 //! What a preset holds and what using it would change.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::{
-    games::definitions::{ENDFIELD, game_loader},
-    presets::service::{NO_MOD_PRESET_ID, Preset, PresetResults},
+    games::{
+        arknights::{identity::PartSet, layout::ModName},
+        definitions::{ENDFIELD, game_loader},
+    },
+    overlay::helper::Reload,
+    presets::service::{NO_MOD_PRESET_ID, Preset, PresetMod, PresetResults},
     support::collate,
 };
 
@@ -87,17 +91,33 @@ pub fn main_characters(preset: &Preset, limit: usize) -> Vec<String> {
 ///
 /// A loader beside the primary one that the preset does not record stays as it is, so its Mods are
 /// not part of the comparison; the built-in preset switches off those of all of them.
-pub fn contents(preset: &Preset, current: Option<&Preset>) -> Contents {
+///
+/// Of a preset that changes only some parts nothing else is listed: what it gives back to the game,
+/// and `displaced`, the Mods in use that make room, which
+/// [`preset_displaced`](crate::presets::service::preset_displaced) tells.
+pub fn contents(preset: &Preset, current: Option<&Preset>, displaced: &HashSet<(String, String)>) -> Contents {
     let mut found: HashMap<Key, (Option<&str>, Change)> = HashMap::new();
     for (key, label) in mods(preset) {
         found.insert(key, (label, if current.is_some() { Change::On } else { Change::Keep }));
     }
     let everything = preset.id == NO_MOD_PRESET_ID;
+    let given_back: PartSet = preset.originals.iter().collect();
+    let parts: HashMap<(&str, &str), &str> = if preset.only {
+        let own = current.into_iter().flat_map(|current| &current.mods);
+        own.filter_map(|item| Some(((item.character_name.as_str(), item.mod_name.as_str()), item.part()?))).collect()
+    } else {
+        HashMap::new()
+    };
+    let leaves = |character: &str, name: &str| {
+        !preset.only
+            || parts.get(&(character, name)).is_some_and(|part| given_back.has(part))
+            || displaced.contains(&(character.to_owned(), name.to_owned()))
+    };
     for (key, label) in current.into_iter().flat_map(mods) {
         let recorded = |id: &str| preset.loaders.as_ref().is_some_and(|loaders| loaders.contains_key(id));
         match found.get_mut(&key) {
             Some(entry) => entry.1 = Change::Keep,
-            None if everything || key.0.is_none_or(recorded) => {
+            None if everything || (key.0.is_none_or(recorded) && leaves(key.1, key.2)) => {
                 found.insert(key, (label, Change::Off));
             }
             None => {}
@@ -126,6 +146,17 @@ pub fn contents(preset: &Preset, current: Option<&Preset>) -> Contents {
     result
 }
 
+/// Whether an Arknights preset of chosen parts is what is in use now, every part of it. `enabled`
+/// says so of a version, `used` are the parts with one in use.
+pub fn is_worn(preset: &Preset, enabled: impl Fn(&ModName) -> bool, used: &PartSet) -> bool {
+    let is_on = |item: &PresetMod| enabled(&ModName::new(&item.character_name, &item.mod_name));
+    preset.only
+        && preset.wanted.is_empty()
+        && preset.mods.len() + preset.originals.len() > 0
+        && preset.mods.iter().filter(|item| item.enabled).all(is_on)
+        && !preset.originals.iter().any(|part| used.has(part))
+}
+
 impl Contents {
     /// The Mods with one of these changes, each after its character.
     pub fn entries<'a>(&'a self, wanted: &'a [Change]) -> impl Iterator<Item = (&'a str, &'a Entry)> {
@@ -139,7 +170,14 @@ impl Contents {
 /// What using a preset came to, in one sentence.
 pub fn result_sentence(preset: &Preset, results: &PresetResults) -> String {
     let separator = t!("common.listSeparator");
-    let mut text = t!("mods.presets.applied", name = name(preset));
+    let reloaded = match &results.reload {
+        Some(Reload::Channel(report)) if report.failures > 0 => {
+            t!("overlay.reload.completedWithFailures", count = report.failures)
+        }
+        Some(Reload::Channel(_)) => t!("overlay.reload.completedSuffix"),
+        _ => String::new(),
+    };
+    let mut text = t!("mods.presets.applied", name = name(preset), reloadLabel = reloaded);
     if results.enabled > 0 || results.disabled > 0 {
         text += &t!("mods.presets.toggledCount", enabled = results.enabled, disabled = results.disabled);
     }
@@ -157,6 +195,9 @@ pub fn result_sentence(preset: &Preset, results: &PresetResults) -> String {
     }
     if results.states_skipped > 0 {
         text += &t!("mods.presets.statesSkipped", loader = results.states_skipped_loaders.join(&separator));
+    }
+    if let Some(note) = &results.note {
+        text += &format!(" · {note}");
     }
     text
 }
@@ -204,26 +245,27 @@ mod tests {
         let mut model = loaders.remove("eff").unwrap();
         model.label = "BE".into();
         loaders.insert("be".into(), model);
-        assert_eq!(read(&contents(&saved, None)), ["佩丽卡/夏装/BEM/Keep"]);
+        assert_eq!(read(&contents(&saved, None, &HashSet::new())), ["佩丽卡/夏装/BEM/Keep"]);
     }
 
     #[test]
     fn a_comparison_names_what_switches() {
         let current = preset("", &[("佩丽卡", "日常"), ("别礼", "礼服")], Some(&[("别礼", "泳装")]));
         let saved = preset("a", &[("佩丽卡", "日常"), ("佩丽卡", "夜航")], None);
-        let compared = contents(&saved, Some(&current));
+        let none = HashSet::new();
+        let compared = contents(&saved, Some(&current), &none);
         assert_eq!(read(&compared), ["别礼/礼服/-/Off", "佩丽卡/日常/-/Keep", "佩丽卡/夜航/-/On"]);
         assert_eq!((compared.keep, compared.on, compared.off), (1, 1, 1));
         assert_eq!(compared.entries(&[Change::On, Change::Off]).count(), 2);
         // A recorded loader is put back as recorded, one that was not recorded stays.
         let recorded = preset("b", &[], Some(&[("别礼", "日常")]));
         assert_eq!(
-            read(&contents(&recorded, Some(&current))),
+            read(&contents(&recorded, Some(&current), &none)),
             ["别礼/礼服/-/Off", "别礼/日常/EFF/On", "别礼/泳装/EFF/Off", "佩丽卡/日常/-/Off"]
         );
         let empty = preset(NO_MOD_PRESET_ID, &[], None);
-        assert_eq!(contents(&empty, Some(&current)).off, 3);
-        assert_eq!(contents(&saved, None).keep, 2);
+        assert_eq!(contents(&empty, Some(&current), &none).off, 3);
+        assert_eq!(contents(&saved, None, &none).keep, 2);
         assert_eq!(counts(&current), (3, 2));
         assert_eq!(main_characters(&current, 1), ["别礼"]);
     }

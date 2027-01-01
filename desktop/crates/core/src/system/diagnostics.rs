@@ -21,6 +21,7 @@ use zip::write::SimpleFileOptions;
 use crate::{
     dialogs::{self, FileFilter, PickOptions},
     games::{
+        arknights,
         definitions::{self, BUILTIN_GAMES, current_primary_loader, game_loaders},
         pak,
     },
@@ -463,8 +464,10 @@ fn loader_sources() -> Vec<Source> {
     for name in names_in(&data.join("RenoDX"), true) {
         add(format!("loaders/RenoDX/{name}/ReShade.log"), data.join("RenoDX").join(&name).join("ReShade.log"), true);
     }
-    let check = data.join("Arknights").join("Runtime").join("binding-check.json");
-    add("loaders/Arknights/binding-check.json".into(), check, true);
+    let arknights = arknights::service::paths().root;
+    for file in ["binding-check.json", "mod-findings.json", "runtime-status.json", "runtime.log", "runtime.older.log", "runtime.previous.log"] {
+        add(format!("loaders/Arknights/{file}"), arknights.join(file), true);
+    }
     sources
 }
 

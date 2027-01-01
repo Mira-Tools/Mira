@@ -139,6 +139,8 @@ pub struct ImportFlow {
     /// All rows go to one character. Otherwise each has its own.
     pub(super) together: bool,
     checking: Option<Task<()>>,
+    /// What the files hold decides where they go. A character is only a hint for the core then.
+    pub(super) by_content: bool,
     /// The outfits of the characters in the rows. A character with only one look has an empty list.
     pub(super) sections: HashMap<String, Rc<Vec<Section>>>,
     game_id: String,
@@ -157,6 +159,7 @@ impl ImportFlow {
         Self {
             together: target.character.is_some(),
             checking: None,
+            by_content: imports::content_decides(&game_id),
             target,
             phase: Phase::Source,
             items: Vec::new(),
@@ -414,6 +417,11 @@ impl ImportFlow {
                 row
             })
             .collect();
+        if self.by_content {
+            for row in self.rows.iter_mut().filter(|row| row.group == 0) {
+                row.group = 1;
+            }
+        }
         // Those without a character come first and failures last. The order stays while the user
         // makes choices, so no row moves away from the pointer.
         self.rows.sort_by_key(|row| row.group);
@@ -631,6 +639,17 @@ impl ImportFlow {
     }
 }
 
+/// Where the versions are that a package for Arknights became.
+fn place_name(result: &ImportResult) -> String {
+    let mut places: Vec<_> = result.versions.iter().map(|version| version.character_name.as_str()).collect();
+    places.sort_unstable();
+    places.dedup();
+    match places.as_slice() {
+        [only] => (*only).to_owned(),
+        places => t!("desktop.import.severalPlaces", count = places.len()),
+    }
+}
+
 enum Finished {
     Mod(ImportResult),
     Managed { name: String, text: Result<String, String> },
@@ -659,7 +678,9 @@ impl From<Finished> for Outcome {
                 Self { name: name.into(), error: Some(error.into()), ..Default::default() }
             }
             Finished::Mod(result) => {
-                let character = if result.integrated_package {
+                let character = if !result.versions.is_empty() {
+                    place_name(&result)
+                } else if result.integrated_package {
                     t!(
                         "characters.import.overwriteSummary",
                         characterCount = result.character_count,

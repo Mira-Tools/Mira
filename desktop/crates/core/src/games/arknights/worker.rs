@@ -2,10 +2,7 @@
 
 use std::{
     io::{Read, Write},
-    os::windows::{
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt as _,
-    },
+    os::windows::{io::AsRawHandle, process::CommandExt as _},
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, PoisonError,
@@ -19,14 +16,14 @@ use windows::Win32::{
     Foundation::HANDLE,
     System::{
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAndIoAccountingInformation,
-            JobObjectExtendedLimitInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectBasicAndIoAccountingInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject,
         },
         Threading::{CREATE_NO_WINDOW, GetProcessIoCounters, IO_COUNTERS},
     },
 };
 
+use super::causes::{self, Cause};
 use crate::{
     error,
     prelude::*,
@@ -34,10 +31,25 @@ use crate::{
         logger::{self, Area, Level},
         task::CancelToken,
     },
+    system::launch::Tie,
 };
+
+/// The codes of errors a caller can do something about. The tools use the same names.
+pub const INPUT_CHANGED: &str = "inputChanged";
+pub const GAME_CHANGED: &str = "gameChanged";
+pub const ENGINE_UNAVAILABLE: &str = "engineUnavailable";
 
 /// How much of what a tool writes beside its answer is kept.
 const KEPT_ERRORS: usize = 16384;
+
+/// The answer of the tools, or what went wrong, with its code and in words.
+pub fn read_answer(answer: Value) -> Result<Value> {
+    if answer["success"] == true {
+        return Ok(answer);
+    }
+    causes::log(&answer);
+    Err(Cause::of_value(&answer).error())
+}
 
 /// The tools that run now, to end them with the manager.
 static RUNNING: Mutex<Vec<Arc<Mutex<Child>>>> = Mutex::new(Vec::new());
@@ -65,20 +77,9 @@ pub struct Answer {
     pub errors: String,
 }
 
-/// A library build starts worker processes after it receives its input. Assign the
-/// parent before writing the request. The job has no limits and never owns the game.
-fn account_children(child: &Child) -> Option<OwnedHandle> {
-    // SAFETY: the returned handle owns the new job. Both handles are live during assignment.
-    unsafe {
-        let job = CreateJobObjectW(None, None).ok()?;
-        let owned = OwnedHandle::from_raw_handle(job.0);
-        AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).ok()?;
-        Some(owned)
-    }
-}
-
 /// Windows I/O counters include cached and pipe traffic. They are not disk wear counters.
-fn io_counts(child: &Child, job: Option<&OwnedHandle>) -> Value {
+fn io_counts(child: &Child, job: Option<&Tie>) -> Value {
+    let job = job.map(|job| &job.0);
     let mut info = JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION::default();
     // SAFETY: the handles are borrowed for each query and the output types match the APIs.
     let (scope, io) = unsafe {
@@ -163,7 +164,9 @@ pub fn run(options: Run<'_>) -> Result<Answer> {
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| program.display().to_string())?;
-    let job = if reporting { account_children(&child) } else { None };
+    // A library build starts processes of its own after it received its input. They end with it and
+    // with the manager. The loader gets no such job: its child is the game.
+    let job = if reporting { Tie::new(&child) } else { None };
     let (sender, events) = channel();
     if let Some(stream) = child.stdout.take() {
         forward(stream, sender.clone(), Event::Output);
@@ -275,6 +278,14 @@ pub(super) mod fake {
         fn capabilities(&self) -> Vec<&'static str>;
         fn native(&self, arguments: &[&str]) -> Result<Value>;
         fn worker(&self, request: &Value) -> Result<Value>;
+        /// The game that runs.
+        fn process(&self) -> Option<u32>;
+        /// What the runtime in it answers.
+        fn runtime(&self, request: &str) -> Result<Value>;
+        /// Starts real tools that stay, for what does not go to [`Tools::worker`] then.
+        fn serve(&self) -> Option<Command> {
+            None
+        }
     }
 
     type Fake = (Arc<dyn Tools>, Arc<Names>);
@@ -290,6 +301,11 @@ pub(super) mod fake {
 
     pub fn tools() -> Option<Arc<dyn Tools>> {
         fake().map(|(tools, _)| tools)
+    }
+
+    /// Those that answer everything themselves.
+    pub fn answering() -> Option<Arc<dyn Tools>> {
+        tools().filter(|tools| tools.serve().is_none())
     }
 
     pub fn names() -> Option<Arc<Names>> {
@@ -324,7 +340,7 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let job = account_children(&child).unwrap();
+        let job = Tie::new(&child).unwrap();
         child.stdin.take().unwrap().write_all(b"start\r\n").unwrap();
         assert!(child.wait().unwrap().success());
         let io = io_counts(&child, Some(&job));

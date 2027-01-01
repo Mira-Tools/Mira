@@ -440,11 +440,11 @@ fn collect(pipe: Option<impl Read + Send + 'static>, ended: mpsc::Sender<()>) ->
     buffer
 }
 
-/// A job object that ends the program when the manager ends, however that happens.
-struct Tie(OwnedHandle);
+/// A job object that ends the program and what it started when the manager ends, however that happens.
+pub(crate) struct Tie(pub(crate) OwnedHandle);
 
 impl Tie {
-    fn new(child: &Child) -> Option<Self> {
+    pub(crate) fn new(child: &Child) -> Option<Self> {
         // SAFETY: the job handle is owned by the returned value; the child outlives the call.
         unsafe {
             let job = CreateJobObjectW(None, None).ok()?;

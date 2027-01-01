@@ -121,6 +121,7 @@ pub fn prepare() -> impl FnOnce(&mut App) + Send {
     move |cx| {
         theme::apply(appearance, cx);
         pictures(cx);
+        gpu::textures::init(cx);
         viewer::init(cx);
         field::init(cx);
         overlay::init(cx);

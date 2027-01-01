@@ -113,6 +113,14 @@ fn read_characters() -> Result<Characters> {
     Ok(Characters { characters, library, hidden_count: hidden::hidden_characters(&game_id).len() })
 }
 
+/// One character of [`get_characters`] as it is now. Nothing when it is gone or hidden.
+pub fn get_character(game_id: &str, character_name: &str) -> Result<Option<CharacterSummary>> {
+    operation_log::run("get-character", character_name, || {
+        let mods_path = settings::existing_mods_path(game_id)?;
+        directories::read_character_row(&mods_path, game_id, character_name)
+    })
+}
+
 /// [`get_characters`] after forgetting the hotkeys read before.
 pub fn refresh_characters() -> Result<Characters> {
     operation_log::run("character:refresh", (), || {

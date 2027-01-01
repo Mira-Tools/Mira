@@ -8,7 +8,7 @@ use std::{
 };
 
 use qaqr_core::{
-    api::arknights_preview::StoryKind,
+    api::{arknights::ModName, arknights_preview::StoryKind},
     games::{
         arknights::view::{
             items::{self, Listed as _, Sort, Status},
@@ -31,10 +31,13 @@ use super::{
     CompactOptions, Links, Target,
     filters::{Change, Choices, Filters, Group, character_sort, sort_of},
     tiles::{CAPTION, LONG_CAPTION, Line, Tile},
+    versions::Versions,
 };
 use crate::{
+    actions::Operations,
     library::{ArknightsLibrary, Contents},
-    preview,
+    places::Place,
+    preview, problems, recent,
 };
 
 const OPERATOR_WIDTH: Pixels = px(152.);
@@ -45,6 +48,14 @@ const HEADING: Pixels = px(42.);
 const PATIENCE: Duration = Duration::from_millis(1200);
 /// Below this width the bar leaves out what a menu says too.
 const ROOMY: Pixels = px(1200.);
+
+/// What the library lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    /// The things of the game, each with the versions for it.
+    Things,
+    Versions,
+}
 
 /// A run of rows under one heading.
 struct Heading {
@@ -100,6 +111,8 @@ impl Rows {
 #[derive(Default)]
 struct Arranged {
     rows: Rows,
+    /// How many of the rows were asked for. The page of everything fills its rows with others.
+    found: usize,
     headings: Vec<Heading>,
     /// The kinds there are to choose from, with their numbers.
     groups: Vec<(Group, usize)>,
@@ -110,6 +123,9 @@ pub(super) struct Overview {
     tools: Entity<LibraryTools>,
     links: Links,
     compact: Option<CompactOptions>,
+    view: View,
+    /// Made when it is looked at for the first time.
+    versions: Option<Entity<Versions>>,
     tab: Tab,
     filters: HashMap<Tab, Filters>,
     /// One list for a kind, several on the page of everything.
@@ -121,6 +137,8 @@ pub(super) struct Overview {
     current: Option<usize>,
     /// Things with Mods of each kind.
     counts: HashMap<Tab, usize>,
+    /// Stories and things the user pinned.
+    pinned: HashSet<String>,
     searching: bool,
     /// One of the tools is at work.
     working: bool,
@@ -166,6 +184,8 @@ impl Overview {
             tools,
             links,
             compact,
+            view: View::Things,
+            versions: None,
             tab: Tab::All,
             filters: HashMap::new(),
             lists: Vec::new(),
@@ -174,6 +194,7 @@ impl Overview {
             places: HashMap::new(),
             current: None,
             counts: HashMap::new(),
+            pinned: HashSet::new(),
             searching: false,
             working: false,
             arranged: None,
@@ -191,6 +212,36 @@ impl Overview {
         self.tab
     }
 
+    /// Every version in one list, found by a text.
+    pub fn show_versions(&mut self, text: SharedString, _: &mut Window, cx: &mut Context<Self>) {
+        // What is looked for may be of any kind.
+        self.select(Tab::All, cx);
+        self.set_view(View::Versions, cx);
+        if let Some(versions) = &self.versions {
+            versions.update(cx, |versions, cx| versions.find(&text, cx));
+        }
+    }
+
+    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        if view == View::Versions && self.versions.is_none() {
+            let links = self.links.clone();
+            let versions = cx.new(|cx| Versions::new(links, cx));
+            cx.observe(&versions, |_, _, cx| cx.notify()).detach();
+            self.versions = Some(versions);
+        }
+        self.tell_tab(cx);
+        cx.notify();
+    }
+
+    /// The list of versions is narrowed to the same kind.
+    fn tell_tab(&self, cx: &mut Context<Self>) {
+        let tab = self.tab;
+        if let Some(versions) = &self.versions {
+            versions.update(cx, |versions, cx| versions.set_tab(tab, cx));
+        }
+    }
+
     fn filter(&self) -> Filters {
         self.filters.get(&self.tab).cloned().unwrap_or_default()
     }
@@ -201,6 +252,7 @@ impl Overview {
             self.tab = tab;
             self.current = None;
             self.arrange(cx);
+            self.tell_tab(cx);
             match self.places.get(&tab) {
                 Some(place) => self.grid.restore(place.clone()),
                 None => self.grid.scroll_to_top(),
@@ -258,6 +310,7 @@ impl Overview {
         let directory = library.directory().clone();
         let shared = library.shared().read(cx);
         self.arranged = Some(library.contents());
+        self.pinned = items::pinned();
         self.counts.clear();
         let operators = shared
             .characters()
@@ -325,11 +378,15 @@ impl Overview {
                 if let Some(Group::Class(wanted)) = group {
                     found.retain(|row| class(&characters[row.index].name) == Some(wanted));
                 }
-                Arranged { rows: Rows::Operators(found), headings: Vec::new(), groups }
+                Arranged { found: found.len(), rows: Rows::Operators(found), headings: Vec::new(), groups }
             }
             Tab::Story => {
                 let kind = if let Some(Group::Story(kind)) = group { Some(kind) } else { None };
                 let (mut rows, kinds) = stories::listing(&directory.stories, &filters.query, kind, status);
+                let is_pinned = |at: usize| self.pinned.contains(&directory.stories[at].id);
+                if filters.favorites {
+                    rows.retain(|at| is_pinned(*at));
+                }
                 let mut headings = Vec::new();
                 let ranges = runs(rows.len(), |at| directory.stories[rows[at]].kind);
                 for range in ranges {
@@ -338,6 +395,7 @@ impl Overview {
                     if filters.sort != Sort::Recent || !own {
                         items::sort(&mut rows[range.clone()], &directory.stories, filters.sort, recent);
                     }
+                    rows[range.clone()].sort_by_key(|at| !is_pinned(*at));
                     headings.push(Heading {
                         title: stories::kind_name(kind).into(),
                         count: range.len(),
@@ -345,15 +403,20 @@ impl Overview {
                     });
                 }
                 let groups = kinds.into_iter().map(|(kind, count)| (Group::Story(kind), count)).collect();
-                Arranged { rows: Rows::Stories(rows), headings, groups }
+                Arranged { found: rows.len(), rows: Rows::Stories(rows), headings, groups }
             }
             _ => {
                 let section = if let Some(Group::Section(section)) = group { Some(section) } else { None };
                 let (mut rows, sections) = items::listing(&directory.items, tab, &filters.query, section, status);
+                let is_pinned = |at: usize| self.pinned.contains(&directory.items[at].id);
+                if filters.favorites {
+                    rows.retain(|at| is_pinned(*at));
+                }
                 let mut headings = Vec::new();
                 for range in runs(rows.len(), |at| directory.items[rows[at]].section) {
                     let section: Section = directory.items[rows[range.start]].section;
                     items::sort(&mut rows[range.clone()], &directory.items, filters.sort, recent);
+                    rows[range.clone()].sort_by_key(|at| !is_pinned(*at));
                     headings.push(Heading {
                         title: section.name().into(),
                         count: range.len(),
@@ -361,7 +424,7 @@ impl Overview {
                     });
                 }
                 let groups = sections.into_iter().map(|(section, count)| (Group::Section(section), count)).collect();
-                Arranged { rows: Rows::Items(rows), headings, groups }
+                Arranged { found: rows.len(), rows: Rows::Items(rows), headings, groups }
             }
         }
     }
@@ -458,17 +521,58 @@ impl Overview {
                     .into_any_element()
             }
             Rows::Stories(rows) => match rows.get(at).and_then(|at| directory.stories.get(*at)) {
-                Some(story) => Tile::story(story).current(current).on_click(open).into_any_element(),
+                Some(story) => {
+                    let used = story.mods.iter().filter(|entry| entry.game_mod.enabled);
+                    let used = used.map(|entry| ModName::new(&entry.game_mod.character_name, &entry.game_mod.mod_name));
+                    let menu = self.tile_menu(story.id.clone(), story.title.clone(), used.collect(), cx);
+                    let tile = Tile::story(story).current(current).pinned(self.pinned.contains(&story.id));
+                    tile.menu(menu).on_click(open).into_any_element()
+                }
                 None => div().into_any_element(),
             },
             Rows::Items(rows) => match rows.get(at).and_then(|at| directory.items.get(*at)) {
                 Some(item) => {
-                    let tile = Tile::item(item).current(current).on_click(open);
+                    let used = item.mods.iter().filter(|entry| entry.enabled);
+                    let used = used.map(|entry| ModName::new(&entry.character_name, &entry.mod_name));
+                    let menu = self.tile_menu(item.id.clone(), item.title.clone(), used.collect(), cx);
+                    let tile = Tile::item(item).current(current).pinned(self.pinned.contains(&item.id));
+                    let tile = tile.menu(menu).on_click(open);
                     if tab == Tab::Audio { Line::new(tile).into_any_element() } else { tile.into_any_element() }
                 }
                 None => div().into_any_element(),
             },
             Rows::None => div().into_any_element(),
+        }
+    }
+
+    /// What can be done with a story or a thing without opening it.
+    fn tile_menu(
+        &self,
+        id: String,
+        title: String,
+        used: Vec<ModName>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&mut Window, &mut App) -> Menu + use<> {
+        let (this, is_pinned) = (cx.weak_entity(), self.pinned.contains(&id));
+        move |_, _| {
+            let (this, id) = (this.clone(), id.clone());
+            let pin = if is_pinned { "characters.actions.unpin" } else { "characters.actions.pinShort" };
+            let pin = MenuItem::new(t!(pin)).icon(if is_pinned { Lucide::PinOff } else { Lucide::Pin });
+            let menu = Menu::new().title(title.clone()).item(pin.on_click(move |_, _, cx| {
+                items::pin(&id, !is_pinned);
+                let _ = this.update(cx, |this, cx| this.arrange(cx));
+            }));
+            if used.is_empty() {
+                return menu;
+            }
+            let used = used.clone();
+            menu.item(MenuItem::new(t!("overlay.library.useGame")).icon(Lucide::RotateCcw).on_click(
+                move |_, window, cx| {
+                    let used = used.clone();
+                    Operations::global(cx)
+                        .update(cx, |operations, cx| operations.switch_many(Vec::new(), used, window, cx));
+                },
+            ))
         }
     }
 
@@ -559,11 +663,11 @@ impl Overview {
         let kinds: Vec<_> = self
             .lists
             .iter()
-            .map(|(tab, arranged)| (*tab, arranged.rows.len()))
-            .filter(|(tab, count)| *count > 0 || self.awaits(*tab, cx))
+            .map(|(tab, arranged)| (*tab, arranged.rows.len(), arranged.found))
+            .filter(|(tab, count, _)| *count > 0 || self.awaits(*tab, cx))
             .collect();
         let mut sections = Vec::new();
-        for (tab, count) in kinds {
+        for (tab, count, found) in kinds {
             let (min_width, height) = self.cell_shape(tab);
             let columns = (((inner + gap) / (min_width + gap)).floor() as usize).max(1);
             let cell = (inner - gap * (columns - 1) as f32) / columns as f32;
@@ -582,7 +686,7 @@ impl Overview {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().h(HEADING).child(heading_line(tab.name().into(), count, Lead::Tab(tab), cx)))
+                    .child(div().h(HEADING).child(heading_line(tab.name().into(), found, Lead::Tab(tab), cx)))
                     .child(div().w_full().flex().gap(gap).children(cells)),
             );
         }
@@ -728,11 +832,26 @@ impl Overview {
 
     fn tools_menu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Menu {
         let menu = self.tools.update(cx, |tools, cx| tools.library_menu(cx));
-        menu.separator().item(
-            MenuItem::new(t!("arknights.preview.openBundle"))
-                .icon(Lucide::FileSearch)
-                .on_click(|_, window, cx| preview::open_file(window, cx)),
-        )
+        let links = self.links.clone();
+        let menu = Place::ALL.into_iter().fold(menu.separator(), |menu, place| {
+            let open = links.open.clone();
+            menu.item(
+                MenuItem::new(place.title())
+                    .icon(place.icon())
+                    .on_click(move |_, window, cx| open(Target::Place(place), None, window, cx)),
+            )
+        });
+        menu.separator()
+            .item(
+                MenuItem::new(t!("desktop.arknights.problems.title"))
+                    .icon(Lucide::TriangleAlert)
+                    .on_click(move |_, window, cx| problems::open(links.clone(), window, cx)),
+            )
+            .item(
+                MenuItem::new(t!("arknights.preview.openBundle"))
+                    .icon(Lucide::FileSearch)
+                    .on_click(|_, window, cx| preview::open_file(window, cx)),
+            )
     }
 
     fn search_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -763,6 +882,7 @@ impl Overview {
         }
         let choices = self.choices(cx);
         let busy = self.tools.read(cx).is_busy();
+        let versions = self.versions.clone().filter(|_| self.view == View::Versions);
         div()
             .w_full()
             .flex()
@@ -772,19 +892,30 @@ impl Overview {
                 (this.links.open.clone())(Target::Tab(*tab), None, window, cx);
             })))
             .child(div().flex_1())
-            .child(div().w(px(if roomy { 220. } else { 150. })).child(self.search_field(cx)))
-            .when(matches!(self.tab, Tab::All | Tab::Operators), |bar| {
+            .child(div().w(px(if roomy { 220. } else { 150. })).child(match &versions {
+                Some(versions) => versions.update(cx, |versions, cx| versions.search_field(cx)).into_any_element(),
+                None => self.search_field(cx).into_any_element(),
+            }))
+            .when(versions.is_none() && matches!(self.tab, Tab::All | Tab::Operators), |bar| {
                 let this = cx.weak_entity();
                 bar.child(shape_button(ARKNIGHTS, move |cx| {
                     let _ = this.update(cx, |_, cx| cx.notify());
                 }))
             })
             .map(|bar| {
-                let is_set = choices.is_set();
-                let menu = view_menu(cx, |this: &mut Self, _, cx| this.choices(cx).menu(Self::apply, cx));
+                let (is_set, summary) = match &versions {
+                    Some(versions) => (versions.read(cx).is_filtered(), versions.read(cx).summary()),
+                    None => (choices.is_set(), choices.summary()),
+                };
+                let of_versions = versions.clone();
+                let of_things = view_menu(cx, |this: &mut Self, _, cx| this.choices(cx).menu(Self::apply, cx));
+                let menu = move |window: &mut Window, cx: &mut App| match &of_versions {
+                    Some(versions) => versions.update(cx, |versions, cx| versions.filter_menu(window, cx)),
+                    None => of_things(window, cx),
+                };
                 if roomy {
                     bar.child(
-                        Button::new("filter", choices.summary())
+                        Button::new("filter", summary)
                             .icon(Lucide::ListFilter)
                             .selected(is_set)
                             .align_end()
@@ -792,13 +923,20 @@ impl Overview {
                     )
                 } else {
                     bar.child(
-                        IconButton::new("filter", Lucide::ListFilter, choices.summary())
+                        IconButton::new("filter", Lucide::ListFilter, summary)
                             .active(is_set)
                             .align_end()
                             .menu(menu),
                     )
                 }
             })
+            .child(
+                Segmented::new("look", self.view)
+                    .icon(View::Things, Lucide::LayoutGrid, t!("desktop.ark.versions.things"))
+                    .icon(View::Versions, Lucide::List, t!("desktop.ark.versions.title"))
+                    .on_change(cx.listener(|this, view: &View, _, cx| this.set_view(*view, cx))),
+            )
+            .children(problems::entry(&self.links, height::CONTROL, cx))
             .child(import_button())
             .child(
                 IconButton::new("more", Lucide::Ellipsis, t!("common.actions.more"))
@@ -836,6 +974,16 @@ impl Overview {
                     .gap(px(4.))
                     .child(TitleMenu::new("kind", self.tab.name()).menu(kinds))
                     .child(div().flex_1().h(px(36.)).window_control_area(WindowControlArea::Drag))
+                    .children(problems::entry(&self.links, px(36.), cx))
+                    .when(recent::is_offered(), |bar| {
+                        let links = self.links.clone();
+                        let label = t!("desktop.arknights.recent.title");
+                        bar.child(
+                            IconButton::new("recent", Lucide::Clock, label)
+                                .size(px(36.))
+                                .on_click(move |_, window, cx| recent::open(links.clone(), window, cx)),
+                        )
+                    })
                     .child(
                         IconButton::new("find", Lucide::Search, t!("overlay.library.search"))
                             .size(px(36.))
@@ -916,6 +1064,9 @@ impl Render for Overview {
             Some(options) => self.compact_bar(&options, window, cx),
             None => self.bar(window, cx).into_any_element(),
         };
+        if let Some(versions) = self.versions.clone().filter(|_| self.view == View::Versions) {
+            return versions.update(cx, |versions, cx| versions.page(bar, cx));
+        }
         let body = cx.processor(|this: &mut Self, insets: Insets, window: &mut Window, cx: &mut Context<Self>| {
             this.body(insets, window, cx)
         });

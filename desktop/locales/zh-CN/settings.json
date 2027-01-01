@@ -62,7 +62,7 @@
     "overlay": {
       "toggleHint": "所有游戏共用此快捷键",
       "reloadAfterToggleHint": "首次使用时，请先在游戏中手动重载一次 Mod",
-      "reloadAfterPresetHint": "仅在悬浮窗中应用预设时生效",
+      "reloadAfterPresetHint": "游戏运行时有效。首次使用时，请先在游戏中手动重载一次 Mod",
       "clickModHotkeys": "点击执行 Mod 快捷键",
       "clickModHotkeysHint": "在悬浮窗的 Mod 详情中点击按键。需开启「切换 Mod 后自动重载」",
       "previewHint": "预览时会最小化 Mira 主窗口"
@@ -562,16 +562,17 @@
   },
   "arknights": {
     "quality": {
-      "description": "增强 Mod 预览和游戏贴图。关闭后保留各部位的选择，重载资源或下次加载 Mod 时生效"
+      "description": "用 AI 放大 Mod 的图片和模型贴图。在后台逐步完成，不影响启动和切换"
     },
     "cursor": {
-      "hint": "退出游戏后可切换，下次启动时生效"
+      "hint": "不修改游戏文件。下次用 Mira 启动时生效"
     },
     "window": {
       "hint": "在窗口模式下拖动边缘或四角，只缩放画面，游戏分辨率不变。下次用 Mira 启动时生效"
     },
     "originalHD": {
-      "hint": "同时增强原版战斗和基建小人。首次生成缓存较慢，并会占用更多磁盘空间"
+      "hint": "没有 Mod 的干员立绘和小人也放大，数量多，会占用更多时间和磁盘空间",
+      "label": "同时放大游戏原版"
     },
     "mouse": {
       "hint": "减少高回报率鼠标移动时的掉帧。下次用 Mira 启动时生效"
@@ -579,7 +580,6 @@
     "settings": {
       "libraryHint": "存放干员、剧情等各类 Mod",
       "loaderHint": "用已启用的 Mod 生成资源包，无需启动游戏",
-      "destinationHint": "同步已启用的 Mod，供生成游戏资源包时使用",
       "readOnly": "生成的资源包保存在 Mira 数据目录，游戏原文件保持不变"
     },
     "layout": {

@@ -1,7 +1,10 @@
 //! Name cards, themes, backgrounds, music, sounds and all other things of the game that are
 //! listed one by one, each a bundle of its own.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use indexmap::IndexMap;
 
@@ -91,6 +94,8 @@ pub struct Item {
     /// What is inside a bundle that holds more than one thing.
     pub members: Vec<String>,
     search: String,
+    /// The title by its pinyin.
+    spoken: search::Searchable,
 }
 
 impl Listed for Item {
@@ -137,7 +142,13 @@ impl Item {
         let title = if name.is_empty() { title.unwrap_or(stem).to_owned() } else { name };
         let members = names.members.get(&key).cloned().unwrap_or_default();
         let search = [title.as_str(), stem, &key, &members.join(" ")].map(search::normalize).join("\n");
-        Some(Self { id: item_id(&key), key, tab, section, title, mods: Vec::new(), enabled: 0, members, search })
+        let spoken = search::Searchable::new(&title, []);
+        Some(Self { id: item_id(&key), key, tab, section, title, mods: Vec::new(), enabled: 0, members, search, spoken })
+    }
+
+    /// Whether a search for `query` finds it, which is normalized.
+    fn is_called(&self, query: &str) -> bool {
+        self.search.contains(query) || self.spoken.matches(query)
     }
 
     /// Whether the title is a name and not only that of the file.
@@ -220,7 +231,7 @@ pub fn listing(
     let mut counts = IndexMap::<Section, usize>::new();
     let mut shown = Vec::new();
     for (at, item) in items.iter().enumerate() {
-        if (tab != Tab::All && item.tab != tab) || !status.allows(item) || !item.search.contains(&query) {
+        if (tab != Tab::All && item.tab != tab) || !status.allows(item) || !item.is_called(&query) {
             continue;
         }
         *counts.entry(item.section).or_default() += 1;
@@ -245,6 +256,21 @@ pub fn remember(id: &str) {
     ids.insert(0, id.to_owned());
     ids.truncate(200);
     prefs::set_json(RECENT_KEY, &ids);
+}
+
+const PINNED_KEY: &str = "qaqr.arknights.pinnedSubjects";
+
+/// The stories and things the user pinned, by their ids.
+pub fn pinned() -> HashSet<String> {
+    prefs::json(PINNED_KEY).unwrap_or_default()
+}
+
+pub fn pin(id: &str, on: bool) {
+    let mut ids = pinned();
+    if on { ids.insert(id.to_owned()) } else { ids.remove(id) };
+    let mut ids: Vec<_> = ids.into_iter().collect();
+    ids.sort();
+    prefs::set_json(PINNED_KEY, &ids);
 }
 
 /// Puts rows into the chosen order. Things with Mods always come before those without.

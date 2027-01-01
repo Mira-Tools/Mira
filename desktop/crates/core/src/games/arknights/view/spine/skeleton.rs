@@ -58,13 +58,15 @@ pub(super) struct Bone {
     sorted: bool,
 }
 
-struct Slot {
-    color: [f64; 4],
-    dark: Option<[f64; 3]>,
-    attachment: Option<usize>,
+pub(super) struct Slot {
+    pub color: [f64; 4],
+    pub dark: Option<[f64; 3]>,
+    pub attachment: Option<usize>,
     /// The buffer holds the points of the attachment.
-    deformed: bool,
-    deform: Vec<f32>,
+    pub deformed: bool,
+    pub deform: Vec<f32>,
+    /// The newest of several mixed animations says what is shown.
+    pub is_claimed: bool,
 }
 
 pub(super) struct Constraint {
@@ -81,10 +83,10 @@ enum Step {
 pub struct Skeleton {
     pub(super) data: Arc<SkeletonData>,
     pub(super) bones: Vec<Bone>,
-    slots: Vec<Slot>,
+    pub(super) slots: Vec<Slot>,
     /// Slots from back to front.
     draw_order: Vec<usize>,
-    constraints: Vec<Constraint>,
+    pub(super) constraints: Vec<Constraint>,
     /// What to compute, each after what it depends on.
     steps: Vec<Step>,
     /// Bones a constraint moves before their own step.
@@ -129,6 +131,7 @@ impl Skeleton {
             attachment: slot.attachment,
             deformed: false,
             deform: Vec::new(),
+            is_claimed: false,
         });
         let constraints = data.constraints.iter().map(|constraint| Constraint { mix: constraint.setup, active: false });
         let mut skeleton = Self {
@@ -148,15 +151,14 @@ impl Skeleton {
     /// Orders bones and constraints so that each is computed after what it depends on.
     fn plan(&mut self) {
         let data = self.data.clone();
-        let skin = data.default_skin.map(|at| &data.skins[at]);
-        let in_skin = |name: &String| skin.is_some_and(|skin| skin.bones.contains(name) || skin.constraints.contains(name));
-        for (bone, own) in self.bones.iter_mut().zip(&data.bones) {
-            bone.sorted = own.skin_required && !in_skin(&own.name);
+        let skin = data.skin.map(|at| &data.skins[at]);
+        for (at, (bone, own)) in self.bones.iter_mut().zip(&data.bones).enumerate() {
+            bone.sorted = own.skin_required && !skin.is_some_and(|skin| skin.bones.contains(&at));
             bone.active = !bone.sorted;
         }
         if let Some(skin) = skin {
-            for (at, own) in data.bones.iter().enumerate() {
-                let mut next = skin.bones.contains(&own.name).then_some(at);
+            for at in 0..data.bones.len() {
+                let mut next = skin.bones.contains(&at).then_some(at);
                 while let Some(bone) = next {
                     self.bones[bone].sorted = false;
                     self.bones[bone].active = true;
@@ -170,7 +172,7 @@ impl Skeleton {
             let constraint = &data.constraints[at];
             let is_path = matches!(constraint.kind, ConstraintKind::Path(_));
             let target = if is_path { data.slots[constraint.target].bone } else { constraint.target };
-            let active = self.bones[target].active && (!constraint.skin_required || in_skin(&constraint.name));
+            let active = self.bones[target].active && (!constraint.skin_required || skin.is_some_and(|skin| skin.constraints.contains(&at)));
             self.constraints[at].active = active;
             let (Some(&first), Some(&last), true) = (constraint.bones.first(), constraint.bones.last(), active) else {
                 continue;
@@ -188,12 +190,8 @@ impl Skeleton {
                     continue;
                 }
                 ConstraintKind::Path(_) => {
-                    for skin in &data.skins {
-                        for ((slot, _), attachment) in &skin.attachments {
-                            if *slot == constraint.target {
-                                self.sort_path(*attachment, target);
-                            }
-                        }
+                    for attachment in data.skins.iter().flat_map(|skin| skin.slots[constraint.target].values()) {
+                        self.sort_path(*attachment, target);
                     }
                     if let Some(attachment) = self.slots[constraint.target].attachment {
                         self.sort_path(attachment, target);
@@ -232,27 +230,30 @@ impl Skeleton {
     }
 
     fn sort_bone(&mut self, bone: usize) {
-        if self.bones[bone].sorted {
-            return;
+        let first = self.steps.len();
+        let mut next = Some(bone);
+        while let Some(at) = next.filter(|at| !self.bones[*at].sorted) {
+            self.bones[at].sorted = true;
+            self.steps.push(Step::Bone(at));
+            next = self.bones[at].parent;
         }
-        if let Some(parent) = self.bones[bone].parent {
-            self.sort_bone(parent);
-        }
-        self.bones[bone].sorted = true;
-        self.steps.push(Step::Bone(bone));
+        self.steps[first..].reverse();
     }
 
     /// Lets the bones below `bone` be computed again after it was moved.
     fn sort_reset(&mut self, bone: usize) {
-        for at in 0..self.bones[bone].children.len() {
-            let child = self.bones[bone].children[at];
-            if !self.bones[child].active {
-                continue;
+        let mut open = vec![bone];
+        while let Some(bone) = open.pop() {
+            for at in 0..self.bones[bone].children.len() {
+                let child = self.bones[bone].children[at];
+                if !self.bones[child].active {
+                    continue;
+                }
+                if self.bones[child].sorted {
+                    open.push(child);
+                }
+                self.bones[child].sorted = false;
             }
-            if self.bones[child].sorted {
-                self.sort_reset(child);
-            }
-            self.bones[child].sorted = false;
         }
     }
 
@@ -273,7 +274,7 @@ impl Skeleton {
         }
     }
 
-    fn reset_pose(&mut self) {
+    pub(super) fn reset_pose(&mut self) {
         let data = &self.data;
         for (bone, own) in self.bones.iter_mut().zip(&data.bones) {
             bone.pose = own.pose;
@@ -302,6 +303,11 @@ impl Skeleton {
                 self.apply(&data, timeline, time);
             }
         }
+        self.place_bones(&data);
+    }
+
+    /// Works out the world transform of every bone from the local poses.
+    pub(super) fn place_bones(&mut self, data: &SkeletonData) {
         for at in 0..self.reset.len() {
             let bone = &mut self.bones[self.reset[at]];
             bone.applied = bone.pose;
@@ -320,7 +326,7 @@ impl Skeleton {
         }
     }
 
-    fn apply(&mut self, data: &SkeletonData, timeline: &Timeline, time: f64) {
+    pub(super) fn apply(&mut self, data: &SkeletonData, timeline: &Timeline, time: f64) {
         match &timeline.keys {
             Keys::Attachment { slot, names } => {
                 if let Some(key) = timeline.key_before(time) {
@@ -347,7 +353,7 @@ impl Skeleton {
                 // Keys are single precision. At a half turn a subtraction in double precision can
                 // choose the other direction around the circle.
                 let turn = single(wrap_degrees(single(angles[to] - angles[from])) * percent);
-                self.bones[*bone].pose.rotation = single(data.bones[*bone].pose.rotation + single(angles[from] + turn));
+                self.bones[*bone].pose.rotation = single(data.bones[*bone].pose.rotation + single(wrap_degrees(single(angles[from] + turn))));
             }
             Keys::Translate { bone, values } => {
                 let (setup, pose) = (&data.bones[*bone].pose, &mut self.bones[*bone].pose);
@@ -365,13 +371,14 @@ impl Skeleton {
                 pose.scale_y = single(setup.scale_y * mixed(&values[from], &values[to], 1));
             }
             Keys::Color { slot, colors } => {
-                self.slots[*slot].color = std::array::from_fn(|at| between(colors[from][at], colors[to][at], percent));
+                // Curves may swing past their keys.
+                self.slots[*slot].color = std::array::from_fn(|at| between(colors[from][at], colors[to][at], percent).clamp(0., 1.));
             }
             Keys::TwoColor { slot, colors } => {
                 let ((light, dark), (next_light, next_dark)) = (&colors[from], &colors[to]);
                 let slot = &mut self.slots[*slot];
-                slot.color = std::array::from_fn(|at| between(light[at], next_light[at], percent));
-                slot.dark = Some(std::array::from_fn(|at| between(dark[at], next_dark[at], percent)));
+                slot.color = std::array::from_fn(|at| between(light[at], next_light[at], percent).clamp(0., 1.));
+                slot.dark = Some(std::array::from_fn(|at| between(dark[at], next_dark[at], percent).clamp(0., 1.)));
             }
             Keys::Deform { slot, attachment, length, vertices } => {
                 let slot = &mut self.slots[*slot];
@@ -415,7 +422,7 @@ impl Skeleton {
     }
 
     /// Deformed points stay when the new attachment shares them.
-    fn set_attachment(&mut self, data: &SkeletonData, slot: usize, attachment: Option<usize>) {
+    pub(super) fn set_attachment(&mut self, data: &SkeletonData, slot: usize, attachment: Option<usize>) {
         let slot = &mut self.slots[slot];
         if slot.attachment == attachment {
             return;

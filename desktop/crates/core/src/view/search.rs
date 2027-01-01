@@ -15,7 +15,7 @@ pub fn normalize(text: &str) -> String {
 type Readings = Vec<Cow<'static, str>>;
 
 /// One thing to search, prepared once. Matching allocates nothing.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Searchable {
     terms: Vec<String>,
     readings: Vec<Readings>,

@@ -18,6 +18,7 @@ use qaqr_core::{
     desktop::notifications::{ChangeReason, MODS_CHANGED, ModsChanged},
     characters::shelves::CHARACTERS,
     error::{Result, error_code},
+    games::definitions::ARKNIGHTS,
     support::jobs::{JOBS_CHANGED, JobStatus},
     t, task,
     view::{
@@ -266,12 +267,44 @@ impl Library {
             self.stale = true;
             return;
         }
+        if change.reason == ChangeReason::Toggle
+            && self.game_id() == ARKNIGHTS
+            && let Some(name) = change.changed_character.clone()
+            && self.character(&name).is_some()
+        {
+            return self.reload_character(name, cx);
+        }
         // Changes come in groups; one reading serves them all.
         let delay = if change.full_refresh || change.reason == ChangeReason::PresetApplied { 120 } else { 40 };
         self.waiting = Some(cx.spawn(async move |library, cx| {
             cx.background_executor().timer(Duration::from_millis(delay)).await;
             let _ = library.update(cx, |library, cx| library.reload(cx));
         }));
+    }
+
+    /// Takes over what a switch changed about one character, without reading all of them again.
+    fn reload_character(&mut self, name: String, cx: &mut Context<Self>) {
+        let game = self.game_id().to_owned();
+        cx.spawn(async move |library, cx| {
+            let (id, wanted) = (game.clone(), name.clone());
+            let found = task::attempt(move || characters::get_character(&id, &wanted)).await;
+            let _ = library.update(cx, |library, cx| {
+                // Whatever is not as plain as that is read in full.
+                let Ok(Some(row)) = found else { return library.reload(cx) };
+                let place = library.listed.characters.iter().position(|character| character.name == name);
+                let Some(place) = place.filter(|_| library.game_id() == game && library.reading.is_none()) else {
+                    return library.reload(cx);
+                };
+                if library.listed.characters[place] != row {
+                    let mut characters = Vec::clone(&library.listed.characters);
+                    characters[place] = row;
+                    library.listed.characters = Rc::new(characters);
+                    cx.emit(LibraryEvent::Characters);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reads the list again. What is shown stays until the answer is there.

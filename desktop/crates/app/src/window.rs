@@ -6,6 +6,7 @@ use async_channel::Receiver;
 use gpui_kit::{AnyWindowHandle, AsyncApp, ExternalPaths, FileDropEvent, Global, PlatformInput, QuitMode};
 use qaqr_core::{
     api::{
+        arknights_sets::{HOTKEY_SAID, Said},
         desktop::{self as settings, CloseBehavior},
         overlay::{ManagerTarget, OPEN_MANAGER_TARGET},
     },
@@ -155,6 +156,13 @@ fn set_up(window: AnyWindowHandle, shell: Entity<Shell>, started: Started, cx: &
         },
         cx,
     );
+    cx.spawn(async move |cx| {
+        let mut done = HOTKEY_SAID.stream();
+        while let Some(said) = done.next().await {
+            cx.update(|cx| say(said, cx));
+        }
+    })
+    .detach();
     cx.spawn(async move |cx| {
         let mut starts = SECOND_START.stream();
         while starts.next().await.is_some() {
@@ -320,16 +328,34 @@ pub fn toggle_overlay(cx: &mut App) {
     }
 }
 
+/// Without a character the page stays that is open.
 fn open_target(target: ManagerTarget, cx: &mut App) {
-    pages::open(
-        Route::Library(session::LibraryTarget {
-            character: Some(target.character_name.into()),
-            game_mod: target.mod_name.map(Into::into),
-            resource: None,
-        }),
-        cx,
-    );
+    if !target.character_name.is_empty() {
+        pages::open(
+            Route::Library(session::LibraryTarget {
+                character: Some(target.character_name.into()),
+                game_mod: target.mod_name.map(Into::into),
+                resource: None,
+            }),
+            cx,
+        );
+    }
     show(cx);
+}
+
+/// What a global key did, in the window over the game or in this one. Nothing when neither is on
+/// the screen.
+fn say(said: Said, cx: &mut App) {
+    let toast = || {
+        let toast = Toast::new(said.text.clone()).key("hotkey");
+        if said.ok { toast.success() } else { toast.warning() }
+    };
+    let main = cx.global::<Main>();
+    let (window, shown) = (main.window, main.native.is_some_and(Native::is_shown));
+    let overlay = main.outside.as_ref().map(|outside| outside.overlay.clone());
+    if !overlay.is_some_and(|overlay| overlay.update(cx, |overlay, cx| overlay.say(toast(), cx))) && shown {
+        let _ = window.update(cx, |_, window, cx| toast().show_in(window, cx));
+    }
 }
 
 fn on_native(event: NativeEvent, cx: &mut App) {

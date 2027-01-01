@@ -1,7 +1,9 @@
 //! Importing Mods, disguised archives and repair programs.
 
 use crate::{
-    archives, dialogs, fixes,
+    archives,
+    characters::library::library_of,
+    dialogs, fixes,
     games::{definitions, settings},
     imports, install,
     prelude::*,
@@ -11,7 +13,7 @@ use crate::{
 pub use crate::{
     imports::{
         ALL_CHARACTERS, Framework, ImportItem, ImportKind, ImportMode, ImportPlan, ImportRequest, ImportResult, IntegratedCounts,
-        IntegratedOption, OTHER_CHARACTER, PreparedImport, PreparedStatus, SplitOption,
+        IntegratedOption, OTHER_CHARACTER, PackPresets, PreparedImport, PreparedStatus, SplitOption,
         batch::{
             INSTALL_PROGRESS, InstallProgress, Installation, PREPARE_PROGRESS, PasswordQuestion, Preparation, PrepareProgress,
             PrepareStatus,
@@ -80,7 +82,7 @@ pub fn batch_select_files(options: SelectFilesOptions) -> Result<Option<Vec<Impo
     let or = |text: String, usual: &str| if text.trim().is_empty() { t!(usual) } else { text };
     let mut extensions = vec!["zip", "rar", "7z", "exe", "mp4"];
     if settings::active_game_id() == definitions::ARKNIGHTS {
-        extensions.extend(["ab", "bundle", "unity3d"]);
+        extensions.extend(["ab", "bundle", "unity3d", "emip"]);
     } else if settings::active_game_id() == definitions::ENDFIELD {
         extensions.push("bem");
     } else if definitions::is_pak_game(&settings::active_game_id()) {
@@ -108,6 +110,12 @@ pub fn batch_scan_paths(paths: &[PathBuf]) -> Vec<ImportItem> {
     let input = json!({ "paths": paths });
     let scan = || Ok(imports::batch_scan::scan_paths(paths));
     operation_log::observe("batch:scan-paths", &input, scan).unwrap_or_default()
+}
+
+/// Whether the contents of a package decide where its Mods are filed, and they arrive switched
+/// off. Then there is no character or outfit to choose, and a pack replaces nothing.
+pub fn content_decides(game_id: &str) -> bool {
+    !library_of(game_id).folders_decide()
 }
 
 /// Unpacks and analyses the chosen items; a question comes back for each locked archive. Use

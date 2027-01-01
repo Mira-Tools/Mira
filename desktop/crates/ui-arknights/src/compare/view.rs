@@ -1,6 +1,9 @@
 //! How the comparison looks: the two versions above, the pictures, what they show below.
 
-use qaqr_core::api::arknights_preview::{ComparedItem, FileDifference, Plate, Role};
+use qaqr_core::{
+    api::arknights_preview::{ComparedItem, FileDifference, Plate, Role},
+    games::arknights::view::spine::facts::{ModelDifference, PictureDifference, PictureFacts},
+};
 use qaqr_ui::{
     choice_strip::ChoiceStrip,
     gpu::versus::{Versus, VersusMode, versus_view},
@@ -10,6 +13,7 @@ use qaqr_ui::{
 };
 
 use super::{Compare, Details, load};
+use crate::preview::Playing;
 
 fn item_title(item: &ComparedItem) -> String {
     match (item.plate, item.role) {
@@ -55,10 +59,9 @@ impl Compare {
             let sizes = div().truncate().text_size(text::SMALL).text_color(tokens.fg3).child(sizes.join(" + "));
             return line.child(div().min_w_0().child(name).child(sizes)).into_any_element();
         }
-        if info.quality {
-            return line
-                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-                .into_any_element();
+        if info.quality && self.mode == VersusMode::SideBySide {
+            // All ways are on show, each with its name above it.
+            return div().flex_1().into_any_element();
         }
         let menu = view_menu(cx, move |_, _, cx| {
             Menu::new().items(titles.iter().enumerate().map(|(index, title)| {
@@ -72,7 +75,8 @@ impl Compare {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tokens = cx.tokens().clone();
         let info = self.comparison.as_ref().map(|comparison| comparison.info());
-        let can_swap = info.is_some_and(|info| !info.quality && info.review.is_none());
+        let beside = self.mode == VersusMode::SideBySide;
+        let can_swap = info.is_some_and(|info| !(info.quality && beside) && info.review.is_none());
         let title = div()
             .max_w(px(300.))
             .flex_none()
@@ -145,12 +149,19 @@ impl Compare {
                 this.mode = *mode;
                 cx.notify();
             }));
-        let files = self.has_files().then(|| {
+        let files = (self.has_files() || self.models.is_some()).then(|| {
             Button::new("files", t!("arknights.visual.files"))
                 .ghost()
                 .icon(Lucide::FileSearch)
                 .selected(self.details.is_some())
                 .on_click(cx.listener(|this, _, _, cx| this.inspect(cx)))
+        });
+        let place = self.numbers.as_ref().and_then(|numbers| numbers.differences.first().copied().flatten()?.place);
+        let place = place.filter(|_| self.models.is_none()).map(|_| {
+            Button::new("largest", t!("desktop.arkPreview.compare.largest"))
+                .ghost()
+                .icon(Lucide::Crosshair)
+                .on_click(cx.listener(|this, _, _, cx| this.go_to_difference(cx)))
         });
         let paper = (self.mode != VersusMode::Difference).then(|| {
             IconButton::new("paper", Lucide::Contrast, t!("arknights.visual.paper")).active(self.other_paper).on_click(
@@ -170,6 +181,7 @@ impl Compare {
             .child(modes)
             .children(self.slider(cx))
             .child(div().flex_1())
+            .children(place)
             .children(files)
             .children(paper)
             .child(
@@ -181,9 +193,9 @@ impl Compare {
             )
     }
 
-    fn stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn stage(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = cx.tokens().clone();
-        self.tick(window);
+        self.tick(cx);
         let ground = div().size_full().relative().overflow_hidden().bg(tokens.sunken);
         let Some(sides) = &self.sides else {
             let waiting = || {
@@ -196,19 +208,30 @@ impl Compare {
         // Dark edges show on light paper, light ones on dark paper.
         let light = self.other_paper == tokens.dark;
         let paper = if light { gpui_kit::hsla(0.7, 0.12, 0.93, 1.) } else { gpui_kit::hsla(0.67, 0.13, 0.14, 1.) };
+        let (shown, moving, view) = (self.shown(), self.is_playing(), cx.entity_id());
+        let sides: Vec<&load::Side> = shown.iter().filter_map(|at| sides.get(*at)).collect();
+        let mut all_there = true;
+        for side in &sides {
+            side.refresh();
+            all_there &= side.sprites().wait(view);
+        }
         let versus = Versus {
-            sides: sides.each_ref().map(load::Side::sprites),
-            views: sides.each_ref().map(|side| side.view(self.zoom, self.offset)),
+            sides: sides.iter().map(|side| side.sprites()).collect(),
+            views: sides.iter().map(|side| side.view(self.zoom, self.offset, moving)).collect(),
             mode: self.mode,
             amount: self.amount,
             gain: self.gain,
             paper,
         };
         let line = match self.mode {
-            VersusMode::SideBySide => Some(dividing_line(0.5, false, &tokens)),
-            VersusMode::Divided => Some(dividing_line(self.amount, true, &tokens)),
-            _ => None,
+            VersusMode::SideBySide => {
+                let count = shown.len();
+                (1..count).map(|at| dividing_line(at as f32 / count as f32, false, &tokens).into_any_element()).collect()
+            }
+            VersusMode::Divided => vec![dividing_line(self.amount, true, &tokens).into_any_element()],
+            _ => Vec::new(),
         };
+        let names = self.captions(&shown, cx);
         let measured = cx.weak_entity();
         let measure = canvas(
             move |bounds, _, cx| {
@@ -222,6 +245,10 @@ impl Compare {
             .child(versus_view(versus))
             .child(measure.absolute().inset_0())
             .children(line)
+            .children(names)
+            .children((!all_there).then(|| {
+                div().absolute().inset_0().flex().items_center().justify_center().child(Spinner::new())
+            }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let way = f32::from(event.delta.pixel_delta(px(33.)).y);
                 this.zoom_at((way * 0.0022).exp(), event.position, cx);
@@ -233,6 +260,51 @@ impl Compare {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.release(cx)))
             .children(self.differences(cx))
             .into_any_element()
+    }
+
+    /// What each side is and what it takes in the game, over its own column or in the corners.
+    fn captions(&self, shown: &[usize], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let tokens = cx.tokens().clone();
+        let (Some(comparison), Some(sides)) = (&self.comparison, &self.sides) else { return Vec::new() };
+        if !comparison.info().quality {
+            return Vec::new();
+        }
+        let is_beside = self.mode == VersusMode::SideBySide;
+        let count = shown.len() as f32;
+        let caption = |(place, at): (usize, &usize)| {
+            let side = sides.get(*at)?;
+            let title = comparison.info().titles.get(side.version)?.clone();
+            let facts = self.numbers.as_ref().and_then(|numbers| numbers.facts.get(*at)).map(|facts| facts_line(facts));
+            let loss = self.numbers.as_ref().and_then(|numbers| *numbers.losses.get(*at)?);
+            let loss = loss.filter(|loss| loss.is_finite()).map(|loss| t!("desktop.arkPreview.compare.psnr", value = format!("{loss:.1}")));
+            let waiting = (side.waiting > 0).then(|| {
+                div().flex().items_center().gap(px(6.)).child(Spinner::new()).child(t!("desktop.arkPreview.sharpening"))
+            });
+            let lines = div()
+                .px(px(12.))
+                .py(px(8.))
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.))
+                .glass(&tokens, radius::CONTROL)
+                .text_size(text::SMALL)
+                .text_color(tokens.fg2)
+                .child(div().text_color(tokens.fg).font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(facts.map(|facts| div().truncate().child(facts)))
+                .children(loss)
+                .children(waiting);
+            let area = div().absolute().top(px(12.)).px(px(12.)).flex().child(lines);
+            Some(if is_beside {
+                area.left(relative(place as f32 / count)).w(relative(1. / count)).justify_center()
+            } else if place == 0 {
+                area.left_0()
+            } else {
+                area.right_0()
+            }.into_any_element())
+        };
+        shown.iter().enumerate().filter_map(caption).collect()
     }
 
     fn press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -266,6 +338,7 @@ impl Compare {
     fn differences(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tokens = cx.tokens().clone();
         let content = match self.details.as_ref()? {
+            Details::Models => div().into_any_element(),
             Details::Reading => {
                 div().flex().gap(px(8.)).child(Spinner::new()).child(t!("arknights.visual.loading")).into_any_element()
             }
@@ -293,7 +366,8 @@ impl Compare {
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| this.inspect(cx))),
             );
-        let list = div().id("differences").min_h_0().overflow_y_scroll().px(px(14.)).pb(px(14.)).child(content);
+        let models = self.models.as_ref().map(|found| model_lines(found, &tokens));
+        let list = div().id("differences").min_h_0().overflow_y_scroll().px(px(14.)).pb(px(14.)).children(models).child(content);
         let plate = div().occlude().max_h_full().flex().flex_col().glass(&tokens, radius::CARD).child(head).child(list);
         Some(div().absolute().top(px(14.)).right(px(14.)).bottom(px(14.)).w(px(360.)).child(plate).into_any_element())
     }
@@ -303,7 +377,9 @@ impl Compare {
         let tokens = cx.tokens().clone();
         let (sides, lists) = (self.sides.as_ref()?, self.lists.as_ref()?);
         let mut pickers = Vec::new();
-        for side in (0..2).filter(|side| lists[*side].len() > 1) {
+        // Every way of enlarging shows the same picture.
+        let choosing = if self.is_quality() { 0..1 } else { 0..2 };
+        for side in choosing.filter(|side| lists[*side].len() > 1) {
             let strip = ChoiceStrip::new(("item", side), self.items[side])
                 .choices(lists[side].iter().map(item_title))
                 .on_change(cx.listener(move |this, item: &usize, _, cx| this.pick(side, *item, cx)));
@@ -316,11 +392,15 @@ impl Compare {
             let strip = ChoiceStrip::new("animation", chosen).choices(names.clone());
             div().flex().child(strip.on_change(cx.listener(move |this, index: &usize, _, cx| {
                 this.animation = names[*index].clone();
-                this.phase = 0.;
                 this.animate(cx);
             })))
         });
-        let sizes = sides.iter().zip(["A", "B"]).map(|(side, name)| format!("{name} {}×{}", side.size.0, side.size.1));
+        let faces = self.faces(cx);
+        let numbers = self.numbers.as_ref().filter(|_| !self.is_quality());
+        let sizes = numbers.map(|numbers| {
+            let facts = numbers.facts.iter().zip(["A", "B"]).map(|(facts, name)| format!("{name} {}", facts_line(facts)));
+            facts.chain(difference_line(&numbers.differences)).collect::<Vec<_>>().join("  ·  ")
+        });
         let is_map = self.mode == VersusMode::Difference;
         let hint = t!(if is_map { "arknights.visual.heatHint" } else { "arknights.visual.hint" });
         let remarks = div()
@@ -328,7 +408,7 @@ impl Compare {
             .justify_between()
             .text_size(text::SMALL)
             .text_color(tokens.fg3)
-            .child(sizes.collect::<Vec<_>>().join("  ·  "))
+            .child(sizes.unwrap_or_default())
             .child(hint);
         Some(
             div()
@@ -339,6 +419,7 @@ impl Compare {
                 .flex_col()
                 .gap(px(8.))
                 .when(!pickers.is_empty(), |bar| bar.child(div().flex().gap(px(16.)).children(pickers)))
+                .children(faces)
                 .children(animations)
                 .children(self.time_bar(cx))
                 .child(remarks)
@@ -346,36 +427,67 @@ impl Compare {
         )
     }
 
+    /// The figures and faces of a portrait, shown on both sides.
+    fn faces(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let portraits: Vec<_> = self.sides.iter().flatten().filter_map(load::Side::portrait).collect();
+        let first = portraits.first()?;
+        let figures = portraits.iter().map(|portrait| portrait.figures.len()).min()?;
+        let mut numbers: Vec<u32> = first.faces().iter().map(|face| face.number).collect();
+        numbers.retain(|number| portraits.iter().all(|own| own.faces().iter().any(|face| face.number == *number)));
+        if figures < 2 && numbers.is_empty() {
+            return None;
+        }
+        let choices: Vec<Option<u32>> = std::iter::once(None).chain(numbers.into_iter().map(Some)).collect();
+        let chosen = choices.iter().position(|face| *face == self.face).unwrap_or(0);
+        let labels: Vec<String> =
+            choices.iter().map(|face| face.map_or_else(|| t!("arknights.preview.noFace"), |number| number.to_string())).collect();
+        let strip = ChoiceStrip::new("faces", chosen).label(t!("arknights.preview.faces")).choices(labels).on_change(
+            cx.listener(move |this, index: &usize, _, cx| {
+                let (variant, face) = (this.variant, choices.get(*index).copied().flatten());
+                this.show_face(variant, face, cx);
+            }),
+        );
+        let variants = (figures > 1).then(|| {
+            ChoiceStrip::new("variants", self.variant)
+                .label(t!("arknights.preview.variant"))
+                .choices((1..=figures).map(|number| number.to_string()))
+                .on_change(cx.listener(|this, index: &usize, _, cx| this.show_face(*index, None, cx)))
+        });
+        let variants = variants.map(|strip| div().flex_none().child(strip));
+        Some(div().flex().gap(px(8.)).children(variants).child(div().min_w_0().child(strip)).into_any_element())
+    }
+
     fn time_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tokens = cx.tokens().clone();
-        let duration = self.duration();
+        let (phase, duration, playing) = (self.phase.borrow().at, self.phase.borrow().length, self.is_playing());
         if duration <= 0. {
             return None;
         }
-        let (symbol, label) = if self.playing {
+        let (symbol, label) = if playing {
             (Lucide::Pause, t!("arknights.visual.pause"))
         } else {
             (Lucide::Play, t!("arknights.visual.play"))
         };
-        let slider = Slider::new("phase", self.phase).range(0., 1.).step(0.001).plain().on_change(cx.listener(
+        let slider = Slider::new("phase", phase).range(0., 1.).step(0.001).plain().on_change(cx.listener(
             |this, phase: &f64, _, cx| {
-                this.playing = false;
-                this.phase = *phase;
-                this.pose(cx);
+                let mut own = this.phase.borrow_mut();
+                (own.playing, own.at) = (Playing::No, *phase);
+                drop(own);
+                cx.notify();
             },
         ));
         let clock = div()
             .text_size(text::SMALL)
             .font_family(theme::FONT_MONO)
             .text_color(tokens.fg3)
-            .child(format!("{:.2} / {duration:.2} s", self.phase * duration));
+            .child(format!("{:.2} / {duration:.2} s", phase * duration));
         Some(
             div()
                 .flex()
                 .items_center()
                 .gap(px(10.))
                 .child(IconButton::new("play", symbol, label).on_click(cx.listener(|this, _, _, cx| {
-                    this.playing = !this.playing;
+                    this.phase.borrow_mut().toggle();
                     cx.notify();
                 })))
                 .child(div().flex_1().child(slider))
@@ -407,6 +519,80 @@ impl Compare {
                 .into_any_element(),
         )
     }
+}
+
+/// Size, format and memory of a picture in the game, or of all pages of a model.
+fn facts_line(facts: &[PictureFacts]) -> String {
+    let kilobytes = facts.iter().map(|own| own.bytes).sum::<u64>() as f64 / 1024.;
+    let memory = if kilobytes < 1000. { format!("{kilobytes:.0} KB") } else { format!("{:.1} MB", kilobytes / 1024.) };
+    let Some(first) = facts.first() else { return String::new() };
+    let pages = if facts.len() > 1 { format!(" × {}", facts.len()) } else { String::new() };
+    format!("{}×{}{pages} · {} · {memory}", first.size[0], first.size[1], first.format)
+}
+
+/// How much the pictures of two versions differ.
+fn difference_line(found: &[Option<PictureDifference>]) -> Option<String> {
+    let found: Vec<_> = found.iter().flatten().collect();
+    let (changed, total) = (found.iter().map(|own| own.changed).sum::<u64>(), found.iter().map(|own| own.total).sum::<u64>());
+    if total == 0 {
+        return None;
+    }
+    if changed == 0 {
+        return Some(t!("desktop.arkPreview.compare.same"));
+    }
+    let share = changed as f64 / total as f64 * 100.;
+    let worst = found.iter().map(|own| own.psnr).fold(f64::INFINITY, f64::min);
+    let share = if share < 0.1 { "< 0.1".to_owned() } else { format!("{share:.1}") };
+    Some(t!("desktop.arkPreview.compare.changed", share = share, value = format!("{worst:.1}")))
+}
+
+/// What the second model lacks and has beside the first.
+fn model_lines(found: &ModelDifference, tokens: &Tokens) -> impl IntoElement + use<> {
+    let list = |names: &[String]| {
+        const SHOWN: usize = 12;
+        let mut names: Vec<String> = names.to_vec();
+        let rest = names.len().saturating_sub(SHOWN);
+        names.truncate(SHOWN);
+        let text = names.join(&t!("common.listSeparator"));
+        if rest > 0 { t!("desktop.arkPreview.compare.andMore", names = text, count = rest) } else { text }
+    };
+    let line = |label: &str, text: String, color: Hsla| {
+        div()
+            .pt(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_size(text::SMALL)
+            .child(div().text_color(color).child(t!(label)))
+            .child(div().text_color(tokens.fg2).child(text))
+    };
+    let mut lines = Vec::new();
+    if !found.missing.is_empty() {
+        lines.push(line("desktop.arkPreview.compare.missingAnimations", list(&found.missing), tokens.warning));
+    }
+    if !found.silent.is_empty() {
+        let names: Vec<String> = found.silent.iter().map(|(animation, event)| format!("{animation}: {event}")).collect();
+        lines.push(line("desktop.arkPreview.compare.missingEvents", list(&names), tokens.warning));
+    }
+    if !found.lengths.is_empty() {
+        let names: Vec<String> = found.lengths.iter().map(|(name, a, b)| format!("{name} {a:.2} → {b:.2} s")).collect();
+        lines.push(line("desktop.arkPreview.compare.lengths", list(&names), tokens.fg));
+    }
+    if !found.added.is_empty() {
+        lines.push(line("desktop.arkPreview.compare.addedAnimations", list(&found.added), tokens.fg));
+    }
+    if !found.missing_bones.is_empty() {
+        lines.push(line("desktop.arkPreview.compare.missingBones", list(&found.missing_bones), tokens.fg));
+    }
+    let counts = t!("desktop.arkPreview.compare.counts", bones = format!("{} → {}", found.bones[0], found.bones[1]), slots = format!("{} → {}", found.slots[0], found.slots[1]));
+    let same = found.is_empty().then(|| t!("desktop.arkPreview.compare.sameModel"));
+    div()
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .child(div().text_size(text::SMALL).text_color(tokens.fg3).child(counts))
+        .children(same.map(|same| div().pt(px(6.)).child(same)))
+        .children(lines)
 }
 
 /// The line between both sides. One that can be dragged has a handle.
@@ -465,7 +651,9 @@ fn difference(change: &FileDifference, tokens: &Tokens) -> impl IntoElement + us
 impl Render for Compare {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = cx.tokens().clone();
-        let stage = self.stage(window, cx);
+        let table = self.sound_table(window, cx);
+        let is_heard = table.is_some();
+        let stage = table.unwrap_or_else(|| self.stage(cx));
         div()
             .size_full()
             .flex()
@@ -473,7 +661,7 @@ impl Render for Compare {
             .bg(tokens.bg)
             .text_color(tokens.fg)
             .child(self.header(cx))
-            .child(self.tools(cx))
+            .when(!is_heard, |page| page.child(self.tools(cx)))
             .child(div().flex_1().min_h_0().child(stage))
             .children(self.footer(cx))
             .children(self.question(cx))

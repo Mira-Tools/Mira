@@ -112,7 +112,22 @@ impl Scene {
                     .min_frame_interval()
                     .unwrap_or_default()
             })
+            .chain(self.moving_surface())
             .min()
+    }
+
+    /// QAQR: a painter that moves by itself wants every frame.
+    #[cfg(target_os = "windows")]
+    fn moving_surface(&self) -> Option<Duration> {
+        let moves = |surface: &PaintSurface| {
+            matches!(&surface.content, SurfaceContent::Gpu(painter) if painter.is_moving())
+        };
+        self.surfaces.iter().any(moves).then_some(Duration::ZERO)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn moving_surface(&self) -> Option<Duration> {
+        None
     }
 
     /// Moves every animated sprite to its pose at `elapsed` time on the app's
@@ -1209,6 +1224,13 @@ pub struct BackdropFilter {
 pub trait GpuPainter: std::fmt::Debug {
     /// Draws into the frame, inside its clip.
     fn paint(&self, frame: &dyn std::any::Any);
+
+    /// Whether the picture changes by itself. The window then presents the same scene again with
+    /// every frame of the display, and the painter is called each time without any view being
+    /// drawn.
+    fn is_moving(&self) -> bool {
+        false
+    }
 }
 
 impl From<PaintSurface> for Primitive {

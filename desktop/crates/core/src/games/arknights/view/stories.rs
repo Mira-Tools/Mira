@@ -161,6 +161,8 @@ pub struct StoryGroup {
     pub portraits: usize,
     pub cover: Cover,
     search: String,
+    /// The title by its pinyin.
+    spoken: search::Searchable,
 }
 
 impl Listed for StoryGroup {
@@ -285,6 +287,7 @@ fn describe(book: &StoryBook, id: &str) -> StoryGroup {
     };
     StoryGroup {
         search: [title.as_str(), id].map(search::normalize).join("\n"),
+        spoken: search::Searchable::new(&title, []),
         id: id.to_owned(),
         title,
         kind,
@@ -313,7 +316,7 @@ pub fn listing(
     let exact = !query.is_empty() && groups.iter().any(is_exact);
     let found: Vec<_> = (0..groups.len())
         .filter(|at| status.allows(&groups[*at]))
-        .filter(|at| if exact { is_exact(&groups[*at]) } else { groups[*at].search.contains(&query) })
+        .filter(|at| if exact { is_exact(&groups[*at]) } else { groups[*at].search.contains(&query) || groups[*at].spoken.matches(&query) })
         .collect();
     let counts = StoryKind::ALL.into_iter().filter_map(|kind| {
         let count = found.iter().filter(|at| groups[**at].kind == kind).count();

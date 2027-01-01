@@ -1,7 +1,8 @@
 //! Presets: one click switches the whole team.
 
-use qaqr_core::{characters::images::ImageSource, view::presets as view};
+use qaqr_core::{characters::images::ImageSource, games::definitions::ARKNIGHTS, view::presets as view};
 use qaqr_ui::prelude::*;
+use qaqr_ui_arknights::WornSets;
 use qaqr_ui_library::{
     library::LibraryExt as _,
     presets::{self, Load, Presets, PresetsEvent},
@@ -19,6 +20,10 @@ const FACES: usize = 4;
 pub struct PresetsPage {
     state: Entity<OverlayState>,
     presets: Entity<Presets>,
+    /// The operator that is open in the library of Arknights. Its sets come first.
+    operator: Option<SharedString>,
+    /// Which sets of Arknights are in use.
+    worn: Option<Entity<WornSets>>,
 }
 
 /// A row, taken out of the shared list.
@@ -30,6 +35,8 @@ struct Row {
     is_built_in: bool,
     is_active: bool,
     is_running: bool,
+    /// The operator a set is of.
+    operator: Option<String>,
 }
 
 impl PresetsPage {
@@ -43,11 +50,21 @@ impl PresetsPage {
         })
         .detach();
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        Self { state, presets }
+        let worn = cx.session().read(cx).is_game(ARKNIGHTS).then(|| WornSets::global(cx));
+        if let Some(worn) = &worn {
+            cx.observe(worn, |_, _, cx| cx.notify()).detach();
+        }
+        Self { state, presets, operator: None, worn }
+    }
+
+    pub fn show_first(&mut self, operator: Option<SharedString>, cx: &mut Context<Self>) {
+        self.operator = operator;
+        cx.notify();
     }
 
     fn rows(&self, cx: &mut App) -> Vec<Row> {
         let library = cx.library();
+        let worn = self.worn.as_ref().map(|worn| worn.read(cx));
         let (presets, library) = (self.presets.read(cx), library.read(cx));
         let row = |preset: &qaqr_core::api::presets::Preset| {
             let names = if preset.is_built_in { Vec::new() } else { view::main_characters(preset, FACES) };
@@ -55,19 +72,25 @@ impl PresetsPage {
                 let cover = library.character(&name).and_then(|item| item.cover.clone());
                 (name, cover)
             });
-            let counts = t!(
-                "desktop.overlay.presetCounts",
-                characters = presets::character_count(preset),
-                mods = presets::mod_count(preset)
-            );
+            let counts = match &preset.operator {
+                Some(operator) => {
+                    format!("{operator} · {}", t!("desktop.ark.sets.versions", count = presets::mod_count(preset)))
+                }
+                None => t!(
+                    "desktop.overlay.presetCounts",
+                    characters = presets::character_count(preset),
+                    mods = presets::mod_count(preset)
+                ),
+            };
             Row {
                 id: preset.id.clone(),
                 name: presets::name(preset),
                 note: if preset.is_built_in { t!("desktop.overlay.presetNone") } else { counts }.into(),
                 faces: covers.collect(),
                 is_built_in: preset.is_built_in,
-                is_active: presets.active_id() == Some(&preset.id),
+                is_active: worn.is_some_and(|worn| worn.has(&preset.id)) || (!preset.only && presets.active_id() == Some(&preset.id)),
                 is_running: presets.applying() == Some(&preset.id),
+                operator: preset.operator.clone(),
             }
         };
         presets.all().iter().map(row).collect()
@@ -148,12 +171,28 @@ impl Render for PresetsPage {
                 .gap(px(6.))
                 .children((0..5).map(|_| Skeleton::new().height(px(64.)).corner(radius::CARD)))
                 .into_any_element(),
-            _ => div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(rows.into_iter().map(|row| self.row(row, is_busy, &tokens)))
-                .into_any_element(),
+            _ => {
+                let (sets, presets): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.operator.is_some());
+                let is_open = |row: &Row| row.operator.as_deref() == self.operator.as_deref();
+                let (open, sets): (Vec<_>, Vec<_>) = sets.into_iter().partition(is_open);
+                let named = self.operator.as_ref().map(|name| t!("desktop.ark.sets.ofOperator", name = name));
+                let has_sets = !open.is_empty() || !sets.is_empty();
+                let groups = [
+                    (named.unwrap_or_default(), open),
+                    (t!("desktop.rail.presets"), presets),
+                    (t!("desktop.ark.sets.title"), sets),
+                ];
+                let heading = |text: String| {
+                    let line = div().px(px(4.)).pt(px(6.)).text_size(text::SMALL).font_weight(FontWeight::SEMIBOLD);
+                    line.text_color(tokens.fg2).child(text)
+                };
+                let groups = groups.into_iter().filter(|(_, rows)| !rows.is_empty()).flat_map(|(title, rows)| {
+                    let title = has_sets.then(|| heading(title).into_any_element());
+                    let rows = rows.into_iter().map(|row| self.row(row, is_busy, &tokens).into_any_element());
+                    title.into_iter().chain(rows).collect::<Vec<_>>()
+                });
+                div().flex().flex_col().gap(px(6.)).children(groups).into_any_element()
+            }
         };
         let mark = icon(Lucide::Layers, px(22.), tokens.accent_text);
         div()

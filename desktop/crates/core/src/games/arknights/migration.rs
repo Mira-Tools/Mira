@@ -4,7 +4,7 @@
 //! on where it stopped, and the journal can take the library back.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fs::{self, File},
     io::{self, Write as _},
 };
@@ -12,11 +12,11 @@ use std::{
 use indexmap::IndexMap;
 
 use super::{
-    deployment::{MARKER as DEPLOYED, ModIds, now},
     files::{self, is_disabled, strip_disabled},
     filing::{self, Before, FileOptions, Filed, Folders},
     layout::{self, ModName, PENDING},
     names::Names,
+    plan::now,
     service::{LayoutBackup, LayoutFailure, LayoutRestored},
     stat::Kind,
     upkeep,
@@ -162,8 +162,6 @@ pub struct Migrated {
 pub struct Options<'a> {
     pub library: &'a Path,
     pub root: &'a Path,
-    /// The deployment, whose copies of packages that only moved are taken over.
-    pub destination: Option<&'a Path>,
     pub names: &'a Names,
     /// Called as packages are filed, with their number and how many there are. An error stops
     /// the migration; it goes on from there the next time.
@@ -178,7 +176,7 @@ struct Waiting {
 }
 
 pub fn migrate(options: Options<'_>) -> Result<Migrated> {
-    let Options { library, root, destination, names, progress } = options;
+    let Options { library, root, names, progress } = options;
     files::assert_no_links(library)?;
     let backup = backup_root(root);
     let pending = library.join(PENDING);
@@ -220,9 +218,6 @@ pub fn migrate(options: Options<'_>) -> Result<Migrated> {
     drop(log);
     put_covers_back(library, &pending)?;
     let finished = Journal::read(root)?;
-    if let Some(destination) = destination {
-        take_over_deployment(library, destination, &finished)?;
-    }
     let packages = packages(library, &finished);
     let summary = json!({ "finishedAt": now(), "packages": packages.len(), "failed": failed });
     fs::write(backup.join(SUMMARY), summary.to_string())?;
@@ -348,60 +343,6 @@ fn packages(library: &Path, journal: &Journal) -> Vec<Package> {
         }
     });
     found.collect()
-}
-
-/// The deployed copies of a package that only moved are still right. Their folders take the new
-/// identity, so that the next launch copies and reads only the packages that were cut.
-fn take_over_deployment(library: &Path, destination: &Path, journal: &Journal) -> Result<()> {
-    struct Move<'a> {
-        target: &'a Path,
-        id: String,
-    }
-    let file = destination.join(DEPLOYED);
-    let Some(mut marker) = fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
-    else {
-        return Ok(());
-    };
-    let Some(Value::Object(sources)) = marker.get_mut("sources").map(Value::take) else { return Ok(()) };
-    let ids = ModIds::load(library);
-    let deployed: HashSet<_> = sources.keys().filter_map(|file| file.split_once('\\').map(|(id, _)| id)).collect();
-    let mut renamed: HashMap<String, Move<'_>> = HashMap::new();
-    for (_, plan) in journal.finished().filter(|(_, plan)| plan.whole) {
-        if let (Some(former), [version]) = (&plan.former, plan.versions.as_slice())
-            && version.enabled
-            && version.target.exists()
-        {
-            let target = version.target.as_path();
-            let mut old = ids.of(former);
-            if !deployed.contains(old.as_str()) {
-                // An old layout may predate the first launch that records deployment aliases.
-                old = store::digest(former.to_string_lossy().as_bytes())[..20].to_owned();
-            }
-            renamed.insert(old, Move { target, id: ids.of(target) });
-        }
-    }
-    if renamed.is_empty() {
-        return Ok(());
-    }
-    let moved = sources.into_iter().map(|(relative, mut stamp)| {
-        let (folder, rest) = relative.split_once('\\').unwrap_or((&relative, ""));
-        let Some(to) = renamed.get(folder) else { return (relative, stamp) };
-        stamp[0] = files::relative(&to.target.join(rest), library).into();
-        (format!("{}\\{rest}", to.id), stamp)
-    });
-    let sources: Map<String, Value> = moved.collect();
-    for (old, to) in &renamed {
-        let (from, to) = (destination.join(old), destination.join(&to.id));
-        if from.exists() && !to.exists() {
-            files::rename_directory(&from, &to)?;
-        }
-    }
-    let order = marker.get("modOrder").and_then(Value::as_array).cloned().unwrap_or_default().into_iter();
-    let order = order.map(|id| id.as_str().and_then(|id| renamed.get(id)).map_or(id.clone(), |to| to.id.as_str().into()));
-    let order: Value = order.collect();
-    marker.insert("sources".into(), sources.into());
-    marker.insert("modOrder".into(), order);
-    layout::write_new(&file, &js::stringify(&marker))
 }
 
 fn size(directory: &Path) -> u64 {
@@ -549,16 +490,12 @@ fn join(library: &Path, id: &str, plan: &Filed, former: &Path, missing: &mut Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::games::arknights::{
-        deployment,
-        testing::{ALBUM, Library, OUTFIT, SKINPACK},
-    };
+    use crate::games::arknights::testing::{ALBUM, Library, OUTFIT, SKINPACK};
 
-    fn migrate_all(library: &Library, destination: Option<&Path>) -> Migrated {
+    fn migrate_all(library: &Library) -> Migrated {
         let options = Options {
             library: &library.mods,
             root: &library.root,
-            destination,
             names: &library.names,
             progress: &mut |_, _| Ok(()),
         };
@@ -584,17 +521,10 @@ mod tests {
                 ("avg_img_40_0__texture_40_i02[alpha].png", ALBUM),
             ],
         );
-        let card = library.add("名片/名片 · 移星桂冠", &[("[uc]nc_one__texture_bg.png", "arts/ui/namecardskin/[uc]nc_one.ab")]);
-        let destination = library.root.join("Resources");
-        let entry = |path: &Path| deployment::ModEntry {
-            path: path.to_path_buf(),
-            name: files::slashed(&files::relative(path, &library.mods)),
-            character_ids: Vec::new(),
-        };
-        library.deploy(vec![entry(&second), entry(&card)], &destination);
+        library.add("名片/名片 · 移星桂冠", &[("[uc]nc_one__texture_bg.png", "arts/ui/namecardskin/[uc]nc_one.ab")]);
         let (before, known) = (library.files(), library.rows());
         assert!(is_needed(&library.mods));
-        let result = migrate_all(&library, Some(&destination));
+        let result = migrate_all(&library);
         assert!(result.failed.is_empty(), "{:?}", result.failed);
         assert_eq!(
             library.names(),
@@ -613,7 +543,7 @@ mod tests {
         );
         // The lists kept by name are converted next; only then is the library done.
         assert_eq!(layout::state(&library.mods).unwrap().state.as_deref(), Some("settings"));
-        assert_eq!(migrate_all(&library, Some(&destination)).packages, result.packages);
+        assert_eq!(migrate_all(&library).packages, result.packages);
         layout::mark(&library.mods, None).unwrap();
         assert!(!is_needed(&library.mods));
         let art = files::join(&library.mods, "干员/缪尔赛思/漫步于黄金之梦 · 立绘/A版");
@@ -622,14 +552,6 @@ mod tests {
         assert_eq!(files::assert_loadable(&battle, None).unwrap().resources.len(), 2);
         assert_eq!(fs::read_to_string(art.join("readme.txt")).unwrap(), "作者 A");
         assert_eq!(store::json::<Value>(&store::owner(&art), "metadata").unwrap()["notes"], "我的备注");
-        // The name card only moved: its deployed copy is taken over, not made again.
-        let marker: Value = serde_json::from_slice(&fs::read(destination.join(DEPLOYED)).unwrap()).unwrap();
-        let card = files::join(&library.mods, "名片/移星桂冠/版本 1");
-        let sources: Vec<_> = marker["sources"].as_object().unwrap().iter().collect();
-        assert!(sources.iter().any(|(relative, stamp)| {
-            let source = library.mods.join(stamp[0].as_str().unwrap());
-            source.starts_with(&card) && source.exists() && destination.join(relative.as_str()).exists()
-        }));
         let old = result.packages.iter().find(|package| package.name.mod_name.ends_with("（B版）")).unwrap();
         let mut made: Vec<_> = old.versions.iter().map(|version| version.name.id()).collect();
         made.sort();
@@ -639,7 +561,7 @@ mod tests {
         assert!(restore(&library.mods, &library.root).unwrap().missing.is_empty());
         assert_eq!(library.files(), before);
         assert_eq!(library.rows(), known);
-        migrate_all(&library, Some(&destination));
+        migrate_all(&library);
         remove_backup(&library.root).unwrap();
         assert!(backup_info(&library.root).is_none());
         assert!(library.root.exists());
@@ -657,7 +579,6 @@ mod tests {
             let options = Options {
                 library: &library.mods,
                 root: &library.root,
-                destination: None,
                 names: &library.names,
                 progress: &mut |_, _| {
                     ensure!(!files::has_stopped(), "stopped");
@@ -670,7 +591,7 @@ mod tests {
                 break;
             }
         }
-        migrate_all(&library, None);
+        migrate_all(&library);
         let names = library.names();
         assert_eq!(names.len(), 9, "{names:?}");
         assert_eq!(names.iter().filter(|name| !name.contains("DISABLED_")).count(), 3);

@@ -3,7 +3,6 @@
 use std::{fs, sync::MutexGuard};
 
 use super::{
-    deployment::{self, Deploy, ModEntry},
     files, layout,
     names::Names,
     placement, upkeep,
@@ -101,12 +100,6 @@ impl Library {
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .unwrap()
-    }
-
-    pub fn deploy(&self, entries: Vec<ModEntry>, destination: &Path) {
-        let options =
-            Deploy { library: &self.mods, destination, game: None, changed: None, force: false, can_reuse_build: None };
-        deployment::deploy(options, &deployment::prepare(entries, None).unwrap()).unwrap();
     }
 
     pub fn tidy(&self) -> Option<upkeep::Tidied> {

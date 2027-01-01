@@ -1,18 +1,25 @@
 //! Switches the loader applies when the manager starts the game. Each one is stored on the
 //! Arknights entry of the configuration and needs a capability of the tools.
 
-use super::{GAME, component, files};
+use super::{GAME, component, cursor, files, runtime};
 use crate::{games::settings, prelude::*};
+
+/// How many pictures a second the game draws while another window is in front.
+const BACKGROUND_FPS: &str = "arknightsBackgroundFps";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LaunchOption {
     OriginalHd,
     Window,
     Mouse,
+    /// The system's cursor in place of the game's.
+    Cursor,
+    /// What is on the screen follows a switch at once. Still to be proven in the game.
+    ScreenRefresh,
 }
 
 impl LaunchOption {
-    pub const ALL: [Self; 3] = [Self::OriginalHd, Self::Window, Self::Mouse];
+    pub const ALL: [Self; 5] = [Self::OriginalHd, Self::Window, Self::Mouse, Self::Cursor, Self::ScreenRefresh];
 
     /// The field of the game's configuration.
     pub const fn field(self) -> &'static str {
@@ -20,6 +27,8 @@ impl LaunchOption {
             Self::OriginalHd => "arknightsOriginalHD",
             Self::Window => "arknightsResizableWindow",
             Self::Mouse => "arknightsCoalesceMouse",
+            Self::Cursor => "arknightsSystemCursor",
+            Self::ScreenRefresh => "arknightsScreenRefresh",
         }
     }
 
@@ -28,6 +37,8 @@ impl LaunchOption {
             Self::OriginalHd => "texture-hd-v1",
             Self::Window => "aspect-window-resize-v1",
             Self::Mouse => "raw-mouse-coalesce-v1",
+            Self::Cursor => "runtime-cursor-v1",
+            Self::ScreenRefresh => "screen-refresh-v1",
         }
     }
 
@@ -37,6 +48,8 @@ impl LaunchOption {
             Self::OriginalHd => "originalHD",
             Self::Window => "window",
             Self::Mouse => "mouse",
+            Self::Cursor => "cursor",
+            Self::ScreenRefresh => "screenRefresh",
         }
     }
 
@@ -45,11 +58,14 @@ impl LaunchOption {
             Self::OriginalHd => None,
             Self::Window => Some("--resizable-window"),
             Self::Mouse => Some("--coalesce-mouse"),
+            Self::Cursor => Some("--system-cursor"),
+            Self::ScreenRefresh => Some("--screen-refresh"),
         }
     }
 
     pub fn is_enabled(self) -> bool {
         settings::game(GAME).is_some_and(|game| game.flag(self.field(), false))
+            || (self == Self::Cursor && cursor::was_replaced())
     }
 }
 
@@ -75,8 +91,7 @@ pub(super) fn configured_game() -> Result<PathBuf> {
 pub fn status(option: LaunchOption) -> Result<LaunchOptionStatus> {
     let game_path = configured_game()?;
     let supported = component::package()?.has(option.capability());
-    let running = component::is_running()?;
-    Ok(LaunchOptionStatus { game_path, enabled: option.is_enabled(), supported, game_running: running })
+    Ok(LaunchOptionStatus { game_path, enabled: option.is_enabled(), supported, game_running: runtime::is_running() })
 }
 
 /// `game_path` is the one the page showed; the change is refused when it is another by now.
@@ -87,16 +102,45 @@ pub fn set_enabled(option: LaunchOption, enabled: bool, game_path: &Path) -> Res
     let text = |name: &str| t!(format!("arknights.{}.{name}", option.name()));
     ensure!(!before.game_running, text("gameRunning"));
     ensure!(!enabled || before.supported, text("unsupported"));
+    if option == LaunchOption::Cursor {
+        cursor::settle()?;
+    }
     settings::update_game(GAME, |game| game.set(option.field(), enabled))?;
     Ok(LaunchOptionStatus { enabled, ..before })
 }
 
+/// Nothing for the game's own rate.
+pub fn background_fps() -> Option<u32> {
+    let game = settings::game(GAME)?;
+    let rate = u32::try_from(game.value(BACKGROUND_FPS).as_u64()?).ok()?;
+    (5..=120).contains(&rate).then_some(rate)
+}
+
+/// From the next start on.
+pub fn set_background_fps(rate: Option<u32>) -> Result<()> {
+    ensure!(rate.is_none() || component::supports("background-fps-v1"), t!("arknights.backgroundFps.unsupported"));
+    settings::update_game(GAME, |game| game.set(BACKGROUND_FPS, rate)).map(drop)
+}
+
+/// Everything the loader is told at a start.
+pub(super) fn arguments() -> Result<Vec<String>> {
+    let mut arguments = Vec::new();
+    for option in LaunchOption::ALL {
+        arguments.extend(argument(option)?.map(str::to_owned));
+    }
+    if let Some(rate) = background_fps().filter(|_| component::supports("background-fps-v1")) {
+        arguments.extend(["--background-fps".to_owned(), rate.to_string()]);
+    }
+    Ok(arguments)
+}
+
 /// The loader's argument for an option that is on. Fails when the tools cannot do it.
-pub fn argument(option: LaunchOption) -> Result<Option<&'static str>> {
+fn argument(option: LaunchOption) -> Result<Option<&'static str>> {
     if !option.is_enabled() {
         return Ok(None);
     }
+    // An experiment that the tools no longer have is no reason to keep the game from starting.
     let supported = component::package()?.has(option.capability());
-    ensure!(supported, t!(format!("arknights.{}.unsupported", option.name())));
-    Ok(option.argument())
+    ensure!(supported || option == LaunchOption::ScreenRefresh, t!(format!("arknights.{}.unsupported", option.name())));
+    Ok(option.argument().filter(|_| supported))
 }

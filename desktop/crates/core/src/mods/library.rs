@@ -175,7 +175,15 @@ pub fn list_mods(character_name: &str) -> Result<ModList> {
     let definitions = skins::sections_for(&keys);
     let mut scopes = if is_arknights {
         let paths: Vec<PathBuf> = folders.iter().map(|folder| folder.path.clone()).collect();
-        arknights::appearance::inspect_appearances(&paths, &definitions)?.into_iter().map(Some).collect()
+        let found = arknights::appearance::inspect_appearances(&paths, &definitions).into_iter().zip(&paths);
+        // The list of problems says what is wrong with a broken one.
+        let scopes = found.map(|(scope, path)| {
+            scope.unwrap_or_else(|error| {
+                warn!("resources of {}: {error:#}", path.display());
+                Default::default()
+            })
+        });
+        scopes.map(Some).collect()
     } else {
         vec![None; folders.len()]
     };

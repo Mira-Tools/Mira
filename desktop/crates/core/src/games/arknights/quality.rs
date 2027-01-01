@@ -1,33 +1,59 @@
-//! Which Mods are built with enhanced pictures, chosen for everything, by operator or by part.
+//! How pictures are enlarged, chosen for everything, and which operators and parts are left out.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{GAME, resource_groups::selection_key, service};
+use super::{GAME, enhance, resource_groups::selection_key, service};
 use crate::{games::settings, prelude::*};
 
 const FIELD: &str = "arknightsQuality";
+
+/// The choice after it changed, wherever that was done.
+pub static QUALITY_CHANGED: Topic<Quality> = Topic::new();
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HdMode {
+    Off,
+    Fast,
+    #[default]
+    Quality,
+}
+
+impl HdMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Fast, Self::Quality];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fast => "fast",
+            Self::Quality => "quality",
+        }
+    }
+}
 
 /// Saved as `arknightsQuality` of the game. The worker reads the same names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Quality {
+    /// Whether there is a mode other than [`HdMode::Off`].
     pub enabled: bool,
+    pub mode: HdMode,
     pub disabled_operators: Vec<String>,
     pub disabled_parts: Vec<String>,
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Self { enabled: true, disabled_operators: Vec::new(), disabled_parts: Vec::new() }
+        Self { enabled: true, mode: HdMode::default(), disabled_operators: Vec::new(), disabled_parts: Vec::new() }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "scope")]
 pub enum QualityChange {
-    Global { enabled: bool },
+    Global { mode: HdMode },
     /// The operator of [`QualityRequest::character_name`].
     Operator { enabled: bool },
     Part { enabled: bool, part: String },
@@ -68,8 +94,12 @@ pub fn normalize(saved: &Value) -> Quality {
         let all = saved[name].as_array().into_iter().flatten().filter_map(Value::as_str);
         sorted(all.filter(|text| valid(text)).map(str::to_owned))
     };
+    // Before there were modes the pictures were enlarged or not.
+    let mode = HdMode::deserialize(&saved["mode"]).unwrap_or_default();
+    let mode = if saved["enabled"] == false { HdMode::Off } else { mode };
     Quality {
-        enabled: saved["enabled"] != false,
+        enabled: mode != HdMode::Off,
+        mode,
         disabled_operators: texts("disabledOperators", is_operator),
         disabled_parts: texts("disabledParts", |key| selection_key(key).as_deref() == Some(key)),
     }
@@ -90,8 +120,8 @@ pub fn permits(quality: &Quality, key: &str) -> bool {
 
 fn updated(mut quality: Quality, change: &QualityChange, operators: &[String]) -> Result<Quality> {
     let (list, keys, enabled) = match change {
-        QualityChange::Global { enabled } => {
-            quality.enabled = *enabled;
+        QualityChange::Global { mode } => {
+            (quality.mode, quality.enabled) = (*mode, *mode != HdMode::Off);
             return Ok(quality);
         }
         QualityChange::Operator { enabled } => (&mut quality.disabled_operators, operators.to_vec(), *enabled),
@@ -115,9 +145,11 @@ pub fn state(request: &QualityRequest) -> Result<QualityState> {
     let operators = sorted(ids.into_iter().map(|id| id.to_lowercase()).filter(|id| is_operator(id)));
     let mut quality = read();
     if let Some(change) = &request.change {
-        ensure!(!service::is_busy(), t!("arknights.errors.busy"));
+        ensure!(service::stop_refresh() || !service::is_busy(), t!("arknights.errors.busy"));
         quality = updated(quality, change, &operators)?;
         settings::update_game(GAME, |game| game.set(FIELD, &quality))?;
+        enhance::mode_changed();
+        QUALITY_CHANGED.emit(quality.clone());
     }
     Ok(QualityState { quality, operators })
 }
@@ -141,7 +173,16 @@ mod tests {
         let quality = updated(quality, &QualityChange::Part { enabled: true, part: part.into() }, &[]).unwrap();
         assert!(permits(&quality, part));
         assert!(updated(quality.clone(), &QualityChange::Operator { enabled: false }, &[]).is_err());
-        let quality = updated(quality, &QualityChange::Global { enabled: false }, &[]).unwrap();
+        let quality = updated(quality, &QualityChange::Global { mode: HdMode::Off }, &[]).unwrap();
         assert!(!permits(&quality, "") && !permits(&quality, part));
+    }
+
+    #[test]
+    fn a_choice_from_before_there_were_modes_keeps_its_meaning() {
+        let mode = |saved: Value| normalize(&saved).mode;
+        assert_eq!(mode(json!({ "enabled": true })), HdMode::Quality);
+        assert_eq!(mode(json!({ "enabled": false })), HdMode::Off);
+        assert_eq!(mode(json!({ "enabled": true, "mode": "fast" })), HdMode::Fast);
+        assert!(!normalize(&json!({ "mode": "off" })).enabled);
     }
 }

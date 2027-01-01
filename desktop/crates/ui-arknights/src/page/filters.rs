@@ -102,7 +102,7 @@ impl Choices {
     pub fn summary(&self) -> String {
         let group = self.group.map(Group::name);
         let status = (self.status != Status::Everything).then(|| status_name(self.status, self.operators));
-        let favorites = self.favorites.then(|| t!("overlay.library.favorites"));
+        let favorites = self.favorites.then(|| t!("desktop.ark.versions.pinned"));
         let set: Vec<_> = [group, status, favorites].into_iter().flatten().collect();
         if set.is_empty() { t!("desktop.arknights.filter") } else { set.join(" · ") }
     }
@@ -128,10 +128,7 @@ impl Choices {
                 Change::Status(status),
             ));
         }
-        if self.operators {
-            menu =
-                menu.item(entry(t!("overlay.library.favorites"), self.favorites, Change::Favorites(!self.favorites)));
-        }
+        menu = menu.item(entry(t!("desktop.ark.versions.pinned"), self.favorites, Change::Favorites(!self.favorites)));
         if self.groups.len() > 1 || self.group.is_some() {
             let title =
                 if self.operators { t!("overlay.library.profession") } else { t!("arknights.categories.group") };

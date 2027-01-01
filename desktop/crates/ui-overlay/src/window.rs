@@ -84,6 +84,12 @@ impl OverlayWindow {
         }
     }
 
+    /// Says something in the window. False when it is not shown.
+    pub fn say(&self, message: Toast, cx: &mut App) -> bool {
+        let Some(made) = self.main.as_ref().filter(|_| self.is_open()) else { return false };
+        made.window.update(cx, |_, window, cx| message.show_in(window, cx)).is_ok()
+    }
+
     /// Hides the window and gives the keyboard back to the game.
     pub fn hide(&self) {
         rules::hide();

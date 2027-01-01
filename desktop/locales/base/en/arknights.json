@@ -45,7 +45,7 @@
     }
   },
   "quality": {
-    "global": "Texture enhancement",
+    "global": "AI upscaling",
     "description": "Enhance Mod previews and game textures by default. Turning this off pauses enhancement without clearing operator or part exceptions. In-game changes take effect after a Mod launch or resource reload.",
     "operator": "Operator HD",
     "part": "Part HD",
@@ -64,6 +64,7 @@
     "companion": "Companion image",
     "before": "Before",
     "after": "After",
+    "modes": {"off": "Original", "fast": "Fast", "quality": "Quality"},
     "title": "Visual comparison",
     "side": "Side by side",
     "overlay": "Overlay",
@@ -154,7 +155,6 @@
     "chapterTitles": "Chapter title pictures · {{part}}",
     "categoryEmpty": "The game's own list cannot be read and there are no Mods yet",
     "search": "Search names or Mods",
-    "voiceHint": "The PC client cannot replace voices. This version can only be listened to.",
     "convertHint": "Not converted to PC resources yet. The conversion tools are in the menu on the right.",
     "background": "Background",
     "titlePicture": "Title",
@@ -264,18 +264,15 @@
   "tools": "Diagnose, repair and convert",
   "cursor": {
     "title": "Mouse",
-    "useSystem": "Use system cursor",
     "hint": "Switch while the game is closed. Takes effect next launch. Turning this off restores the game cursor.",
-    "checking": "Checking cursor resources…",
     "refresh": "Check again",
     "enabled": "System cursor enabled. Takes effect next launch.",
-    "restored": "Game cursor restored. Takes effect next launch.",
     "gameRunning": "Close Arknights before switching the cursor.",
-    "unsupported": "No supported cursor resource was found. Update the game and check again.",
-    "missing": "The cursor resource is missing. Turn this off to try restoring the backup.",
-    "componentMissing": "The system cursor component is missing. Reinstall or build the component.",
+    "unsupported": "Update the Arknights component to use the system cursor.",
     "componentInvalid": "System cursor component verification failed. Reinstall or build the component.",
-    "operationFailed": "The cursor operation failed. Check the resources and try again."
+    "operationFailed": "The cursor operation failed. Check the resources and try again.",
+    "label": "Use system cursor",
+    "disabled": "Game cursor restored. Takes effect next launch."
   },
   "launchOption": {
     "checking": "Checking…",
@@ -320,9 +317,8 @@
   "creating": "Creating copy…",
   "created": "Created {{name}} with {{count}} resources, disabled by default.",
   "copyHint": "The original Mod is preserved. Review the new copy before enabling it. Matching names does not verify the in-game appearance.",
-  "syncFailed": "M4A sync failed: {{error}}. Correct the problem and sync again in game settings.",
-  "skippedMods": "The current game version changed the main artwork or model of {{count}} Mods, so the game's own is used: {{names}}. Choose “Diagnose, repair and convert” in the version's menu.",
-  "checkedSkippedMods": "Arknights resources were updated and changed the main artwork or model of {{count}} Mods. The game's own will be used at launch: {{names}}. Choose “Diagnose, repair and convert” in the version's menu.",
+  "skippedMods": "{{count}} Mods are not used, the game's own are shown instead: {{names}}",
+  "checkedSkippedMods": "Arknights was updated. {{count}} Mods will not be used at the next start: {{names}}",
   "sharedSection": "Shared / Multiple outfits",
   "sharedSubtitle": "Multiple outfits or unconfirmed scope",
   "affectedAppearances": "Affected appearances: {{names}}",
@@ -346,13 +342,9 @@
     "loaderHint": "The loader and converter are built from the Arknights-Mod-Tools repository.",
     "prepare": "Prepare PC bundles",
     "prepared": "Prepared {{bundleCount}} PC bundles without starting the game.",
-    "destination": "Enabled resource directory",
-    "destinationHint": "Enabled resources are synced here, then applied to separate copies of current PC bundles. Original game files are read-only.",
     "source": "Component source",
     "sourceHint": "Submodules track upstream branches. Every build records its actual commits and artifact hashes.",
     "viewSource": "View source",
-    "sync": "Sync enabled Mods",
-    "synced": "Synced {{modCount}} Mods and {{fileCount}} files.",
     "workerMissing": "Source-built resource component is missing. Operator and Mod library management remain available.",
     "readOnly": "Diagnostics, conversion and preparation only read game files. Generated PC bundles stay in the QAQR data directory.",
     "quality": "Sharper images"
@@ -477,6 +469,7 @@
       "noGame": "Set the Arknights game path in settings to see game resources.",
       "noBundle": "The game does not have this bundle.",
       "missing": "This item is no longer in the Mod. Reopen the preview.",
+      "damagedModel": "The model file is damaged and cannot be shown.",
       "unreadable": "The preview is still unreadable after re-extraction. Check the source files.",
       "changed": "The Mod's files have changed. Reopen the preview.",
       "component": "The installed Arknights tools cannot read previews yet. Update the component."
@@ -488,7 +481,7 @@
     "reloadNotRunning": "Start Arknights using the QAQR loader before reloading a Mod.",
     "reloadUnavailable": "The running game is not connected to a loader that supports single-Mod reload. Restart it once using the updated QAQR loader.",
     "reloadUnsupported": "This game build lacks the interfaces required for single-Mod reload. Regular loading remains available.",
-    "invalidManifest": "The resource manifest contains invalid, missing, duplicate or out-of-root files. Analyze the Mod again and create a new copy.",
+    "invalidManifest": "The list of resources does not match the files. Import the Mod again.",
     "selectionRequired": "Select the resources to include before creating a copy.",
     "link": "Mod and loading directories cannot contain symbolic links or junctions.",
     "gameWrite": "The Arknights game directory is read-only. Choose a Mod library outside it.",
@@ -507,7 +500,7 @@
     "gameRunning": "Exit Arknights before preparing new PC bundles.",
     "workerMissing": "The Arknights resource conversion component is not installed.",
     "workerFailed": "The resource conversion component failed.",
-    "timeout": "Resource processing timed out. Try a smaller Mod.",
+    "timeout": "The resources took too long. Try again.",
     "modMissing": "The Mod is missing or has moved. Refresh the list.",
     "changed": "The Mod, game settings or analysis has changed. Analyze again before creating a copy.",
     "busy": "Another Arknights operation is running. Try again shortly.",
@@ -553,5 +546,21 @@
     "running": "Repairing Mods",
     "done": "All enabled Mods fit the current game version",
     "failed": "Mods could not be repaired"
+  },
+  "screenRefresh": {
+    "label": "Refresh the screen after a switch",
+    "hint": "Pictures and models on the screen change to the new version at once, without opening the page again. Applies the next time Mira starts the game",
+    "enabled": "The screen is refreshed after a switch from the next start on",
+    "disabled": "The screen is no longer refreshed from the next start on",
+    "gameRunning": "Close Arknights before changing this",
+    "unsupported": "Update the Arknights component to refresh the screen."
+  },
+  "backgroundFps": {
+    "label": "Frame rate in the background",
+    "hint": "Draws fewer pictures while another window is in front. Tools that read the picture, such as MAA, may become slower at a low rate",
+    "own": "Unlimited",
+    "rate": "{{rate}} FPS",
+    "saved": "Saved. Applies from the next start on",
+    "unsupported": "Update the Arknights component to limit the frame rate."
   }
 }

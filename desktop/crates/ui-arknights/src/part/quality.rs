@@ -4,12 +4,13 @@
 use std::rc::Rc;
 
 use qaqr_core::{
-    api::arknights::{Quality, QualityChange},
+    api::arknights::{Quality, QualityChange, arknights_is_running, arknights_reload_bundles},
     games::arknights::view::stories::operator_ids,
+    task,
 };
 use qaqr_ui::{label::tooltip, prelude::*};
 
-use crate::library::ArknightsLibrary;
+use crate::{actions::say_reload, library::ArknightsLibrary};
 
 /// The choice as it is now.
 pub struct Hd(Option<Rc<Quality>>);
@@ -71,6 +72,26 @@ impl QualitySwitch {
     }
 }
 
+/// The choice is for builds. A running game can take one part at once.
+fn offer_reload(bundle: Option<String>, window: &Window, cx: &mut App) {
+    let toast = Toast::new(t!("desktop.arknights.hd.saved")).info().key("arknights-quality");
+    let Some(bundle) = bundle else { return toast.show_in(window, cx) };
+    toast
+        .action(t!("desktop.arknights.hd.apply"), move |window, cx| {
+            let bundle = bundle.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let done = task::attempt(move || arknights_reload_bundles(vec![bundle])).await;
+                    let _ = cx.update(|window, cx| match done {
+                        Ok(reload) => say_reload(&reload, window, cx),
+                        Err(error) => Toast::error(&error).show_in(window, cx),
+                    });
+                })
+                .detach();
+        })
+        .show_in(window, cx);
+}
+
 impl RenderOnce for QualitySwitch {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.tokens().clone();
@@ -108,11 +129,19 @@ impl RenderOnce for QualitySwitch {
                 };
                 let done =
                     library.update(cx, |library, cx| library.read_quality(Some((character.clone(), change)), cx));
+                let bundle = match &scope {
+                    Scope::Part { key, .. } => key.split("::").next().map(str::to_owned),
+                    Scope::Operator(_) => None,
+                };
                 window
                     .spawn(cx, async move |cx| {
-                        if let Err(error) = done.await {
-                            let _ = cx.update(|window, cx| Toast::error(&error).show_in(window, cx));
-                        }
+                        let result = done.await;
+                        let running = task::attempt(|| Ok(arknights_is_running())).await.unwrap_or(false);
+                        let _ = cx.update(|window, cx| match result {
+                            Ok(()) if running => offer_reload(bundle, window, cx),
+                            Ok(()) => {}
+                            Err(error) => Toast::error(&error).show_in(window, cx),
+                        });
                     })
                     .detach();
             }))

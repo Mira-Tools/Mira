@@ -207,7 +207,7 @@ pub struct SubjectEntry {
     pub enabled: bool,
 }
 
-/// A Mod of the library as the category pages list it.
+/// A Mod of the library as the category pages and the list of versions know it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LibraryMod {
@@ -449,15 +449,16 @@ fn inspect(folder: &Path, outfits: &Outfits<'_>) -> Result<(AppearanceScope, Lis
     Ok((scope, listing))
 }
 
-/// What each folder holds, in their order. Kept until something in a folder changes.
-pub fn inspect_appearances(folders: &[PathBuf], sections: &[AppearanceSection]) -> Result<Vec<AppearanceScope>> {
+/// What each folder holds, in their order. Kept until something in a folder changes. One that
+/// cannot be read takes none of the others with it.
+pub fn inspect_appearances(folders: &[PathBuf], sections: &[AppearanceSection]) -> Vec<Result<AppearanceScope>> {
     let variant: Vec<_> = sections.iter().map(|section| (&section.section_id, section.kind, &section.aliases)).collect();
     let variant = js::stringify(&variant);
     let request = |folder: &PathBuf| Request { directory: folder.clone(), variant: variant.clone() };
     let requests: Vec<_> = folders.iter().map(request).collect();
     let outfits = Outfits::new(sections);
     let scan = |at: usize| inspect(&folders[at], &outfits);
-    library_cache::batch(Lane::Detail, ScanOptions::default(), &requests, scan, |_| true).results.into_iter().collect()
+    library_cache::batch(Lane::Detail, ScanOptions::default(), &requests, scan, |_| true).results
 }
 
 /// What is kept of a Mod of the library.
@@ -496,9 +497,6 @@ fn read_row(entry: &SubjectEntry) -> Result<(Row, Listing)> {
         let bundles: IndexSet<&String> = resources.iter().map(|own| &own.bundle).collect();
         row.routes = Some(bundles.into_iter().cloned().collect());
     }
-    if row.subjects.is_empty() {
-        return Ok((row, listing));
-    }
     row.bundles = parts(&resources, entry.enabled);
     if row.bundles.is_empty() {
         row.subject_count = Some(count);
@@ -530,15 +528,15 @@ fn routes() -> &'static RwLock<Routes> {
     &ROUTES
 }
 
-/// The subjects of every Mod that has any besides an operator's own.
+/// Every Mod with its subjects. One that is only about its own operator has none.
 pub fn inspect_library_subjects(entries: &[SubjectEntry], options: ScanOptions<'_>) -> Result<(Vec<LibraryMod>, ScanStats)> {
     let request = |entry: &SubjectEntry| Request {
         directory: entry.directory.clone(),
         variant: js::stringify(&(entry.has_operator, entry.enabled)),
     };
     let requests: Vec<_> = entries.iter().map(request).collect();
-    // Rows kept by older managers lack the parts of what they could not place.
-    let usable = |row: &Row| row.subjects.is_empty() || !row.bundles.is_empty() || row.package_mode.is_some();
+    // Rows kept by older managers lack the parts of what they could not place, and of operators.
+    let usable = |row: &Row| !row.bundles.is_empty() || row.package_mode.is_some();
     let batch = library_cache::batch(Lane::Library, options, &requests, |at| read_row(&entries[at]), usable);
     let mut known = routes().write().unwrap_or_else(PoisonError::into_inner);
     if options.library.is_some() {
@@ -556,19 +554,17 @@ pub fn inspect_library_subjects(entries: &[SubjectEntry], options: ScanOptions<'
         if let Some(bundles) = row.routes {
             known.insert(entry.directory.clone(), bundles.into_iter().collect());
         }
-        if !row.subjects.is_empty() {
-            mods.push(LibraryMod {
-                character_name: entry.character_name.clone(),
-                mod_name: entry.mod_name.clone(),
-                enabled: entry.enabled,
-                display_name: row.display_name.unwrap_or_default(),
-                package_name: row.package_name,
-                subjects: row.subjects,
-                bundles: row.bundles,
-                package_mode: row.package_mode,
-                subject_count: row.subject_count,
-            });
-        }
+        mods.push(LibraryMod {
+            character_name: entry.character_name.clone(),
+            mod_name: entry.mod_name.clone(),
+            enabled: entry.enabled,
+            display_name: row.display_name.unwrap_or_default(),
+            package_name: row.package_name,
+            subjects: row.subjects,
+            bundles: row.bundles,
+            package_mode: row.package_mode,
+            subject_count: row.subject_count,
+        });
     }
     Ok((mods, batch.stats))
 }
@@ -620,5 +616,30 @@ mod tests {
         let summon = "skinpack/token_10009_gdglow_orb.ab";
         assert_eq!(scope(&[("token_10009_gdglow_orb_sea#3.png", summon)]).section_id, "skin:sea");
         assert_eq!(scope(&[("token_10009_gdglow_orb[alpha].png", summon)]).section_id, "base");
+    }
+
+    #[test]
+    fn a_broken_version_takes_no_other_with_it_and_an_operators_own_are_listed() {
+        use crate::games::arknights::testing::{Library, OUTFIT};
+        let library = Library::new();
+        let whole = library.add("干员/缪尔赛思/立绘/好的", &OUTFIT[..1]);
+        let broken = library.mods.join("干员/缪尔赛思/立绘/坏的");
+        std::fs::create_dir_all(&broken).unwrap();
+        let resources = r#"{"schemaVersion":1,"resources":[{"file":"gone.png","target":"gone.png","bundle":"chararts/a.ab"}]}"#;
+        std::fs::write(broken.join(files::RESOURCE_MANIFEST), resources).unwrap();
+        let found = inspect_appearances(&[whole.clone(), broken.clone()], &[]);
+        assert!(found[0].as_ref().is_ok_and(|scope| scope.bundles.len() == 1) && found[1].is_err());
+
+        let entry = |directory: &PathBuf, name: &str| SubjectEntry {
+            directory: directory.clone(),
+            has_operator: true,
+            character_name: "缪尔赛思".into(),
+            mod_name: format!("立绘›{name}"),
+            enabled: false,
+        };
+        let entries = [entry(&whole, "好的"), entry(&broken, "坏的")];
+        let (mods, _) = inspect_library_subjects(&entries, ScanOptions::default()).unwrap();
+        assert_eq!(mods.len(), 2);
+        assert!(mods[0].subjects.is_empty() && mods[0].bundles.len() == 1 && mods[0].display_name == "好的");
     }
 }

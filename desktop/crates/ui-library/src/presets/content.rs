@@ -1,7 +1,10 @@
 //! What is in a preset: its characters with their Mods, and what using it would change.
 
 use qaqr_core::{
-    games::{arknights::view::listed::Tab, definitions::ARKNIGHTS},
+    games::{
+        arknights::{layout::version_label, view::listed::Tab},
+        definitions::ARKNIGHTS,
+    },
     view::{
         dates,
         presets::{Change, Entry},
@@ -16,6 +19,7 @@ use super::{
     model::{entries, remove_mod},
     mod_count, name,
     page::{Filter, PresetsPage, Shown},
+    share,
 };
 
 /// The height of the bar with the title and that of the filters below it.
@@ -35,6 +39,15 @@ fn warning(text: String, tokens: &Tokens) -> impl IntoElement + use<> {
         .tooltip(qaqr_ui::label::tooltip(text))
 }
 
+/// What using a preset of chosen parts does, in one sentence.
+fn changes(preset: &Preset) -> String {
+    match (mod_count(preset), preset.originals.len()) {
+        (versions, 0) => t!("desktop.ark.sets.uses", versions = versions),
+        (0, originals) => t!("desktop.ark.sets.givesBack", originals = originals),
+        (versions, originals) => t!("desktop.ark.sets.changes", versions = versions, originals = originals),
+    }
+}
+
 impl PresetsPage {
     /// The title with the search and the main action.
     fn head(&self, preset: Option<&Preset>, searched: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -44,12 +57,26 @@ impl PresetsPage {
         let note = match preset {
             None => Some(t!("desktop.presets.currentNote")),
             Some(preset) if preset.is_built_in => Some(t!("settings.presets.noModHint")),
+            Some(preset) if preset.only && preset.description.is_empty() => Some(changes(preset)),
             Some(preset) => Some(preset.description.clone()).filter(|note| !note.is_empty()).or_else(|| {
                 let date = dates::written(preset.updated_at.as_deref()?);
                 Some(t!("settings.presets.updatedAt", date = date))
             }),
         };
-        let active = preset.is_some_and(|preset| presets.active_id() == Some(&preset.id));
+        let active = preset.is_some_and(|preset| {
+            if preset.only { self.worn.contains(&preset.id) } else { presets.active_id() == Some(&preset.id) }
+        });
+        let only = preset.filter(|preset| preset.only).map(|preset| {
+            let hint = qaqr_ui::label::tooltip(changes(preset));
+            div().id("only").flex_none().child(Badge::new(t!("desktop.ark.sets.only"))).tooltip(hint)
+        });
+        let missing = preset.filter(|preset| !preset.wanted.is_empty()).cloned().map(|preset| {
+            Button::new("missing", t!("desktop.ark.sets.missingCount", count = preset.wanted.len()))
+                .ghost()
+                .icon(Lucide::CircleDashed)
+                .tone(Tone::Warning)
+                .on_click(move |_, window, cx| share::missing(&preset, window, cx))
+        });
         let applying = preset.is_some_and(|preset| presets.applying() == Some(&preset.id));
         let blocked = presets.applying().is_some() && !applying;
         let other = preset.and_then(|preset| self.other_loader(preset, cx));
@@ -109,6 +136,7 @@ impl PresetsPage {
                                     .child(title),
                             )
                             .children(loader)
+                            .children(only)
                             .when(active, |title| title.child(Badge::new(t!("settings.presets.active")).tone(Tone::Accent))),
                     )
                     .children(note.map(|note| {
@@ -122,6 +150,7 @@ impl PresetsPage {
                             .child(note)
                     })),
             )
+            .children(missing)
             .when(searched, |head| head.child(self.search_field(cx)))
             .children(more)
             .child(action)
@@ -184,7 +213,7 @@ impl PresetsPage {
         let installed = self.installed(character, cx);
         let found = installed.as_ref().and_then(|mods| mods.get(&entry.mod_name)).cloned();
         let missing = installed.is_some() && found.is_none();
-        let title = found.as_ref().map_or(&entry.mod_name, |item| &item.display_name);
+        let title = found.as_ref().map_or_else(|| version_label(&entry.mod_name), |item| item.display_name.as_str()).to_owned();
         let cover = found.as_ref().and_then(|item| self.cover(character, item, cx));
         let conflict = entry.change == Change::Keep
             && self.contents.on + self.contents.off == 0
@@ -311,6 +340,7 @@ impl PresetsPage {
             let text = match &preset {
                 None => t!("desktop.presets.nothingOn"),
                 Some(preset) if preset.is_built_in => t!("desktop.presets.nothingOn"),
+                Some(preset) if !preset.originals.is_empty() => changes(preset),
                 Some(_) => t!("mods.presets.noMods"),
             };
             middle(EmptyState::new(Lucide::Layers, text).into_any_element())

@@ -7,7 +7,7 @@ use qaqr_core::{api::arknights_preview::Priority, error::Error, games::arknights
 use qaqr_ui::prelude::*;
 
 use super::{Previewer, load::extract};
-use crate::sound::{Player, Sound};
+use crate::sound::{Player, Sound, set_volume, volume};
 
 const LINE: Pixels = px(48.);
 /// The line that plays has a bar for the time below it.
@@ -116,6 +116,29 @@ impl Previewer {
         cx.notify();
     }
 
+    /// How loud sounds are, beside the one that plays.
+    fn loudness(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let now = volume();
+        let symbol = if now <= 0. { Lucide::VolumeX } else if now < 0.5 { Lucide::Volume1 } else { Lucide::Volume2 };
+        let this = cx.weak_entity();
+        IconButton::new("volume", symbol, t!("desktop.arkPreview.volume")).size(px(28.)).align_end().popover(move |_, _| {
+            let (change, keep) = (this.clone(), this.clone());
+            let slider = Slider::new("loud", f64::from(volume()))
+                .range(0., 1.)
+                .step(0.01)
+                .format(|value| format!("{:.0} %", value * 100.))
+                .on_change(move |value: &f64, _, cx| {
+                    set_volume(*value as f32, false);
+                    let _ = change.update(cx, |_, cx| cx.notify());
+                })
+                .on_commit(move |value: &f64, _, cx| {
+                    set_volume(*value as f32, true);
+                    let _ = keep.update(cx, |_, cx| cx.notify());
+                });
+            div().w(px(220.)).p(px(12.)).child(slider)
+        })
+    }
+
     pub(super) fn sound_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.sounds.player.as_ref().is_some_and(Player::has_ended) {
             self.sounds.stop();
@@ -186,7 +209,8 @@ impl Previewer {
                                 )
                             }),
                     )
-                    .child(div().flex_none().text_size(text::SMALL).text_color(tokens.fg3).child(time)),
+                    .child(div().flex_none().text_size(text::SMALL).text_color(tokens.fg3).child(time))
+                    .when(player.is_some(), |row| row.child(self.loudness(cx))),
             )
             // The only sound keeps its bar, so that its card has no hole where the bar comes.
             .when(player.is_some() || self.sounds.lines.len() == 1, |row| {

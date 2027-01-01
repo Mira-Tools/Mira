@@ -3,7 +3,7 @@
 use std::{
     collections::VecDeque,
     fs,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -15,12 +15,14 @@ use super::{
         files::{self, file_name},
         filing::{self, FileOptions, Folders},
         import_pc::{self, Converted, Stage},
-        game_bundles, import_review, resource_groups,
+        game_bundles, import_log, import_review, resource_groups,
         layout::{self, ModName},
+        plan::{self, ModEntry, Plan, Supply},
+        problems::IMPORT_ISSUE,
         thumbnails,
     },
     Analysis, ArchiveInfo, CreatedCopy, Existing, Imported, ResourcePlan, SectionName, SkipReason, SkippedVersion,
-    Paths, VersionInfo,
+    Paths, SkippedMod, VersionInfo,
     building::{run_worker, supports_capability},
     library::{character_ids, names, paths, ready, resolve_mod, validate_library},
     state::Busy,
@@ -34,9 +36,6 @@ use crate::{
     support::js,
     system,
 };
-
-/// Why an imported bundle could not be converted, or how much of it was left out.
-const ISSUE: &str = "arknights-import-issue";
 
 /// One index of the library's folders serves a batch of imports.
 struct Shared {
@@ -53,7 +52,7 @@ struct Shared {
 pub fn prepare_imported_mod(mod_path: &Path, review: bool) -> Result<Imported> {
     static TURN: Mutex<Option<Shared>> = Mutex::new(None);
     let mut shared = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let result = file_imported(mod_path, review, &mut shared);
+    let result = import_log::filing(mod_path, || file_imported(mod_path, review, &mut shared));
     if result.is_err() {
         import_review::drop_incoming(mod_path, &paths());
     }
@@ -66,7 +65,11 @@ fn file_imported(mod_path: &Path, review: bool, shared: &mut Option<Shared>) -> 
     let library = &places.library;
     validate_library(library, None)?;
     ensure!(files::inside(mod_path, library), t!("arknights.errors.invalidPath"));
-    ensure!(files::inspect(mod_path)?.kind != files::ModKind::Unknown, t!("arknights.errors.noResources"));
+    let foreign = import_pc::needs_conversion(mod_path)?;
+    ensure!(
+        foreign || files::inspect(mod_path)?.kind != files::ModKind::Unknown,
+        t!("arknights.errors.noResources")
+    );
     let names = names();
     const KEPT: Duration = Duration::from_secs(60);
     if shared.as_ref().is_none_or(|shared| shared.library != *library || shared.used.elapsed() > KEPT) {
@@ -80,7 +83,25 @@ fn file_imported(mod_path: &Path, review: bool, shared: &mut Option<Shared>) -> 
     let hint = if names.operators.values().any(|name| *name == group) { group.as_str() } else { "" };
     let options = FileOptions::new(&names, hint);
     let mut imported = Imported::default();
+    let mut left = None;
+    if foreign {
+        match import_pc::convert(mod_path, &places, &character_ids(hint)) {
+            Ok(Converted::Done { issue }) => left = issue,
+            Ok(_) => {}
+            // What needs no conversion is still worth keeping.
+            Err(error) if files::inspect(mod_path)?.kind != files::ModKind::Unknown => {
+                warn!("Arknights import: {error:#}");
+                left = Some(error.to_string());
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let mut queue: VecDeque<_> = filing::file(mod_path, folders, options)?.into();
+    if left.is_some() {
+        for version in &queue {
+            store::set(&store::owner(&version.path), IMPORT_ISSUE, left.clone())?;
+        }
+    }
     while let Some(version) = queue.pop_front() {
         let item = version.path.clone();
         if version.raw {
@@ -94,9 +115,8 @@ fn file_imported(mod_path: &Path, review: bool, shared: &mut Option<Shared>) -> 
                 {
                     return Ok(None);
                 }
-                let left = if let Converted::Done { unmatched } = converted { unmatched } else { 0 };
-                let issue = (left > 0).then(|| t!("arknights.errors.autoPartial", count = left));
-                store::set(&owner, ISSUE, issue)?;
+                let issue = if let Converted::Done { issue } = converted { issue } else { None };
+                store::set(&owner, IMPORT_ISSUE, issue)?;
                 // Converted, the file says which parts it holds.
                 filing::file(&item, folders, options).map(Some)
             };
@@ -113,7 +133,7 @@ fn file_imported(mod_path: &Path, review: bool, shared: &mut Option<Shared>) -> 
                 }
                 // An unreadable or unsupported bundle remains a disabled, repairable import.
                 Err(error) => {
-                    store::set(&store::owner(&item), ISSUE, error.to_string())?;
+                    store::set(&store::owner(&item), IMPORT_ISSUE, error.to_string())?;
                     imported.unavailable.push(item.clone());
                     keep(item, &mut imported);
                 }
@@ -135,8 +155,7 @@ fn file_imported(mod_path: &Path, review: bool, shared: &mut Option<Shared>) -> 
         if let Some(game) = places.game.as_deref()
             && let Some(bundle) = resource_groups::bundle_of(&version.key)
             && game_bundles::unlisted(game, &bundle)
-            && let Ok(found) = files::inspect(&item)
-            && missing_target(&places, &item, &found)
+            && !missing_targets(&places, &[&item]).is_empty()
         {
             imported.unavailable.push(item.clone());
         }
@@ -145,29 +164,28 @@ fn file_imported(mod_path: &Path, review: bool, shared: &mut Option<Shared>) -> 
     Ok(imported)
 }
 
-/// A renamed PC bundle can still bind through its remembered assets. Ask the actual planner
-/// only for explicitly bound versions whose original bundle disappeared from the current lists.
-pub(super) fn missing_target(places: &Paths, folder: &Path, found: &files::Inspection) -> bool {
-    let Some(game) = places.game.as_deref().filter(|game| game.is_file()) else { return false };
-    let Some(first) = found.identities.first() else { return false };
-    if first.bundle.is_empty()
-        || !found.identities.iter().all(|item| item.bundle == first.bundle)
-        || !game_bundles::unlisted(game, &first.bundle)
-    {
-        return false;
+/// The versions the game has no place for. One whose bundle disappeared from the game's lists may
+/// still find it by the assets it remembers, so the planner itself is asked, once for all of them.
+pub(super) fn missing_targets(places: &Paths, folders: &[&Path]) -> Vec<PathBuf> {
+    let Some(game) = places.game.as_deref().filter(|game| game.is_file()) else { return Vec::new() };
+    let entry = |folder: &&Path| ModEntry { path: folder.to_path_buf(), name: files::file_name(folder) };
+    let Ok(plan) = plan::read(&places.library, folders.iter().map(entry).collect(), None) else { return Vec::new() };
+    let doubtful = |supply: &&Arc<Supply>| {
+        supply.shares.keys().all(|bundle| !bundle.is_empty() && game_bundles::unlisted(game, bundle))
+    };
+    let doubtful: Vec<_> = plan.mods.iter().filter(doubtful).cloned().collect();
+    if doubtful.is_empty() {
+        return Vec::new();
     }
-    let Some(managed) = files::worker_bindings(&found.manifests) else { return false };
-    let request = json!({
-        "action": "build-bundles", "dryRun": true, "probeBindings": managed,
-        "gamePath": game, "source": folder, "cacheDirectory": places.bundle_root, "originalHD": false,
-    });
-    // Offline, older or inconclusive workers leave activation to the normal deployment checks.
-    run_worker(&request, None).is_ok_and(|answer| {
-        answer["probeBindingsRead"] == true && answer["bundleCount"] == 0
-            && answer["skippedMods"].as_array().is_some_and(|mods| {
-                mods.iter().any(|item| item["missing"].as_array().is_some_and(|missing| !missing.is_empty()))
-            })
-    })
+    let mut request = Plan { mods: doubtful, ..Plan::default() }.request(&places.library);
+    request["action"] = "build-bundles".into();
+    request["dryRun"] = true.into();
+    // Offline, older or inconclusive tools leave the decision to the build.
+    let answer = run_worker(&request, None).unwrap_or_default();
+    let skipped: Vec<SkippedMod> = Deserialize::deserialize(&answer["skippedMods"]).unwrap_or_default();
+    let missing = |item: &SkippedMod| item.details.get("missing").and_then(Value::as_array).is_some_and(|all| !all.is_empty());
+    let ids: Vec<_> = skipped.iter().filter(|item| missing(item)).map(|item| &item.r#mod).collect();
+    plan.mods.iter().filter(|supply| ids.contains(&&supply.id)).map(|supply| supply.entry.path.clone()).collect()
 }
 
 fn keep(item: PathBuf, imported: &mut Imported) {
@@ -451,5 +469,6 @@ pub fn version(version: &ModName, notes: Option<&str>) -> Result<VersionInfo> {
         source_url: source_links::read_source_url(&described).unwrap_or_default(),
         package_name: origin.get("source").and_then(Value::as_str).unwrap_or_default().to_owned(),
         archive_info: store::json::<ArchiveInfo>(&owner, "archive-info"),
+        pinned: metadata::pinned_mods(character_name, GAME).contains(mod_name),
     })
 }

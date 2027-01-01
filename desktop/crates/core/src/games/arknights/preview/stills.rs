@@ -4,7 +4,7 @@ use std::{
     fs,
     sync::{
         Condvar, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::UNIX_EPOCH,
 };
@@ -18,8 +18,8 @@ use super::{
 };
 use crate::{
     games::arknights::{
-        art, files, quality, stat,
-        view::spine::{self, SpineModel},
+        art, covers, files, stat, storage,
+        view::spine,
     },
     support::{hash, js},
 };
@@ -28,10 +28,10 @@ use crate::{
 const SIDE: u32 = 320;
 /// The longer side of the copy of a picture.
 const THUMBNAIL: u32 = 240;
-/// Folders kept, one for each state of a source.
-const KEEP: usize = 1500;
-/// Lists read and unpacked at the same time.
-const LOADING: usize = 4;
+/// What the pictures may take on disk, in bytes.
+const LIMIT: u64 = 300 << 20;
+/// Pictures read and drawn at the same time.
+const LOADING: usize = 6;
 
 /// Lets a few callers work at once.
 struct Gate {
@@ -58,12 +58,6 @@ impl Drop for Pass<'_> {
 }
 
 static LOADS: Gate = Gate { inside: Mutex::new(0), left: Condvar::new() };
-/// One picture is drawn at a time, while the next one is unpacked.
-static DRAWING: Mutex<()> = Mutex::new(());
-
-fn encode(picture: &RgbaImage) -> Vec<u8> {
-    webp::Encoder::from_rgba(picture, picture.width(), picture.height()).encode(88.).to_vec()
-}
 
 /// The picture with a version that changes when it is drawn again.
 fn image(file: &Path) -> Option<ImageSource> {
@@ -77,20 +71,18 @@ impl<H: Host> Previews<H> {
     /// the unpacked files, which are large and cleared soon.
     fn still_file(&self, key: &str, part: &str) -> PathBuf {
         let prefer = if art::home_theme_id(part).is_some() { "theme-emblem" } else { "" };
-        let enhanced = quality::permits(&self.host.quality(), part);
-        let name = hash::sha256(js::stringify(&json!([part, prefer, enhanced])));
+        let name = hash::sha256(js::stringify(&json!([part, prefer])));
         self.root().join("stills").join(key).join(format!("{}.webp", &name[..24]))
     }
 
+    /// Nothing for a part without a picture. Giving up is an error, never an answer about the part.
     pub fn still(&self, source: &PreviewSource, part: &str, cancel: &task::CancelToken) -> Result<Option<ImageSource>> {
         if part.is_empty() || part.len() > 400 {
             bail!(t!("arknights.preview.errors.invalid"));
         }
         // A list that is scrolled past does not leave its rows waiting for the tools.
         let _pass = LOADS.enter(LOADING);
-        if cancel.is_canceled() {
-            return Ok(None);
-        }
+        cancel.check()?;
         let resolved = self.resolve(source)?;
         let file = self.still_file(&resolved.key, part);
         if let Some(image) = image(&file) {
@@ -100,32 +92,22 @@ impl<H: Host> Previews<H> {
         files::assert_outside_game(&file, self.host.paths().game.as_deref())?;
         let opening = Opening { priority: Priority::Prefetch, ..Default::default() };
         let listing = self.open_resolved(source, &resolved, opening)?;
-        let Some(item) = items::representative(&listing, part).filter(|_| !cancel.is_canceled()) else { return Ok(None) };
+        let Some(item) = items::representative(&listing, part) else { return Ok(None) };
+        cancel.check()?;
         let mut request = ExtractRequest::new(source.clone(), listing.key.clone(), vec![item.id.clone()]);
         request.priority = Priority::Prefetch;
         let files = self.extract_with(&request, Some(&resolved))?.remove(&item.id).unwrap_or_default();
         if files.error.is_some() {
             return Ok(None);
         }
-        let drawing = DRAWING.lock().unwrap_or_else(PoisonError::into_inner);
-        if cancel.is_canceled() {
-            return Ok(None);
+        cancel.check()?;
+        let Some(picture) = files.draw(SIDE, false)? else { return Ok(None) };
+        // What the picture shows may have been changed or switched meanwhile. Whoever asked is told of that and asks
+        // again.
+        if self.resolve(source)?.key != resolved.key || self.still_file(&resolved.key, part) != file {
+            return Err(crate::error::canceled());
         }
-        let picture = match item.kind {
-            ItemKind::Spine => spine::draw_model(SpineModel::load(&files, item.role)?, SIDE, false)?,
-            _ => {
-                let figure = files.variants.first().map(|figure| &figure.image);
-                let Some(name) = files.image.as_ref().or(figure) else { return Ok(None) };
-                spine::shrink(&files.path(name), SIDE)?
-            }
-        };
-        drop(drawing);
-        // What the picture shows may have been changed or switched meanwhile.
-        if self.resolve(source)?.key == resolved.key && self.still_file(&resolved.key, part) == file {
-            fs::create_dir_all(file.parent().unwrap_or(&file))?;
-            fs::write(&file, encode(&picture))?;
-            self.count_still();
-        }
+        self.keep_still(&file, &picture)?;
         Ok(image(&file))
     }
 
@@ -141,33 +123,39 @@ impl<H: Host> Previews<H> {
             return Ok(image);
         }
         files::assert_outside_game(&file, self.host.paths().game.as_deref())?;
-        let small = spine::shrink(picture, THUMBNAIL)?;
-        fs::create_dir_all(&folder)?;
-        fs::write(&file, encode(&small))?;
-        self.count_still();
+        self.keep_still(&file, &spine::shrink(&Page::picture(picture.to_owned()), THUMBNAIL)?)?;
         image(&file).with_context(|| file.display().to_string())
     }
 
-    fn count_still(&self) {
-        static WRITTEN: AtomicUsize = AtomicUsize::new(0);
-        if WRITTEN.fetch_add(1, Ordering::Relaxed).is_multiple_of(200) {
+    fn keep_still(&self, file: &Path, picture: &RgbaImage) -> Result<()> {
+        /// Written since the folders were last looked at. The first picture of a run looks at them.
+        static WRITTEN: AtomicU64 = AtomicU64::new(LIMIT);
+        let bytes = covers::encode(picture);
+        fs::create_dir_all(file.parent().unwrap_or(file))?;
+        fs::write(file, &bytes)?;
+        if WRITTEN.fetch_add(bytes.len() as u64, Ordering::Relaxed) >= LIMIT / 10 {
+            WRITTEN.store(0, Ordering::Relaxed);
             let folder = self.root().join("stills");
-            task::detach("arknights-stills", move || prune(&folder));
+            task::detach("arknights-stills", move || prune(&folder, LIMIT));
         }
+        Ok(())
     }
 }
 
-/// Removes the folders used least.
-fn prune(folder: &Path) {
+/// Removes the folders used least, until the others take no more than `limit`.
+fn prune(folder: &Path, limit: u64) {
     let used = |path: &Path| fs::metadata(path).and_then(|stat| stat.modified()).ok();
     let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-    let mut dated: Vec<_> = entries.filter_map(|path| Some((used(&path)?, path))).collect();
+    let mut dated: Vec<_> = entries.filter_map(|path| Some((used(&path)?, storage::size(&path), path))).collect();
     dated.sort();
-    let excess = dated.len().saturating_sub(KEEP);
-    for (time, path) in dated.into_iter().take(excess) {
+    let mut excess = dated.iter().map(|(_, bytes, _)| bytes).sum::<u64>().saturating_sub(limit);
+    for (time, bytes, path) in dated {
+        if excess == 0 {
+            break;
+        }
         // A list may have come back to it.
-        if used(&path) == Some(time) {
-            let _ = fs::remove_dir_all(path);
+        if used(&path) == Some(time) && fs::remove_dir_all(path).is_ok() {
+            excess = excess.saturating_sub(bytes);
         }
     }
 }

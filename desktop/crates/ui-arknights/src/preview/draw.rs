@@ -6,18 +6,8 @@ use qaqr_core::{
 };
 use qaqr_ui::{choice_strip::ChoiceStrip, prelude::*, viewer::Viewer};
 
-use super::{
-    Below, Place, PreviewEvent, Previewer,
-    clock::Playing,
-    load::Stage,
-    model::Room,
-};
+use super::{Below, Place, PreviewEvent, Previewer, Sharpener, load::Stage, model::Room};
 use crate::actions::Operations;
-
-fn clock(seconds: f64) -> String {
-    let tenths = (seconds.max(0.) * 10.).floor() as u64;
-    format!("{:02}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
-}
 
 impl Previewer {
     /// The rows of tabs. A single tab needs no row, except for a summon, whose name it is.
@@ -175,25 +165,36 @@ impl Previewer {
             bottom: self.below().height() + px(44.),
         });
         let open_full = cx.listener(|this, (): &(), window, cx| this.open_full(window, cx));
-        let (clock, figure) = (self.options.clock.clone(), cx.entity_id());
+        let tap = cx.listener(|this, (): &(), _, cx| this.tap(cx));
+        let save = IconButton::new("save", Lucide::ImageDown, t!("desktop.arkPreview.export.title"))
+            .small()
+            .on_image()
+            .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx)));
+        let moving = self.is_moving();
+        let (view, ground) = (cx.entity_id(), self.ground.color());
+        let is_sharpening = Sharpener::is_working_for(view, cx);
         let Some(kept) = self.kept(item) else { return centered(Spinner::new()) };
         let state = kept.viewer.clone();
-        let viewer = match &mut kept.stage {
+        let (viewer, is_there) = match &mut kept.stage {
             Stage::Text { text, note } => return text_view(text.clone(), note.clone(), cx),
-            Stage::Picture { file, .. } => Viewer::new("stage", &state, Picture::file(file.clone())).checkered(),
+            Stage::Picture(art) => {
+                let (size, element) = (art.size(), art.drawing(corner));
+                let viewer = Viewer::draw("stage", &state, move |view, _, _| element(view)).content_size(size).checkered();
+                (viewer, art.sprites().wait(view))
+            }
             Stage::Portrait(portrait) => {
-                let size = portrait.size();
-                let element = portrait.drawing();
-                Viewer::draw("stage", &state, move |view, _, _| element(view)).content_size(size).checkered()
+                let (size, element) = (portrait.size(), portrait.drawing(corner));
+                let viewer = Viewer::draw("stage", &state, move |view, _, _| element(view)).content_size(size).checkered();
+                (viewer, portrait.sprites().wait(view))
             }
             Stage::Model(model) => {
-                if model.follow(&clock, figure) {
-                    window.request_animation_frame();
-                }
-                let (size, element) = (model.size(room), model.drawing(corner, room));
-                Viewer::draw("stage", &state, move |view, _, _| element(view)).content_size(size)
+                model.refresh();
+                let (size, element) = (model.size(room), model.drawing(corner, room, moving));
+                let viewer = Viewer::draw("stage", &state, move |view, _, _| element(view)).content_size(size).on_tap(tap);
+                (viewer, model.sprites().wait(view))
             }
         };
+        let viewer = viewer.action(save);
         let is_effect = !self.items()[item].effect_bundle.is_empty();
         let viewer = viewer.corner(corner);
         let viewer = if full { viewer.takes_wheel() } else { viewer.on_full_screen(open_full) };
@@ -205,7 +206,29 @@ impl Previewer {
         };
         // The game draws such an effect with particles, of which only the textures are here.
         let note = is_effect.then(|| particle_note(cx.tokens()));
-        div().size_full().relative().child(viewer).children(note).into_any_element()
+        let waiting = (!is_there).then(|| div().absolute().inset_0().child(centered(Spinner::new())));
+        let sharpening = (is_sharpening && is_there).then(|| sharpening_note(cx.tokens()));
+        let slots = self.slots(window, cx);
+        self.tick(cx);
+        div()
+            .id("stage area")
+            .size_full()
+            .relative()
+            .when_some(ground, |stage, [red, green, blue]| {
+                stage.bg(Hsla::from(rgb(u32::from_be_bytes([0, red, green, blue])))).rounded(corner)
+            })
+            // What the user points at is made sharper first.
+            .on_hover(move |is_over, _, cx| {
+                if *is_over {
+                    Sharpener::prefer(view, cx);
+                }
+            })
+            .child(viewer)
+            .children(waiting)
+            .children(sharpening)
+            .children(note)
+            .children(slots)
+            .into_any_element()
     }
 
     /// The last row when it is a gallery, or over the whole window any last row of pictures.
@@ -234,96 +257,17 @@ impl Previewer {
         let Shown::Item(item) = self.shown() else { return div().into_any_element() };
         let Some(kept) = self.kept(item) else { return div().into_any_element() };
         match &kept.stage {
-            Stage::Model(_) => self.playback(item, cx),
+            Stage::Model(_) => self.playback(cx),
             Stage::Portrait(_) => self.faces(item, cx),
             _ => div().into_any_element(),
         }
-    }
-
-    fn playback(&mut self, item: usize, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = cx.tokens().clone();
-        let playing = self.options.clock.read().playing == Playing::Yes;
-        let Some(Stage::Model(model)) = self.kept(item).map(|kept| &kept.stage) else {
-            return div().into_any_element();
-        };
-        let player = &model.player;
-        let names = model.animation_names.clone();
-        let chosen =
-            player.animation().and_then(|shown| player.animations().iter().position(|other| other.name == shown.name));
-        let (time, duration) = (player.time(), player.duration());
-        let mut remarks = Vec::new();
-        if model.borrowed {
-            remarks.push(t!("arknights.preview.borrowed"));
-        }
-        if model.missing() > 0 {
-            remarks.push(t!("arknights.preview.missingRegions", count = model.missing()));
-        }
-        let remarks = (!remarks.is_empty()).then(|| {
-            div()
-                .id("remarks")
-                .size(px(28.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .child(icon(Lucide::Info, px(16.), tokens.fg3))
-                .tooltip(qaqr_ui::label::tooltip(remarks.join("\n")))
-        });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .gap(px(6.))
-            .child(
-                ChoiceStrip::new("animations", chosen.unwrap_or_default())
-                    .label(t!("arknights.preview.animation"))
-                    .choices(names.iter().cloned())
-                    .on_change(cx.listener(move |this, index: &usize, _, cx| {
-                        this.options.clock.clone().choose(names[*index].to_string(), cx);
-                    })),
-            )
-            .child(
-                div()
-                    .h(px(30.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .when(duration > 0., |bar| {
-                        bar.child(
-                            IconButton::new(
-                                "play",
-                                if playing { Lucide::Pause } else { Lucide::Play },
-                                if playing { t!("arknights.preview.pause") } else { t!("arknights.preview.play") },
-                            )
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| this.options.clock.clone().toggle(cx))),
-                        )
-                        .child(div().flex_1().min_w_0().child(
-                            Slider::new("time", time).range(0., duration).step(0.01).plain().on_change(cx.listener(
-                                |this, seconds: &f64, _, cx| this.options.clock.clone().seek(*seconds, cx),
-                            )),
-                        ))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(text::TINY)
-                                .font_family(theme::FONT_MONO)
-                                .text_color(tokens.fg3)
-                                .child(format!("{} / {}", clock(time), clock(duration))),
-                        )
-                    })
-                    .when(duration <= 0., |bar| bar.justify_end())
-                    .children(remarks),
-            )
-            .into_any_element()
     }
 
     fn faces(&mut self, item: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(Stage::Portrait(portrait)) = self.kept(item).map(|kept| &kept.stage) else {
             return div().into_any_element();
         };
-        let faces = &portrait.current().expressions;
+        let faces = portrait.faces();
         let numbers: Vec<Option<u32>> =
             std::iter::once(None).chain(faces.iter().map(|face| Some(face.number))).collect();
         let chosen = numbers.iter().position(|number| *number == portrait.face).unwrap_or(0);
@@ -336,17 +280,20 @@ impl Previewer {
                 strip = strip.hint(t!("arknights.preview.wholeBody"));
             }
         }
-        let (variant, variants) = (portrait.variant, portrait.variants());
-        let change = |set: Box<dyn Fn(&mut super::portrait::Portrait, usize)>| {
+        let (variant, variants) = (portrait.variant, portrait.figures.len());
+        let change = |set: Box<dyn Fn(&mut super::Portrait, usize)>| {
             cx.listener(move |this: &mut Self, index: &usize, _: &mut Window, cx: &mut Context<Self>| {
                 if let Some(Stage::Portrait(portrait)) = this.kept(item).map(|kept| &mut kept.stage) {
                     set(portrait, *index);
+                    this.sharpen(cx);
                     cx.notify();
                 }
             })
         };
-        let on_face = change(Box::new(move |portrait, index| portrait.face = numbers.get(index).copied().flatten()));
-        let on_variant = change(Box::new(|portrait, index| (portrait.variant, portrait.face) = (index, None)));
+        let on_face = change(Box::new(move |portrait, index| {
+            portrait.show(portrait.variant, numbers.get(index).copied().flatten());
+        }));
+        let on_variant = change(Box::new(|portrait, index| portrait.show(index, None)));
         div()
             .size_full()
             .flex()
@@ -365,6 +312,22 @@ impl Previewer {
 
 fn centered(content: impl IntoElement) -> AnyElement {
     div().size_full().p(px(16.)).flex().items_center().justify_center().child(content).into_any_element()
+}
+
+/// Says that the picture on show is being enlarged. The plain one is seen meanwhile.
+fn sharpening_note(tokens: &Tokens) -> impl IntoElement + use<> {
+    let text = div()
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .glass(tokens, radius::CONTROL)
+        .text_size(text::SMALL)
+        .text_color(tokens.fg2)
+        .child(Spinner::new())
+        .child(t!("desktop.arkPreview.sharpening"));
+    div().absolute().left(px(8.)).bottom(px(8.)).child(text)
 }
 
 fn particle_note(tokens: &Tokens) -> impl IntoElement + use<> {

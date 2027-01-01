@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use qaqr_ui::{
-    gpu::sprites::{Alpha, Blend, SpriteTexture, SpriteVertex, SpriteView, Sprites, WHOLE, sprite_view},
+    gpu::sprites::{Blend, SpriteTexture, SpriteVertex, SpriteView, Sprites, WHOLE, sprite_view},
     prelude::*,
 };
 
@@ -26,7 +26,7 @@ pub fn view(_: &mut Window, cx: &mut App) -> AnyView {
         let away = (x as f32 - 31.5).hypot(y as f32 - 31.5);
         image::Rgba([255, 255, 255, ((31. - away).clamp(0., 1.) * 255.) as u8])
     });
-    let sprites = Sprites::new(vec![SpriteTexture::new(disc, Alpha::Straight)]);
+    let sprites = Sprites::new(vec![SpriteTexture::of_pixels(disc.dimensions().into(), disc.into_raw())]);
     cx.new(|cx| Viewers {
         viewer: ViewerState::new(cx),
         comparison: ViewerState::new(cx),

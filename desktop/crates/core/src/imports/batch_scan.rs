@@ -8,7 +8,13 @@ use super::{
 };
 use crate::{
     archives::{disguised, extract::extension, names::mod_archive_name},
-    games::{definitions::is_pak_game, endfield::eff, pak::files as pak, settings},
+    games::{
+        arknights::pack as described,
+        definitions::{ARKNIGHTS, is_pak_game},
+        endfield::eff,
+        pak::files as pak,
+        settings,
+    },
     install::managed,
     prelude::*,
 };
@@ -342,6 +348,10 @@ impl Scan {
 
     /// The folder with every way to read it. Nothing when it does not look like Mods at all.
     fn plan_item(&self, folder: &Folder) -> Option<ImportItem> {
+        // An unpacked archive that describes its contents is read one way only.
+        if self.game_id == ARKNIGHTS && folder.files().iter().any(|name| name == described::LIST) && described::is_pack(&folder.path) {
+            return Some(folder_item(folder));
+        }
         let name = folder.name();
         let package = integrated::inspect_folder(folder, &self.game_id);
         let ambiguous = package.as_ref().is_some_and(|package| is_ambiguous(folder, &package.mods_folder));

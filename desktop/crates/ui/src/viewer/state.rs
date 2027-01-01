@@ -82,6 +82,11 @@ impl ViewerState {
         self.0.borrow().focus.clone()
     }
 
+    /// Where the viewer was drawn last.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.0.borrow().frame.bounds
+    }
+
     pub fn transform(&self) -> ViewTransform {
         self.0.borrow().shown
     }

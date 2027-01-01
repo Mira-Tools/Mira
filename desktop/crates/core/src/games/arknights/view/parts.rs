@@ -23,6 +23,7 @@ use crate::{
         resource_groups::{BundlePart, PartKind, Stage},
         service::UsePart,
         story_index::GameNames,
+        voices::{self, Languages},
     },
     prelude::*,
     support::collate,
@@ -106,8 +107,10 @@ pub struct VersionMod {
     pub package_name: Option<String>,
     pub enabled: bool,
     pub bundles: Vec<BundlePart>,
-    /// It holds recordings, which the PC client cannot replace.
+    /// It holds recordings.
     pub voice: bool,
+    /// The languages the user chose for its recordings.
+    pub voice_folders: Option<Vec<String>>,
     /// Why its import could not be converted.
     pub issue: Option<String>,
     /// Filed on another page than the one that shows it.
@@ -446,9 +449,14 @@ fn outfit_name(skin: &str, sections: &[AppearanceSection]) -> String {
 
 /// A whole bundle on an operator's page is named after what it shows. The number at the end of a
 /// portrait's file is the only thing that tells an operator's portraits apart.
-fn bundle_title(part: &Part, names: Option<&GameNames>) -> String {
+fn bundle_title(part: &Part, source: OperatorSource<'_>) -> String {
+    // Recordings by language. Some outfits have their own.
+    if let Some(found) = pattern!(r"^audio/[^/]+/((?:voice|topolect)[a-z_]*)/(char_[^/]+)\.ab$").captures(&part.bundle) {
+        let title = voices::language(&found[1]);
+        return if is_bare(&found[2]) { title } else { format!("{title} · {}", outfit_name(&found[2], source.sections)) };
+    }
     if part.kind != Kind::Story {
-        return listed::item_title(names, &part.bundle);
+        return listed::item_title(source.names, &part.bundle);
     }
     let stem = listed::stem(&part.bundle);
     if let Some(npc) = pattern!(r"^avg_npc_([0-9]+)(?:_([0-9]+))?$").captures(stem) {
@@ -477,6 +485,8 @@ pub struct OperatorSource<'a> {
     /// The operator's outfits in the game's order.
     pub sections: &'a [AppearanceSection],
     pub names: Option<&'a GameNames>,
+    /// The languages of the game on this computer.
+    pub voices: Option<&'a Languages>,
 }
 
 /// An operator by part: everything the game has of it, outfit by outfit, with the Mods for each.
@@ -492,8 +502,7 @@ pub fn of_operator(source: OperatorSource<'_>) -> Parts {
             for item in &listing.items {
                 let Some(key) = listing.part_keys.get(&item.id) else { continue };
                 let is_piece = item.bundle_object && item.object != Some(ObjectType::Sprite);
-                // Recordings cannot be replaced on PC. They stay with the game's own resources.
-                if !is_piece && !key.starts_with("audio/") {
+                if !is_piece {
                     parts.entry(key.clone()).or_insert_with(|| Part::of_key(key));
                 }
             }
@@ -510,10 +519,13 @@ pub fn of_operator(source: OperatorSource<'_>) -> Parts {
             parts.entry(part.key.clone()).or_insert(part).add(game_mod, None);
         }
         for holds in &game_mod.bundles {
-            parts
-                .entry(holds.key.clone())
-                .or_insert_with(|| Part::of_key(&holds.key))
-                .add(game_mod, Some(holds.clone()));
+            // Recordings are a version of every language they are heard in.
+            let heard = source.voices.map(|voices| voices.heard(&holds.bundle, game_mod.voice_folders.as_deref()));
+            for bundle in heard.unwrap_or_else(|| vec![holds.bundle.clone()]) {
+                let key = if bundle == holds.bundle { holds.key.clone() } else { bundle.clone() };
+                let holds = BundlePart { key: key.clone(), bundle, ..holds.clone() };
+                parts.entry(key).or_insert_with_key(|key| Part::of_key(key)).add(game_mod, Some(holds));
+            }
         }
     }
     let mut sections = IndexMap::<String, PartSection>::new();
@@ -526,8 +538,7 @@ pub fn of_operator(source: OperatorSource<'_>) -> Parts {
             part.owner.clone()
         };
         if !part.blocked {
-            part.title =
-                role_name(part_kind(part.kind), part.stage).unwrap_or_else(|| bundle_title(&part, source.names));
+            part.title = role_name(part_kind(part.kind), part.stage).unwrap_or_else(|| bundle_title(&part, source));
         }
         part.settle();
         let (title, kind, skin) = (part.owner.clone(), part.kind, part.skin.clone());
@@ -756,7 +767,7 @@ mod tests {
                 ("喜夜侍者", vec!["立绘"]),
                 ("夏卉 FA394", vec!["动态立绘"]),
                 ("剧情立绘", vec!["剧情立绘 1"]),
-                ("语音", vec!["语音 · 中文"])
+                ("语音", vec!["日语", "语音 · 中文"])
             ]
         );
         let artwork = parts.find(&art).unwrap();
@@ -769,11 +780,23 @@ mod tests {
             (parts.find(&model).unwrap().summary(), parts.find(&snow).unwrap().summary()),
             ("暂无 Mod".into(), "游戏原版".into())
         );
-        // What the PC client cannot load is listed to look at and not to use.
-        let voices = parts.sections[4].parts[0].clone();
+        // A package nobody could read is listed to look at and not to use.
+        let voices = parts.sections[4].parts[1].clone();
         assert_eq!((voices.blocked, voices.cards()), (true, vec![Some("澄闪/语音 · 中文›Raw".into())]));
+        // Recordings for a language that is not there are a version of those that are.
+        let mut cn = (*version("语音 · 中文›A", &["audio/sound_beta_2/voice_cn/char_377_gdglow.ab"], true)).clone();
+        let languages = Languages(["voice", "voice_custom"].map(|name| (name.to_owned(), ["char_377_gdglow.ab".to_owned()].into())).into());
+        let heard = |cn: &VersionMod| {
+            let mods = [Arc::new(cn.clone())];
+            let parts = of_operator(OperatorSource { mods: &mods, voices: Some(&languages), ..source });
+            let used = parts.iter().filter(|part| part.kind == Kind::Voice && part.in_use() > 0);
+            used.map(|part| part.title.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(heard(&cn), ["其他", "日语"]);
+        cn.voice_folders = Some(vec!["voice".into()]);
+        assert_eq!(heard(&cn), ["日语"]);
         // The same parts are known before the bundles were opened, and those of the Mods without a game.
-        let known: Vec<_> = keys[..5].iter().map(|key| key.to_string()).collect();
+        let known: Vec<_> = keys[..6].iter().map(|key| key.to_string()).collect();
         let early = of_operator(OperatorSource { listing: None, original_parts: &known, ..source });
         assert!(early.iter().map(|part| &part.key).eq(parts.iter().map(|part| &part.key)));
         assert_eq!(of_operator(OperatorSource { listing: None, original_parts: &[], ..source }).count(), 3);

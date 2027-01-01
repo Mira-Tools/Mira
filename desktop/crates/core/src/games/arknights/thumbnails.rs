@@ -6,8 +6,6 @@
 
 use std::{
     collections::{HashSet, VecDeque},
-    fs,
-    io::Cursor,
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -15,10 +13,9 @@ use std::{
 use regex::Regex;
 
 use super::{
-    GAME, files, layout,
+    GAME, covers, files, layout,
     preview::{self, ExtractRequest, ItemCategory, ItemFiles, ItemKind, PreviewItem, PreviewListing, PreviewSource, Priority, Role},
     service,
-    view::spine::{self, SpineModel},
 };
 use crate::{
     characters::{catalog, directories},
@@ -30,7 +27,7 @@ use crate::{
 
 /// The version of the drawing. 5 combines masks of older illustrations with their colours.
 const VERSION: f64 = 5.;
-const MARK: &str = "arknightsPreview";
+pub(super) const MARK: &str = "arknightsPreview";
 /// The mark of a Mod that was looked at and has nothing to draw.
 const KEPT: &str = "kept:5";
 /// The longer side of a cover.
@@ -152,27 +149,10 @@ fn candidates(listing: &PreviewListing) -> Vec<&PreviewItem> {
     }
 }
 
-/// The cover of an unpacked item as a PNG file.
+/// The cover of an unpacked item as it is kept.
 fn draw(item: &PreviewItem, files: &ItemFiles) -> Result<Option<Vec<u8>>> {
-    let picture = if item.kind == ItemKind::Spine {
-        spine::draw_model(SpineModel::load(files, item.role)?, SIDE, true)?
-    } else {
-        let figure = files.variants.first();
-        let (name, width, height) = match (&files.image, figure) {
-            (Some(name), _) => (name, files.width, files.height),
-            (None, Some(figure)) => (&figure.image, figure.width, figure.height),
-            (None, None) => return Ok(None),
-        };
-        let file = files.path(name);
-        if width.max(height) <= SIDE {
-            return Ok(Some(fs::read(file)?));
-        }
-        // Only a picture of a card's size goes into the store. The whole one stays unpacked.
-        spine::shrink(&file, SIDE)?
-    };
-    let mut bytes = Cursor::new(Vec::new());
-    picture.write_to(&mut bytes, image::ImageFormat::Png)?;
-    Ok(Some(bytes.into_inner()))
+    let Some(picture) = files.draw(SIDE, item.kind == ItemKind::Spine)? else { return Ok(None) };
+    Ok(Some(covers::encode(&picture)))
 }
 
 fn refresh(card: &Card) -> Result<()> {
@@ -204,7 +184,7 @@ fn refresh(card: &Card) -> Result<()> {
         }
         match drawn {
             Ok(Some(bytes)) if !bytes.is_empty() => {
-                let image = gallery::set_custom_image(&card.folder, &bytes, ".png", Some(VERSION))?;
+                let image = gallery::set_custom_image(&card.folder, &bytes, "webp", Some(VERSION))?;
                 notify_mods_changed(ModsChanged {
                     mod_name: Some(card.mod_name.clone()),
                     reason: ChangeReason::Preview,
@@ -371,6 +351,26 @@ pub fn visible(folder: &Path, character_name: &str, mod_name: &str) {
     start();
 }
 
+/// Gives up the picture the user chose for a version and draws its own again.
+pub fn redraw(version: &layout::ModName) -> Result<()> {
+    let folder = service::resolve_mod(&version.character_name, &version.mod_name)?;
+    let owner = store::owner(&folder);
+    store::transaction(|| {
+        for field in ["selection", "previewPicked", "image", "mime", MARK] {
+            store::set(&owner, field, store::StoreValue::Null)?;
+        }
+        Ok(())
+    })?;
+    notify_mods_changed(ModsChanged {
+        mod_name: Some(version.mod_name.clone()),
+        reason: ChangeReason::Preview,
+        resources_unchanged: true,
+        ..ModsChanged::of(GAME, &version.character_name)
+    });
+    visible(&folder, &version.character_name, &version.mod_name);
+    Ok(())
+}
+
 /// Draws the cover of a version that was just imported or converted, even when an earlier one of
 /// the same name had a cover.
 pub fn schedule(folder: &Path) {
@@ -403,6 +403,8 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn listing(value: Value) -> PreviewListing {

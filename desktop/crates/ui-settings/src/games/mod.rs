@@ -37,6 +37,7 @@ pub fn pages() -> Vec<PageDef> {
                 "settings.game.fixerExecutable",
                 "settings.adjustGame.title",
                 "arknights.settings.loader",
+                "desktop.ark.watch.title",
                 "arknights.layout.backup",
             ],
         ),
@@ -78,10 +79,13 @@ pub fn pages() -> Vec<PageDef> {
             cx.new(|cx| arknights::quality::QualityPage::new(window, cx)).into()
         })
         .finds("", &["arknights.quality.global", "arknights.originalHD.label"]),
+        PageDef::game("arknights-hotkeys", |_, _, cx| cx.new(arknights::hotkeys::HotkeysPage::new).into())
+            .finds("", &["desktop.ark.hotkeys.nextVersion", "desktop.ark.hotkeys.nextTurn", "desktop.ark.hotkeys.pause"]),
         PageDef::game("arknights-input", |_, window, cx| {
             cx.new(|cx| arknights::input::InputPage::new(window, cx)).into()
         })
-        .finds("", &["arknights.cursor.useSystem", "arknights.mouse.label", "arknights.window.label"]),
+        .finds("", &["arknights.cursor.label", "arknights.mouse.label", "arknights.window.label"])
+        .finds("", &["arknights.screenRefresh.label", "arknights.backgroundFps.label"]),
     ];
     pages.into_iter().chain(spf::pages()).collect()
 }

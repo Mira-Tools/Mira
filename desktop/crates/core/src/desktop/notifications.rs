@@ -2,10 +2,7 @@
 
 use crate::{
     characters::images::ImageSource,
-    games::arknights::{
-        GAME,
-        service::{self as arknights, SyncState},
-    },
+    games::arknights::{GAME, service as arknights},
     overlay::activity,
     prelude::*,
 };
@@ -45,8 +42,6 @@ pub struct ModsChanged {
     /// Only labels, pictures or the order are different; what the loaders read is not.
     pub resources_unchanged: bool,
     pub preview: Option<PreviewChange>,
-    /// What the deployment that followed came to.
-    pub arknights_sync: Option<SyncState>,
 }
 
 /// A card shows another picture.
@@ -59,17 +54,16 @@ pub struct PreviewChange {
 }
 
 impl ModsChanged {
-    /// The usual change: the Mods of a character have to be read and deployed again. Set other
-    /// fields with `..ModsChanged::of(game, character)`.
+    /// The usual change: the Mods of a character have to be read again. Set other fields with `..ModsChanged::of(game, character)`.
     pub fn of(game_id: impl Into<String>, character_name: impl Into<String>) -> Self {
         Self { game_id: game_id.into(), character_name: character_name.into(), ..Default::default() }
     }
 }
 
-/// Deploys an Arknights library again when its files changed, then tells everyone.
-pub fn notify_mods_changed(mut change: ModsChanged) {
+/// Tells everyone. What is known of an Arknights library is read again when it is next needed.
+pub fn notify_mods_changed(change: ModsChanged) {
     if change.game_id == GAME && !change.resources_unchanged {
-        change.arknights_sync = arknights::on_mods_changed(&change.game_id);
+        arknights::on_mods_changed(&change.game_id);
     }
     MODS_CHANGED.emit(change);
 }

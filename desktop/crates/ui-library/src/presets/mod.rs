@@ -8,10 +8,12 @@ mod edit;
 mod list;
 mod model;
 mod page;
+mod share;
 
 pub use edit::{create, edit};
-pub use model::{Load, Presets, PresetsEvent, apply, delete, menu, reload, shared, snapshot};
+pub use model::{Load, Presets, PresetsEvent, apply, delete, manage, menu, reload, shared, snapshot};
 pub use page::PresetsPage;
+pub use share::{review, review_then};
 
 use qaqr_core::{api::presets::Preset, view::presets as view};
 use qaqr_ui::prelude::*;

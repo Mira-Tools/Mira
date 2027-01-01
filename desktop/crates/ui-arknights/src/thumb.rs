@@ -9,6 +9,7 @@ use qaqr_core::{
         arknights_preview::{PreviewSource, arknights_preview_still, arknights_subject_cover},
         characters::ImageSource,
     },
+    error::{canceled, is_canceled},
     games::arknights::view::{
         items::{Item, item_key},
         parts::{Kind, Part},
@@ -82,6 +83,14 @@ impl Subject {
         Some(Self::Part { source, part: item.key.clone(), enhanced: true })
     }
 
+    /// The Mod whose cover it shows.
+    fn cover_of(&self) -> Option<&ModName> {
+        match self {
+            Self::Mod { owner, .. } => Some(owner),
+            Self::Part { .. } => None,
+        }
+    }
+
     fn read(&self, cancel: &task::CancelToken) -> qaqr_core::error::Result<Option<ImageSource>> {
         match self {
             Self::Part { source, part, .. } => arknights_preview_still(source, part, cancel),
@@ -96,10 +105,12 @@ pub fn mod_source(owner: ModName) -> PreviewSource {
     PreviewSource::Mod { character_name: owner.character_name, mod_name: owner.mod_name }
 }
 
+/// The state of the library a picture was read in, see [`ArknightsLibrary::revision`].
+type Revision = (u64, u64);
+
 struct Known {
     image: Option<ImageSource>,
-    /// The state of the library it was read in.
-    revision: u64,
+    revision: Revision,
     used: u64,
 }
 
@@ -120,14 +131,18 @@ impl Thumbs {
         cx.global_mut::<Self>()
     }
 
-    fn look_up(&mut self, subject: &Rc<Subject>) -> Option<(Option<ImageSource>, u64)> {
+    fn look_up(&mut self, subject: &Rc<Subject>) -> Option<(Option<ImageSource>, Revision)> {
         self.clock += 1;
         let known = self.known.get_mut(subject)?;
         known.used = self.clock;
         Some((known.image.clone(), known.revision))
     }
 
-    fn keep(&mut self, subject: Rc<Subject>, image: Option<ImageSource>, revision: u64) {
+    fn keep(&mut self, subject: Rc<Subject>, image: Option<ImageSource>, revision: Revision) {
+        // A slow answer never takes the place of a newer one.
+        if self.known.get(&subject).is_some_and(|known| known.revision > revision) {
+            return;
+        }
         self.clock += 1;
         self.known.insert(subject, Known { image, revision, used: self.clock });
         if self.known.len() > REMEMBERED {
@@ -141,12 +156,12 @@ impl Thumbs {
 struct Shown {
     subject: Rc<Subject>,
     image: Option<ImageSource>,
-    revision: u64,
+    revision: Revision,
     request: Option<(task::CancelToken, Task<()>)>,
 }
 
 impl Shown {
-    fn new(subject: Rc<Subject>, revision: u64, cx: &mut Context<Self>) -> Self {
+    fn new(subject: Rc<Subject>, revision: Revision, cx: &mut Context<Self>) -> Self {
         let known = Thumbs::of(cx).look_up(&subject);
         let mut this = Self { subject, image: None, revision, request: None };
         let is_current = known.as_ref().is_some_and(|known| known.1 == revision);
@@ -157,6 +172,8 @@ impl Shown {
         this
     }
 
+    /// Asks for the picture as it is now. What is shown stays until the answer is there. Only an
+    /// answer is remembered: one that was given up, or that failed, says nothing about the thing.
     fn ask(&mut self, cx: &mut Context<Self>) {
         self.cancel();
         let token = task::CancelToken::new();
@@ -167,7 +184,7 @@ impl Shown {
                 return;
             }
             let found = if stop.is_canceled() {
-                Err(anyhow::Error::msg("the row left the screen"))
+                Err(canceled())
             } else {
                 let (wanted, stop) = (Subject::clone(&subject), stop.clone());
                 task::attempt(move || wanted.read(&stop)).await
@@ -176,13 +193,15 @@ impl Shown {
             let image = match found {
                 Ok(image) => image,
                 Err(error) => {
-                    log::debug!("small picture: {error:#}");
+                    if !is_canceled(&error) {
+                        log::debug!("small picture: {error:#}");
+                    }
                     return;
                 }
             };
             cx.update(|cx| Thumbs::of(cx).keep(subject, image.clone(), revision));
             let _ = this.update(cx, |this, cx| {
-                if this.image != image {
+                if this.revision == revision && this.image != image {
                     this.image = image;
                     cx.notify();
                 }
@@ -238,8 +257,8 @@ impl Thumb {
 impl RenderOnce for Thumb {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.tokens().clone();
-        let revision = ArknightsLibrary::global(cx).read(cx).revision();
         let image = self.subject.and_then(|subject| {
+            let revision = ArknightsLibrary::global(cx).read(cx).revision(subject.cover_of());
             let id = ElementId::from(SharedString::from(format!("thumb {:x}", hash_of(&subject))));
             let wanted = subject.clone();
             let shown = window.use_keyed_state(id, cx, |_, cx| Shown::new(wanted, revision, cx));

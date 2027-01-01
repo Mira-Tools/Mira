@@ -2,13 +2,19 @@
 
 use qaqr_core::{
     api::{
+        arknights::{
+            HdMode, LaunchOption, LaunchOptionStatus, QualityChange, arknights_launch_option, arknights_set_launch_option,
+        },
         overlay::{self as api, OverlaySettings, OverlaySettingsUpdate},
         spf::{self, SpfField},
     },
-    overlay::window::{MAX_SCALE, MIN_SCALE, SCALE_STEP},
+    games::definitions::{ARKNIGHTS, SILVER_PALACE},
+    overlay::window::{self as rules, MAX_SCALE, MIN_SCALE, ManagerTarget, SCALE_STEP},
     task,
 };
 use qaqr_ui::prelude::*;
+use qaqr_ui_arknights::ArknightsLibrary;
+use qaqr_ui_extras::hotkeys;
 
 use crate::{
     chrome::{self, DOCK},
@@ -19,6 +25,8 @@ use crate::{
 pub struct SettingsPage {
     state: Entity<OverlayState>,
     hotkey: SharedString,
+    /// Whether the window of Arknights can be scaled, nothing until it was read.
+    scaling: Option<LaunchOptionStatus>,
     /// Whether SPF reloads changed files, and whether Mods are only switched in menus.
     spf: Option<(bool, bool)>,
 }
@@ -26,6 +34,18 @@ pub struct SettingsPage {
 impl SettingsPage {
     pub fn new(state: Entity<OverlayState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let mut this = Self { state, hotkey: SharedString::default(), scaling: None, spf: None };
+        if is_arknights(cx) {
+            let (library, keys) = (ArknightsLibrary::global(cx), hotkeys::shared(cx));
+            cx.observe(&library, |_, _, cx| cx.notify()).detach();
+            cx.observe(&keys, |_, _, cx| cx.notify()).detach();
+        }
+        this.read(cx);
+        this
+    }
+
+    /// Reads what may have changed since the page was last open.
+    pub fn read(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             if let Ok(keys) = task::attempt(|| Ok(api::get_overlay_hotkey())).await {
                 let _ = this.update(cx, |this, cx| {
@@ -35,16 +55,27 @@ impl SettingsPage {
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            if let Ok(settings) = task::attempt(|| Ok(spf::settings())).await {
+        if is_arknights(cx) {
+            cx.spawn(async move |this, cx| {
+                let scaling = task::attempt(|| arknights_launch_option(LaunchOption::Window)).await.ok();
                 let _ = this.update(cx, |this, cx| {
-                    this.spf = Some(spf_switches(&settings));
+                    this.scaling = scaling;
                     cx.notify();
                 });
-            }
-        })
-        .detach();
-        Self { state, hotkey: SharedString::default(), spf: None }
+            })
+            .detach();
+        }
+        if cx.session().read(cx).is_game(SILVER_PALACE) {
+            cx.spawn(async move |this, cx| {
+                if let Ok(settings) = task::attempt(|| Ok(spf::settings())).await {
+                    let _ = this.update(cx, |this, cx| {
+                        this.spf = Some(spf_switches(&settings));
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     fn set_hotkey(&mut self, chord: &Chord, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,8 +168,56 @@ impl SettingsPage {
             )
     }
 
+    /// What the loader of Arknights can do. It reads no keys and no scripts.
+    fn arknights_group(&self, settings: &OverlaySettings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        SettingGroup::new(t!("desktop.overlay.groups.game"))
+            .child(quality(cx))
+            .child(self.scaling(cx))
+            .child(self.switch(
+                "preset-reload",
+                t!("desktop.ark.overlay.presetNow"),
+                t!("desktop.ark.overlay.presetNowHint"),
+                settings.preset_auto_reload_enabled,
+                |on| OverlaySettingsUpdate { preset_auto_reload_enabled: Some(on), ..Default::default() },
+                ["desktop.ark.overlay.presetNowOn", "desktop.ark.overlay.presetNowOff"],
+                cx,
+            ))
+            .child(keys(cx))
+    }
+
+    fn scaling(&self, cx: &mut Context<Self>) -> SettingRow {
+        let state = self.scaling.as_ref();
+        let can_change = state.is_some_and(|state| !state.game_running && (state.supported || state.enabled));
+        let row = SettingRow::new("scaling", t!("arknights.window.label")).description(t!("arknights.window.hint")).control(
+            Switch::new("scaling-value", state.is_some_and(|state| state.enabled)).disabled(!can_change).on_change(
+                cx.listener(|this, on: &bool, window, cx| this.set_scaling(*on, window, cx)),
+            ),
+        );
+        match state {
+            Some(state) if state.game_running => row.note(Tone::Warning, t!("arknights.window.gameRunning")),
+            Some(state) if !state.supported => row.note(Tone::Warning, t!("arknights.window.unsupported")),
+            _ => row,
+        }
+    }
+
+    fn set_scaling(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(game) = self.scaling.as_ref().map(|state| state.game_path.clone()) else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let set = move || arknights_set_launch_option(LaunchOption::Window, enabled, &game);
+            let result = task::attempt(set).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(state) => this.scaling = Some(state),
+                    Err(error) => say::failed(&error, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn game_groups(&self, settings: &OverlaySettings, cx: &mut Context<Self>) -> Div {
-        let is_spf = self.state.read(cx).quick().game_id == qaqr_core::games::definitions::SILVER_PALACE;
+        let is_spf = self.state.read(cx).quick().game_id == SILVER_PALACE;
         let locate = SettingGroup::new(t!("desktop.overlay.groups.detection"))
             .child(self.switch(
                 "activity",
@@ -201,6 +280,46 @@ impl SettingsPage {
             ));
         div().flex().flex_col().gap(px(16.)).child(locate).child(game)
     }
+}
+
+fn is_arknights(cx: &App) -> bool {
+    cx.session().read(cx).is_game(ARKNIGHTS)
+}
+
+/// How pictures of everything are enlarged.
+fn quality(cx: &mut App) -> SettingRow {
+    let library = ArknightsLibrary::global(cx);
+    let mode = library.read(cx).quality().map(|quality| quality.mode);
+    let mut choice = Segmented::new("quality-value", mode.unwrap_or(HdMode::Off)).small();
+    for option in HdMode::ALL {
+        choice = choice.option(option, t!(&format!("desktop.arknights.hd.modes.{}", option.as_str()))).disabled(mode.is_none());
+    }
+    let choice = choice.on_change(move |mode: &HdMode, window, cx| {
+        let change = (None, QualityChange::Global { mode: *mode });
+        let done = library.update(cx, |library, cx| library.read_quality(Some(change), cx));
+        window
+            .spawn(cx, async move |cx| {
+                if let Err(error) = done.await {
+                    let _ = cx.update(|window, cx| say::failed(&error, window, cx));
+                }
+            })
+            .detach();
+    });
+    SettingRow::new("quality", t!("arknights.quality.global")).description(t!("desktop.ark.overlay.qualityHint")).control(choice)
+}
+
+/// The keys that are set, with the way to where they are set.
+fn keys(cx: &mut App) -> SettingRow {
+    let rows = hotkeys::shared(cx).read(cx).rows().cloned().unwrap_or_default();
+    let rows = rows.general.iter().chain(&rows.presets).chain(&rows.sets).filter(|row| !row.keys.is_empty());
+    let set: Vec<_> = rows.map(|row| format!("{}：{}", row.title, spaced(&row.keys))).collect();
+    let text = if set.is_empty() { t!("desktop.ark.overlay.noKeys") } else { set.join("\n") };
+    SettingRow::new("keys", t!("settings.game.hotkeys")).description(text).control(
+        Button::new("set-keys", t!("desktop.ark.overlay.setKeys")).on_click(|_, _, cx| {
+            session::open(Route::GameSettings(Some("arknights-hotkeys".into())), cx);
+            rules::open_manager(ManagerTarget { character_name: String::new(), mod_name: None });
+        }),
+    )
 }
 
 impl SettingsPage {
@@ -266,7 +385,11 @@ impl Render for SettingsPage {
                 .flex_col()
                 .gap(px(16.))
                 .child(self.window_group(&settings, cx))
-                .child(self.game_groups(&settings, cx))
+                .child(if is_arknights(cx) {
+                    self.arknights_group(&settings, cx).into_any_element()
+                } else {
+                    self.game_groups(&settings, cx).into_any_element()
+                })
                 .into_any_element(),
             None => div()
                 .flex()

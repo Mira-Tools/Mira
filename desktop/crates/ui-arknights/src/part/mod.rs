@@ -14,11 +14,18 @@ use std::{
 };
 
 use qaqr_core::{
-    api::arknights_preview::{
-        ComparedVersion, PreviewGroup, PreviewListing, PreviewSource, Similarity, StoryCatalogue,
-        arknights_group_previews,
+    api::{
+        arknights::arknights_prepare_versions,
+        arknights_library::Base,
+        arknights_preview::{
+            ComparedVersion, Languages, PreviewGroup, PreviewListing, PreviewSource, Similarity, StoryCatalogue,
+            arknights_group_previews,
+        },
     },
-    games::arknights::view::parts::{Kind, Part, Version},
+    games::arknights::{
+        hotkeys::remember_part,
+        view::parts::{Kind, Part, Version},
+    },
     task,
 };
 use qaqr_ui::prelude::*;
@@ -28,8 +35,10 @@ pub use relations::Related;
 
 use crate::{
     actions::Operations,
+    export,
     library::{ArknightsEvent, ArknightsLibrary},
     page::Links,
+    places::part_item,
     preview::{PreviewOptions, Previewer, SharedClock, expected_height, fitted_height},
     thumb::mod_source,
 };
@@ -55,6 +64,8 @@ pub struct PartScope {
     /// What the game holds of the operator, when the page has read it.
     pub listing: Option<Arc<PreviewListing>>,
     pub catalogue: Option<Arc<StoryCatalogue>>,
+    /// The languages of the game on this computer.
+    pub voices: Arc<Languages>,
 }
 
 impl PartScope {
@@ -150,7 +161,17 @@ impl PartView {
         };
         this.arrange();
         this.compare_versions(cx);
+        this.remember();
+        this.prepare_versions();
         this
+    }
+
+    /// While the game runs, the other versions are made ready for it.
+    fn prepare_versions(&self) {
+        if !self.part.blocked && self.part.versions.len() > 1 {
+            let key = self.part.key.clone();
+            task::detach("arknights-part", move || arknights_prepare_versions(&key));
+        }
     }
 
     pub fn part(&self) -> &Arc<Part> {
@@ -174,6 +195,10 @@ impl PartView {
         }
         self.part = part;
         self.scope = scope;
+        if is_other {
+            self.remember();
+            self.prepare_versions();
+        }
         if changed {
             self.order = self.part.cards();
             self.groups.clear();
@@ -187,6 +212,13 @@ impl PartView {
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         for shown in self.previews.borrow().values() {
             shown.previewer.update(cx, |previewer, cx| previewer.suspend(cx));
+        }
+    }
+
+    /// The key for the next version is about the part that was opened last.
+    fn remember(&self) {
+        if !self.part.blocked {
+            remember_part(&self.part.key);
         }
     }
 
@@ -315,9 +347,14 @@ impl PartView {
         cx.notify();
     }
 
-    /// Whether the part has pictures that can be compared and made sharper.
+    /// Whether the part has pictures that can be made sharper.
     fn has_pictures(&self) -> bool {
-        !self.part.blocked && !self.part.kind.is_sound()
+        self.can_compare() && !self.part.kind.is_sound()
+    }
+
+    /// Pictures are looked at side by side, sounds are heard one after the other.
+    fn can_compare(&self) -> bool {
+        !self.part.blocked
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -360,6 +397,14 @@ impl PartView {
             .child(div().flex_1())
             .when(self.has_pictures(), |bar| {
                 bar.child(QualitySwitch::part(self.part.key.clone(), self.scope.character.clone()))
+            })
+            .when(!self.part.blocked, |bar| {
+                let (key, title) = (self.part.key.clone(), self.part.full_title());
+                bar.child(
+                    IconButton::new("part more", Lucide::Ellipsis, t!("common.actions.more"))
+                        .align_end()
+                        .menu(move |_, _| part_menu(&key, &title)),
+                )
             })
     }
 
@@ -424,6 +469,21 @@ impl PartView {
     fn hint(&self) -> Option<String> {
         self.part.versions.is_empty().then(|| t!("arknights.parts.noneHint"))
     }
+}
+
+/// What concerns a part as a whole.
+fn part_menu(key: &str, title: &str) -> Menu {
+    let menu = Menu::new().item(part_item(key.to_owned(), t!("desktop.ark.rotation.addPart")));
+    if !export::can_edit() {
+        return menu;
+    }
+    let (base, title) = (Base::Game(key.to_owned()), title.to_owned());
+    menu.separator().item(
+        MenuItem::new(t!("desktop.ark.export.editGame"))
+            .icon(Lucide::Brush)
+            .on_click(move |_, window, cx| export::part(base.clone(), title.clone(), window, cx)),
+    )
+    .items(export::current_item())
 }
 
 fn describe(group: &PreviewGroup, ids: &[String]) -> Option<Group> {

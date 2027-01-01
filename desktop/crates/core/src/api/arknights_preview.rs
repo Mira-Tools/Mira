@@ -7,7 +7,12 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{
     characters::images::ImageSource,
     dialogs::{self, FileFilter, PickOptions},
-    games::arknights::{comparison_window, game_bundles, preview, service, story_index, subjects, thumbnails},
+    games::arknights::{
+        GAME, comparison_window, game_bundles, layout::ModName, preview,
+        service::{self, ReloadResult},
+        story_index, subjects, thumbnails, voices,
+    },
+    mods::store,
     prelude::*,
 };
 
@@ -16,16 +21,18 @@ pub use crate::games::arknights::{
         AppearanceScope, ContentType, Form, LibraryMod, PackageMode, ResourceScope, ScanStats, Subject, SubjectCategory,
     },
     comparison_window::{
-        ComparedContent, ComparedItem, ComparedVersion, Comparison, ComparisonInfo, ComparisonRequest, FileDifference,
+        ComparedContent, ComparedItem, ComparedSound, ComparedVersion, Comparison, ComparisonInfo, ComparisonRequest, FileDifference,
         PartDifference, Plate, PreviewGroup, ReviewHost, Similarity, set_review_host,
     },
     preview::{
-        ExtractRequest, ItemCategory, ItemFiles, ItemKind, ObjectType, PortraitVariant, PreviewItem, PreviewListing,
+        enlarged::{Enlarged, Wanted},
+        Expression, ExtractRequest, FaceBox, ItemCategory, ItemFiles, ItemKind, ObjectType, PortraitVariant, PreviewItem, PreviewListing,
         PreviewSource, Priority, Replacement, Replacements, Role,
     },
     resource_groups::{BundlePart, PartKind, Stage},
     story_index::{GameNames, Story, StoryCatalogue, StoryKind, StoryRef},
     subjects::{Library, LibraryRead},
+    voices::Languages,
 };
 
 pub fn arknights_preview_open(source: &PreviewSource) -> Result<PreviewListing> {
@@ -34,6 +41,11 @@ pub fn arknights_preview_open(source: &PreviewSource) -> Result<PreviewListing> 
 
 pub fn arknights_preview_extract(request: &ExtractRequest) -> Result<HashMap<String, ItemFiles>> {
     operation_log::run("arknights:preview-extract", (), || preview::extract(request))
+}
+
+/// The enlarged versions of pictures a preview shows, see [`preview::enlarged`].
+pub fn arknights_preview_enlarged(wanted: &[Wanted], mode: super::arknights::HdMode) -> Result<Vec<Enlarged>> {
+    operation_log::run("arknights:preview-enlarged", (), || preview::enlarged::find(wanted, mode))
 }
 
 /// See [`preview::still`]. Cancel it when the row leaves the screen.
@@ -47,6 +59,43 @@ pub fn arknights_preview_warm(source: Option<&PreviewSource>) {
         Some(source) => preview::prefetch(source),
         None => preview::warm(),
     }
+}
+
+/// The languages of the game on this computer, and what the user chose for versions that hold
+/// recordings.
+#[derive(Clone, Debug, Default)]
+pub struct Voices {
+    pub languages: Arc<Languages>,
+    /// By version, only where something was chosen.
+    pub chosen: HashMap<ModName, Vec<String>>,
+}
+
+pub fn arknights_voices(versions: &[ModName]) -> Voices {
+    let chosen = versions.iter().filter_map(|own| {
+        let folder = service::resolve_mod(&own.character_name, &own.mod_name).ok()?;
+        Some((own.clone(), voices::chosen(&folder)?))
+    });
+    Voices { chosen: chosen.collect(), languages: voices::installed() }
+}
+
+/// Chooses the languages the recordings of a version are heard in, or goes back to the usual
+/// rule.
+pub fn arknights_choose_voices(version: &ModName, folders: Option<&[String]>) -> Result<ReloadResult> {
+    let input = json!({ "version": version, "folders": folders });
+    operation_log::run("arknights:choose-voices", input, || service::choose_voices(version, folders))
+}
+
+/// How loud sounds of previews are, from 0 to 1. Kept when one is given.
+pub fn arknights_preview_volume(volume: Option<f32>) -> f32 {
+    const FIELD: &str = "arknightsPreviewVolume";
+    if let Some(volume) = volume {
+        if let Err(error) = store::set(GAME, FIELD, f64::from(volume.clamp(0., 1.))) {
+            warn!("the volume of previews was not kept: {error:#}");
+        }
+        return volume.clamp(0., 1.);
+    }
+    let kept = store::get(GAME, FIELD).ok().flatten().and_then(|value| value.as_number());
+    kept.map_or(0.8, |volume| (volume as f32).clamp(0., 1.))
 }
 
 /// Draws the covers of a character next.

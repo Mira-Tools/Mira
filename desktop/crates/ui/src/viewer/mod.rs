@@ -63,6 +63,7 @@ pub struct Viewer {
     content: Content,
     pages: Option<(usize, usize, On<usize>)>,
     on_full_screen: Option<On<()>>,
+    on_tap: Option<On<()>>,
     actions: Vec<AnyElement>,
     takes_wheel: bool,
     quiet: bool,
@@ -99,6 +100,7 @@ impl Viewer {
             content,
             pages: None,
             on_full_screen: None,
+            on_tap: None,
             actions: Vec::new(),
             takes_wheel: false,
             quiet: false,
@@ -122,6 +124,13 @@ impl Viewer {
     /// Adds the button for full screen; Enter does the same.
     pub fn on_full_screen(mut self, handler: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
         self.on_full_screen = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called for a click on the content that does not move it. The click still gives the wheel to
+    /// the viewer or back.
+    pub fn on_tap(mut self, handler: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
+        self.on_tap = Some(Rc::new(handler));
         self
     }
 
@@ -264,7 +273,7 @@ impl RenderOnce for Viewer {
                 viewer.child(ground.absolute().inset_0())
             })
             .child(content)
-            .child(watch(state, self.takes_wheel).absolute().inset_0())
+            .child(watch(state, self.takes_wheel, self.on_tap).absolute().inset_0())
             .when(active && !self.takes_wheel, |viewer| {
                 viewer.child(
                     div().absolute().inset_0().rounded(self.corner).border_2().border_color(tokens.accent.opacity(0.8)),
@@ -283,7 +292,7 @@ impl RenderOnce for Viewer {
 }
 
 /// Follows wheel and pointer. It lies over the content and beneath the buttons.
-fn watch(state: ViewerState, takes_wheel: bool) -> gpui_kit::Canvas<Hitbox> {
+fn watch(state: ViewerState, takes_wheel: bool, on_tap: Option<On<()>>) -> gpui_kit::Canvas<Hitbox> {
     let measured = state.clone();
     canvas(
         move |bounds, window, _| {
@@ -342,7 +351,7 @@ fn watch(state: ViewerState, takes_wheel: bool) -> gpui_kit::Canvas<Hitbox> {
                     }
                 }
             });
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
                 }
@@ -359,6 +368,11 @@ fn watch(state: ViewerState, takes_wheel: bool) -> gpui_kit::Canvas<Hitbox> {
                     } else {
                         inner.active = !inner.active;
                     }
+                }
+                let is_tap = !grab.moved && event.click_count == 1;
+                drop(inner);
+                if let Some(on_tap) = on_tap.as_ref().filter(|_| is_tap) {
+                    on_tap(&(), window, cx);
                 }
                 cx.notify(view);
             });

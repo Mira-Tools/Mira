@@ -15,6 +15,8 @@ use super::{files, resource_groups::logical_key, stat};
 use crate::{prelude::*, support::collate};
 
 const LIST: &str = "hot_update_list.json";
+/// What the game wrote down about the files it downloaded, by the names they have on disk.
+const STORED: &str = "persistent_res_list.json";
 
 /// A bundle's file with what identifies its contents.
 #[derive(Clone, Debug, PartialEq)]
@@ -113,23 +115,45 @@ pub(super) fn older(left: &str, right: &str) -> bool {
     }
 }
 
+/// A list that was read, until its file is another one.
+type Lists<T> = LazyLock<Mutex<HashMap<PathBuf, (stat::Stat, Option<Arc<T>>)>>>;
+
+fn read_list<T>(lists: &Lists<T>, file: PathBuf, parse: impl Fn(&[u8]) -> Option<T>) -> Option<Arc<T>> {
+    let stamp = stat::read(&file).ok()??;
+    let mut lists = lists.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, value)) = lists.get(&file).filter(|known| known.0 == stamp) {
+        return value.clone();
+    }
+    let value = parse(&fs::read(&file).ok()?).map(Arc::new);
+    if lists.len() > 8 {
+        lists.clear();
+    }
+    lists.insert(file, (stamp, value.clone()));
+    value
+}
+
 /// What a root's list says. A root without a readable list holds its files under their plain
 /// names.
 fn listing(root: &Path) -> Option<Arc<Listing>> {
-    type Known = HashMap<PathBuf, (stat::Stat, Option<Arc<Listing>>)>;
-    static LISTINGS: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
-    let file = root.join(LIST);
-    let stamp = stat::read(&file).ok()??;
-    let mut listings = LISTINGS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, value)) = listings.get(root).filter(|known| known.0 == stamp) {
-        return value.clone();
+    static LISTINGS: Lists<Listing> = LazyLock::new(Mutex::default);
+    read_list(&LISTINGS, root.join(LIST), parse_list)
+}
+
+/// The name a listed bundle really has on disk. Files downloaded before names carried a content
+/// mark keep their old one as long as their content is the listed one: all voices, and some others.
+fn stored_name(root: &Path, key: &str, wanted: &BundleInfo) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Stored {
+        ab_infos: Vec<BundleInfo>,
     }
-    let value = parse_list(&fs::read(&file).ok()?).map(Arc::new);
-    if listings.len() > 8 {
-        listings.clear();
-    }
-    listings.insert(root.to_owned(), (stamp, value.clone()));
-    value
+    static STORED_LISTS: Lists<HashMap<String, BundleInfo>> = LazyLock::new(Mutex::default);
+    let parse = |bytes: &[u8]| {
+        let list: Stored = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
+        Some(list.ab_infos.into_iter().filter_map(|info| Some((logical_key(&info.name)?, info))).collect())
+    };
+    let stored = read_list(&STORED_LISTS, root.join(STORED), parse)?;
+    stored.get(key).filter(|info| info.same_file(wanted)).map(|info| info.name.clone())
 }
 
 /// The folders bundles are loaded from, the preferred one first.
@@ -170,7 +194,7 @@ pub fn game_bundle(game: &Path, bundle: &str) -> Option<PathBuf> {
     let roots = roots(game);
     let mut wanted = None;
     roots.iter().find_map(|(root, listing)| {
-        let name = match listing {
+        let entry = match listing {
             Some(list) => {
                 let entry = list.names.get(&key)?;
                 // A missing download must not expose an older skin pack with the same name.
@@ -180,13 +204,19 @@ pub fn game_bundle(game: &Path, bundle: &str) -> Option<PathBuf> {
                         return None;
                     }
                 }
-                &entry.name
+                Some(entry)
             }
-            None => &key,
+            None => None,
         };
-        let file = root.join(name.replace('/', "\\"));
-        let usable = files::inside(&file, root) && files::assert_no_links(&file).is_ok() && file.is_file();
-        usable.then_some(file)
+        let usable = |name: &str| {
+            let file = root.join(name.replace('/', "\\"));
+            let usable = files::inside(&file, root) && files::assert_no_links(&file).is_ok() && file.is_file();
+            usable.then_some(file)
+        };
+        match entry {
+            None => usable(&key),
+            Some(entry) => usable(&entry.name).or_else(|| usable(&stored_name(root, &key, entry)?)),
+        }
     })
 }
 
@@ -247,6 +277,29 @@ mod tests {
             json!({ "versionId": version, "abInfos": infos }).to_string(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_download_from_before_names_had_marks_is_found_while_its_content_is_the_listed_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let game = folder.path().join("Arknights.exe");
+        let root = folder.path().join("Arknights_Data/PersistentData/Bundles");
+        let row = |name: &str, md5: &str| json!({ "name": name, "hash": "h", "md5": md5, "abSize": 5 });
+        let voice = root.join("audio/voice/char_a.ab");
+        fs::create_dir_all(voice.parent().unwrap()).unwrap();
+        fs::write(&voice, "sound").unwrap();
+        let list = json!({ "versionId": "1", "abInfos": [row("audio/voice/char_a.0a1b2c.ab", "AA")] });
+        fs::write(root.join(LIST), list.to_string()).unwrap();
+        let stored = |md5: &str| {
+            let list = json!({ "manifestName": "x.idx", "abInfos": [row("audio/voice/char_a.ab", md5)] });
+            fs::write(root.join(STORED), list.to_string()).unwrap();
+        };
+        let found = || game_bundle(&game, "audio/voice/char_a.ab").map(|file| file.exists());
+        assert_eq!(found(), None);
+        stored("aa");
+        assert_eq!(found(), Some(true));
+        stored("changed");
+        assert_eq!(found(), None);
     }
 
     #[test]

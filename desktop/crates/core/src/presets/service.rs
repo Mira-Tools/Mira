@@ -9,7 +9,14 @@ use crate::{
     characters::{directories, hidden},
     desktop::notifications::{ALL_CHARACTERS, ChangeReason, ModsChanged, notify_mods_changed},
     games::{
-        arknights::service as arknights,
+        arknights::{
+            history::{self, Reason},
+            hotkeys,
+            identity::{self, PartSet},
+            library::SEPARATOR,
+            plan::ModEntry,
+            preset_exchange, runtime, service as arknights, sets, upkeep,
+        },
         definitions::{self, ARKNIGHTS, DISABLED_PREFIX, ENDFIELD, LoaderDefinition, SILVER_PALACE},
         pak::{
             self,
@@ -18,11 +25,15 @@ use crate::{
                 choices::{self, Choices, Chosen},
             },
         },
-        settings,
+        running_programs, settings,
     },
     mods::{
         conflicts::clear_conflict_cache,
         loaders::{self, PresetLoader},
+    },
+    overlay::{
+        helper::{self, Reload},
+        window,
     },
     persist::{
         service::{self as persist, PrepareOptions},
@@ -51,6 +62,26 @@ pub struct PresetMod {
     pub other: Map<String, Value>,
 }
 
+impl PresetMod {
+    pub fn new(character_name: impl Into<String>, mod_name: impl Into<String>) -> Self {
+        let (character_name, mod_name) = (character_name.into(), mod_name.into());
+        Self { character_name, mod_name, enabled: true, ..Default::default() }
+    }
+
+    /// The same with the part of Arknights it is a version of, so that the part is known when the
+    /// version is gone.
+    pub fn of_part(mut self, part: &str) -> Self {
+        if !part.is_empty() {
+            self.other.insert("part".into(), part.into());
+        }
+        self
+    }
+
+    pub fn part(&self) -> Option<&str> {
+        self.other.get("part").and_then(Value::as_str)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preset {
@@ -68,6 +99,18 @@ pub struct Preset {
     pub updated_at: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_built_in: bool,
+    /// Arknights: using it changes the parts it records and nothing else.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub only: bool,
+    /// Arknights: parts by key that such a preset gives back to the game.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub originals: Vec<String>,
+    /// Arknights: the operator whose parts these are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
+    /// Arknights: versions of a preset from someone else that are not in the library yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wanted: Vec<preset_exchange::Item>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -94,6 +137,12 @@ pub struct PresetResults {
     pub next_start: usize,
     /// Label and number of Mods switched off, once a loader beside the primary one had some.
     pub disabled_by_loader: Vec<(String, usize)>,
+    /// How the running game was reloaded, when it was.
+    pub reload: Option<Reload>,
+    /// The Mods are switched, but the running game did not take them.
+    pub reload_error: Option<String>,
+    /// What the user has to know about the running game, such as that it takes it over later.
+    pub note: Option<String>,
 }
 
 /// Presets were added, changed, removed or used.
@@ -136,6 +185,22 @@ pub struct PresetUpdate {
     pub name: Option<String>,
     pub description: Option<String>,
     pub mods: Option<Vec<PresetMod>>,
+    pub only: Option<bool>,
+    pub originals: Option<Vec<String>>,
+}
+
+/// A preset to be saved.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PresetDraft {
+    pub name: String,
+    pub description: String,
+    /// The Mods that are enabled now when missing.
+    pub mods: Option<Vec<PresetMod>>,
+    /// See the fields of the same names of [`Preset`].
+    pub only: bool,
+    pub originals: Vec<String>,
+    pub operator: Option<String>,
+    pub wanted: Vec<preset_exchange::Item>,
 }
 
 fn file() -> PathBuf {
@@ -209,6 +274,13 @@ fn normalize_mod(value: Value, game_id: &str, names: &mut Names) -> Option<Prese
     })
 }
 
+/// A field only presets of Arknights have. One of another shape stays among the other fields.
+fn take<T: serde::de::DeserializeOwned + Default>(fields: &mut Map<String, Value>, name: &str) -> T {
+    let Some(Ok(value)) = fields.get(name).map(T::deserialize) else { return T::default() };
+    fields.shift_remove(name);
+    value
+}
+
 fn normalize_preset(value: Value, game_id: &str, names: &mut Names) -> Option<Preset> {
     let Value::Object(mut fields) = value else { return None };
     let mods = match fields.shift_remove("mods") {
@@ -223,7 +295,16 @@ fn normalize_preset(value: Value, game_id: &str, names: &mut Names) -> Option<Pr
         // Of a shape only a later version knows; it stays among the other fields.
         Some(Err(_)) | None => None,
     };
+    let (only, originals, operator, wanted) = if game_id == ARKNIGHTS {
+        (take(&mut fields, "only"), take(&mut fields, "originals"), take(&mut fields, "operator"), take(&mut fields, "wanted"))
+    } else {
+        Default::default()
+    };
     Some(Preset {
+        only,
+        originals,
+        operator,
+        wanted,
         id: take_text(&mut fields, "id").unwrap_or_default(),
         name: take_text(&mut fields, "name").unwrap_or_default(),
         description: take_text(&mut fields, "description").unwrap_or_default(),
@@ -304,7 +385,7 @@ pub fn save_presets(scope: &PresetScope, game_id: &str) -> Result<()> {
 }
 
 /// Changes the presets of a game as they are now. Nothing is saved when `change` fails.
-fn update<R>(game_id: &str, change: impl FnOnce(&mut PresetScope) -> Result<R>) -> Result<R> {
+pub(crate) fn update<R>(game_id: &str, change: impl FnOnce(&mut PresetScope) -> Result<R>) -> Result<R> {
     let result = {
         let _changes = locked();
         let mut scope = read_scope(game_id);
@@ -346,14 +427,6 @@ fn find_preset(scope: &PresetScope, id: &str) -> Option<Preset> {
     scope.presets.iter().find(|preset| preset.id == id).cloned()
 }
 
-/// The in-game window knows presets by name.
-pub fn find_preset_by_name(scope: &PresetScope, name: &str) -> Option<Preset> {
-    if name == NO_MOD_PRESET_NAME {
-        return Some(no_mod_preset());
-    }
-    scope.presets.iter().find(|preset| preset.name == name).cloned()
-}
-
 /// The primary loader presets are bound to. Two primary loaders of a game may hold a Mod of the
 /// same character and name; a game with a single one needs no binding.
 fn primary_for(game_id: &str) -> Option<&'static LoaderDefinition> {
@@ -393,12 +466,15 @@ fn preset_for(scope: &PresetScope, request: &PresetRequest, game_id: &str) -> Re
 
 /// The enabled Mods of the current loader.
 fn enabled_mods(game_id: &str) -> Result<Vec<PresetMod>> {
-    let preset_mod =
-        |character_name: String, mod_name: String| PresetMod { character_name, mod_name, enabled: true, ..Default::default() };
     if game_id == ARKNIGHTS {
         let entries = arknights::enabled_entries()?;
-        let names = entries.iter().filter_map(|entry| entry.name.split_once('/'));
-        return Ok(names.map(|(character, name)| preset_mod(character.to_owned(), name.to_owned())).collect());
+        let versions = identity::versions(&arknights::paths().library)?;
+        let parts: HashMap<_, _> = versions.iter().map(|known| (known.folder.as_path(), known.part.as_str())).collect();
+        let preset_mod = |entry: &ModEntry| {
+            let (character, name) = entry.name.split_once('/')?;
+            Some(PresetMod::new(character, name).of_part(parts.get(entry.path.as_path()).copied().unwrap_or_default()))
+        };
+        return Ok(entries.iter().filter_map(preset_mod).collect());
     }
     let Some(library) = settings::mods_path(game_id).filter(|folder| folder.exists()) else { return Ok(Vec::new()) };
     let chosen = (game_id == SILVER_PALACE).then(|| Chosen::now(&spf::root(), &spf::control()));
@@ -406,7 +482,7 @@ fn enabled_mods(game_id: &str) -> Result<Vec<PresetMod>> {
     for entry in directories::list_character_directories(&library, game_id) {
         for folder in directories::mod_folders(&entry.root, game_id).into_iter().filter(|folder| folder.enabled) {
             let choices = chosen.as_ref().map(|chosen| chosen.of(&folder.path)).unwrap_or_default();
-            mods.push(PresetMod { choices, ..preset_mod(entry.display_name.clone(), folder.mod_name) });
+            mods.push(PresetMod { choices, ..PresetMod::new(entry.display_name.clone(), folder.mod_name) });
         }
     }
     Ok(mods)
@@ -452,7 +528,7 @@ pub fn apply_preset(preset: &Preset, game_id: &str) -> Result<PresetResults> {
     let wanted: Vec<&PresetMod> =
         preset.mods.iter().filter(|item| item.enabled && !is_hidden(&item.character_name)).collect();
     if game_id == ARKNIGHTS {
-        return apply_arknights(&wanted);
+        return apply_arknights(preset, &wanted);
     }
     let owner = primary_for(game_id).map(|loader| loader.id);
     let check_owner = || match owner {
@@ -528,34 +604,90 @@ pub fn apply_preset(preset: &Preset, game_id: &str) -> Result<PresetResults> {
     Ok(results)
 }
 
-/// The Arknights service checks the final selection as a whole, also when nothing is renamed, and
-/// puts everything back when it cannot be deployed.
-fn apply_arknights(wanted: &[&PresetMod]) -> Result<PresetResults> {
-    let library = existing_library(ARKNIGHTS)?;
+/// The versions of the Arknights library by the names presets use.
+pub(crate) fn arknights_versions() -> Result<Vec<((String, String), identity::Known)>> {
+    let mut names = Names::default();
+    let mut named = |known: identity::Known| {
+        let character = names.canonical(&known.name.character_name, ARKNIGHTS);
+        ((character, known.name.mod_name.clone()), known)
+    };
+    Ok(identity::versions(&existing_library(ARKNIGHTS)?)?.into_iter().map(&mut named).collect())
+}
+
+/// Whether a running game takes a preset over at once.
+fn reloads_game() -> bool {
+    config::read(|config| config.flag("overlayPresetAutoReloadEnabled", false))
+}
+
+/// Switches everything a preset changes in one step. What cannot be used is left out.
+fn apply_arknights(preset: &Preset, wanted: &[&PresetMod]) -> Result<PresetResults> {
     arknights::ready()?;
     let mut wanted: HashSet<(String, String)> =
         wanted.iter().map(|item| (item.character_name.clone(), item.mod_name.clone())).collect();
-    let mut results = PresetResults::default();
-    let mut requests = Vec::new();
-    for entry in directories::list_character_directories(&library, ARKNIGHTS) {
-        for folder in directories::mod_folders(&entry.root, ARKNIGHTS) {
-            let enable = wanted.remove(&(entry.display_name.clone(), folder.mod_name.clone()));
-            if enable == folder.enabled {
-                continue;
-            }
-            *(if enable { &mut results.enabled } else { &mut results.disabled }) += 1;
-            requests.push(arknights::ToggleRequest {
-                character_name: entry.display_name.clone(),
-                mod_name: folder.mod_name,
-                enable,
-                auto_reload: false,
-            });
+    let given_back: PartSet = preset.originals.iter().collect();
+    let (mut r#use, mut release) = (Vec::new(), Vec::new());
+    for (name, known) in arknights_versions()? {
+        let is_wanted = wanted.remove(&name);
+        if is_wanted && !known.enabled {
+            r#use.push(known.name);
+        } else if !is_wanted && known.enabled && (!preset.only || given_back.has(&known.part)) {
+            release.push(known.name);
         }
     }
-    results.missing = wanted.len();
-    arknights::apply_preset_toggles(requests)?;
+    let live = reloads_game();
+    let reason = Reason::Preset(crate::view::presets::name(preset));
+    let done = history::because(reason, || sets::switch_at(r#use, release, live))?;
     clear_conflict_cache(None, ARKNIGHTS);
-    Ok(results)
+    let enabled = done.changed.iter().filter(|change| change.enabled).count();
+    let left_out = done.left_out.iter().map(|other| {
+        t!("desktop.ark.sets.leftOutLine", name = other.version.id().replace(['/', SEPARATOR], " · "), reason = other.reason)
+    });
+    Ok(PresetResults {
+        enabled,
+        disabled: done.changed.len() - enabled,
+        missing: wanted.len() + preset.wanted.len(),
+        errors: left_out.collect(),
+        note: if live || done.changed.is_empty() || !runtime::is_running() {
+            done.reload.note()
+        } else {
+            Some(t!("desktop.ark.sets.nextStart"))
+        },
+        reload_error: done.reload_error,
+        ..Default::default()
+    })
+}
+
+/// The versions in use that make room when an Arknights preset of chosen parts is used.
+pub fn preset_displaced(preset_id: &str) -> Result<HashSet<(String, String)>> {
+    let Some(preset) = find_preset(&load_presets(ARKNIGHTS), preset_id).filter(|preset| preset.only) else {
+        return Ok(HashSet::new());
+    };
+    let wanted: HashSet<_> = preset.mods.iter().map(|item| (item.character_name.clone(), item.mod_name.clone())).collect();
+    let versions = arknights_versions()?;
+    let missing = versions.iter().filter(|(name, known)| !known.enabled && wanted.contains(name));
+    let folders: Vec<_> = missing.map(|(_, known)| known.folder.clone()).collect();
+    let leaving = upkeep::activation_plan(&arknights::paths().library, &folders)?.release;
+    Ok(versions.into_iter().filter(|(_, known)| leaving.contains(&known.folder)).map(|(name, _)| name).collect())
+}
+
+/// What is in use now of the parts a preset of chosen parts records, and of all parts of its
+/// operator: the versions, and the parts that show the game's own.
+fn recorded_now(preset: &Preset) -> Result<(Vec<PresetMod>, Vec<String>)> {
+    let versions = arknights_versions()?;
+    let recorded: HashSet<_> = preset.mods.iter().map(|item| (item.character_name.as_str(), item.mod_name.as_str())).collect();
+    let is_recorded = |(character, name): &(String, String)| {
+        preset.operator.as_ref() == Some(character) || recorded.contains(&(character.as_str(), name.as_str()))
+    };
+    let own = versions.iter().filter(|(name, _)| is_recorded(name)).map(|(_, known)| known.part.as_str());
+    let before = preset.originals.iter().map(String::as_str).chain(preset.mods.iter().filter_map(PresetMod::part));
+    let parts: Vec<&str> = before.chain(own).filter(|part| !part.is_empty()).collect();
+    let scope: PartSet = parts.iter().collect();
+    let used: Vec<_> = versions.iter().filter(|(_, known)| known.enabled && scope.has(&known.part)).collect();
+    let taken: PartSet = used.iter().map(|(_, known)| &known.part).collect();
+    let mut seen = HashSet::new();
+    let originals = parts.into_iter().filter(|part| !taken.has(part) && seen.insert(*part)).map(str::to_owned).collect();
+    let used = used.into_iter().map(|((character, name), known)| PresetMod::new(character, name).of_part(&known.part));
+    Ok((used.collect(), originals))
 }
 
 pub fn notify_preset_applied(game_id: &str) {
@@ -584,12 +716,14 @@ pub fn preset_list() -> Result<PresetList> {
     })
 }
 
-/// The trimmed name when a preset may have it. `own` is the preset that is renamed.
-fn check_name(scope: &PresetScope, name: &str, own: Option<&str>) -> Result<String> {
+/// The trimmed name when a preset may have it. `own` is the preset that is renamed. The sets of two
+/// operators may have the same name.
+fn check_name(scope: &PresetScope, name: &str, operator: Option<&str>, own: Option<&str>) -> Result<String> {
     let name = name.trim();
     ensure!(!name.is_empty(), t!("backend.presets.service.presetNameEmpty"));
     ensure!(name != NO_MOD_PRESET_NAME, t!("backend.presets.service.reservedPresetName"));
-    let is_taken = scope.presets.iter().any(|preset| preset.name == name && Some(preset.id.as_str()) != own);
+    let is_other = |preset: &&Preset| preset.operator.as_deref() == operator && Some(preset.id.as_str()) != own;
+    let is_taken = scope.presets.iter().filter(is_other).any(|preset| preset.name == name);
     ensure!(!is_taken, t!("backend.presets.service.presetNameExists"));
     Ok(name.to_owned())
 }
@@ -618,10 +752,10 @@ pub fn preset_current() -> Result<Preset> {
     })
 }
 
-/// Saves the Mods that are enabled now, or `mods` when given.
-pub fn preset_create(name: &str, description: &str, mods: Option<Vec<PresetMod>>) -> Result<Preset> {
+pub fn preset_create(draft: PresetDraft) -> Result<Preset> {
     let game_id = settings::active_game_id();
-    check_name(&load_presets(&game_id), name, None)?;
+    let PresetDraft { name, description, mods, only, originals, operator, wanted } = draft;
+    check_name(&load_presets(&game_id), &name, operator.as_deref(), None)?;
     let contents = match mods {
         Some(mods) => Preset {
             primary_loader: primary_for(&game_id).map(|loader| loader.id.to_owned()),
@@ -633,17 +767,50 @@ pub fn preset_create(name: &str, description: &str, mods: Option<Vec<PresetMod>>
     let time = now();
     let mut preset = Preset {
         id: uuid::Uuid::new_v4().to_string(),
-        description: description.to_owned(),
+        description,
         created_at: Some(time.clone()),
         updated_at: Some(time),
         ..contents
     };
+    if game_id == ARKNIGHTS {
+        preset = Preset { only, originals, operator, wanted, ..preset };
+    }
     update(&game_id, |scope| {
-        preset.name = check_name(scope, name, None)?;
+        preset.name = check_name(scope, &name, preset.operator.as_deref(), None)?;
         scope.presets.push(preset.clone());
         Ok(())
     })?;
     Ok(preset)
+}
+
+/// Adds presets beside those of a game. A name that is taken gets a number.
+pub(crate) fn add_presets(game_id: &str, drafts: Vec<PresetDraft>) -> Result<Vec<Preset>> {
+    update(game_id, |scope| {
+        let mut added = Vec::new();
+        for PresetDraft { name, description, mods, only, originals, operator, wanted } in drafts {
+            let base = Some(name.trim().to_owned()).filter(|name| !name.is_empty() && name != NO_MOD_PRESET_NAME);
+            let base = base.unwrap_or_else(|| t!("navigation.presetSettings"));
+            let names = std::iter::once(base.clone()).chain((2..).map(|number| format!("{base} {number}")));
+            let free = names.into_iter().find_map(|name| check_name(scope, &name, operator.as_deref(), None).ok());
+            let time = now();
+            let preset = Preset {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: free.unwrap_or(base),
+                description,
+                mods: canonical_mods(mods.unwrap_or_default(), game_id),
+                created_at: Some(time.clone()),
+                updated_at: Some(time),
+                only,
+                originals,
+                operator,
+                wanted,
+                ..Default::default()
+            };
+            scope.presets.push(preset.clone());
+            added.push(preset);
+        }
+        Ok(added)
+    })
 }
 
 pub fn preset_delete(preset_id: &str) -> Result<()> {
@@ -655,19 +822,22 @@ pub fn preset_delete(preset_id: &str) -> Result<()> {
             scope.active_preset_id = None;
         }
         Ok(())
-    })
+    })?;
+    hotkeys::forget(preset_id);
+    Ok(())
 }
 
 pub fn preset_update(preset_id: &str, change: PresetUpdate) -> Result<Preset> {
     ensure!(preset_id != NO_MOD_PRESET_ID, t!("backend.presets.service.builtInPresetReadOnly"));
     let game_id = settings::active_game_id();
-    let PresetUpdate { name, description, mods } = change;
+    let PresetUpdate { name, description, mods, only, originals } = change;
     let mods = mods.map(|mods| canonical_mods(mods, &game_id));
     update(&game_id, |scope| {
         if mods.is_some() {
             check_loader(find_mut(scope, preset_id)?, &game_id)?;
         }
-        let name = name.map(|name| check_name(scope, &name, Some(preset_id))).transpose()?;
+        let operator = find_mut(scope, preset_id)?.operator.clone();
+        let name = name.map(|name| check_name(scope, &name, operator.as_deref(), Some(preset_id))).transpose()?;
         let preset = find_mut(scope, preset_id)?;
         if let Some(name) = name {
             preset.name = name;
@@ -678,6 +848,14 @@ pub fn preset_update(preset_id: &str, change: PresetUpdate) -> Result<Preset> {
         if let Some(mods) = mods {
             preset.mods = mods;
         }
+        if game_id == ARKNIGHTS {
+            preset.only = only.unwrap_or(preset.only);
+            if let Some(originals) = originals {
+                // All of its parts were recorded again, also those that were missing.
+                preset.originals = originals;
+                preset.wanted.clear();
+            }
+        }
         preset.updated_at = Some(now());
         Ok(preset.clone())
     })
@@ -686,12 +864,15 @@ pub fn preset_update(preset_id: &str, change: PresetUpdate) -> Result<Preset> {
 pub fn preset_activate(request: &PresetRequest) -> Result<PresetResults> {
     let game_id = settings::active_game_id();
     let preset = preset_for(&load_presets(&game_id), request, &game_id)?;
-    let results = apply_preset(&preset, &game_id)?;
+    let mut results = apply_preset(&preset, &game_id)?;
     update(&game_id, |scope| {
         if let Ok(saved) = find_mut(scope, &preset.id) {
             saved.primary_loader = preset.primary_loader.clone();
         }
-        scope.active_preset_id = Some(preset.id.clone());
+        // One that changes only some parts says nothing about the rest.
+        if !preset.only {
+            scope.active_preset_id = Some(preset.id.clone());
+        }
         Ok(())
     })?;
     info!(
@@ -699,6 +880,15 @@ pub fn preset_activate(request: &PresetRequest) -> Result<PresetResults> {
         preset.name, results.enabled, results.disabled, results.missing
     );
     notify_preset_applied(&game_id);
+    // Arknights took it over as it was deployed.
+    let is_changed = results.enabled + results.disabled > 0;
+    if game_id != ARKNIGHTS && is_changed && reloads_game() && matches!(running_programs::running_game(&game_id), Ok(Some(_))) {
+        match helper::trigger_reload_after(Some(&game_id), &window::hand_focus_to_game) {
+            Ok(Reload::None) => {}
+            Ok(reload) => results.reload = Some(reload),
+            Err(error) => results.reload_error = Some(error.to_string()),
+        }
+    }
     Ok(results)
 }
 
@@ -709,7 +899,7 @@ pub fn preset_deactivate() -> Result<()> {
     })
 }
 
-/// Replaces the Mods of a preset with those enabled now.
+/// Replaces the Mods of a preset with those enabled now. One of chosen parts keeps its parts.
 pub fn preset_snapshot(request: &PresetRequest) -> Result<Preset> {
     let game_id = settings::active_game_id();
     let preset = preset_for(&load_presets(&game_id), request, &game_id)?;
@@ -718,12 +908,19 @@ pub fn preset_snapshot(request: &PresetRequest) -> Result<Preset> {
         settings::mods_path(&game_id).is_some_and(|folder| folder.exists()),
         t!("backend.presets.service.modsDirectoryNotConfigured")
     );
-    let contents = preset_current()?;
+    let contents = if preset.only {
+        let (mods, originals) = recorded_now(&preset)?;
+        Preset { mods, originals, ..Default::default() }
+    } else {
+        preset_current()?
+    };
     update(&game_id, |scope| {
         let saved = find_mut(scope, &preset.id)?;
         saved.primary_loader = preset.primary_loader.clone();
         saved.mods = contents.mods;
         saved.loaders = contents.loaders;
+        saved.originals = contents.originals;
+        saved.wanted = Vec::new();
         saved.updated_at = Some(now());
         Ok(saved.clone())
     })
@@ -794,9 +991,10 @@ mod tests {
     #[test]
     fn a_preset_never_touches_the_mods_of_another_primary_loader() {
         let f = fixture();
-        let preset = preset_create(" A ", "", None).unwrap();
+        let create = |name: &str| preset_create(PresetDraft { name: name.into(), ..Default::default() });
+        let preset = create(" A ").unwrap();
         assert_eq!((preset.name.as_str(), preset.primary_loader.as_deref(), preset.mods.len()), ("A", Some("efmr"), 1));
-        assert!(preset_create("A", "", None).is_err() && preset_create("无mod", "", None).is_err());
+        assert!(create("A").is_err() && create("无mod").is_err());
         preset_activate(&request(&preset.id)).unwrap();
         let before = fs::read_to_string(file()).unwrap();
 
@@ -806,7 +1004,7 @@ mod tests {
         assert!(foreign.contains("EFMR") && foreign.contains("EFMI"), "{foreign}");
         assert!(preset_snapshot(&request(&preset.id)).is_err());
         assert!(preset_update(&preset.id, PresetUpdate { mods: Some(Vec::new()), ..Default::default() }).is_err());
-        assert!(apply_preset(&find_preset_by_name(&load_presets(ENDFIELD), "A").unwrap(), ENDFIELD).is_err());
+        assert!(apply_preset(&load_presets(ENDFIELD).presets[0], ENDFIELD).is_err());
         assert_eq!((f.mods("efmi"), f.mods("efmr")), (vec!["DISABLED_skin".to_owned()], vec!["skin".to_owned()]));
         assert_eq!(fs::read_to_string(file()).unwrap(), before);
         preset_update(&preset.id, PresetUpdate { name: Some("renamed".into()), ..Default::default() }).unwrap();
@@ -841,7 +1039,7 @@ mod tests {
             fs::write(spf::root().join("state.ini"), format!("[State.coat]\n$group_sleeves={value}\n")).unwrap();
         };
         choose("1");
-        let preset = preset_create("A", "", None).unwrap();
+        let preset = preset_create(PresetDraft { name: "A".into(), ..Default::default() }).unwrap();
         assert_eq!(preset.mods[0].choices["coat"]["$group_sleeves"], 1.);
         assert_eq!(load_presets(SILVER_PALACE).presets[0], preset);
         outfits::update("阿芙", &OutfitAction::Save("外出".into())).unwrap();
@@ -896,5 +1094,22 @@ mod tests {
         fs::write(file(), "{ broken").unwrap();
         assert_eq!(load_presets(ENDFIELD), PresetScope::default());
         assert_eq!(fs::read_to_string(file().with_file_name("presets.damaged.json")).unwrap(), "{ broken");
+    }
+
+    #[test]
+    fn a_preset_of_another_game_is_saved_as_it_was_read() {
+        let preset = |own: Value| json!({
+            "id": "a", "name": "a", "description": "", "mods": [{ "characterName": "x", "modName": "y", "enabled": true }],
+            "createdAt": null, "updatedAt": null, "only": own, "originals": ["z"], "operator": "x",
+        });
+        let data = json!({ "presets": [preset(json!(true))], "activePresetId": "a" });
+        let scope = normalize_preset_scope(&data, ENDFIELD);
+        assert!(!scope.presets[0].only && scope.presets[0].operator.is_none());
+        assert_eq!(serde_json::to_value(&scope).unwrap(), data);
+        let own = normalize_preset_scope(&data, ARKNIGHTS).presets.remove(0);
+        assert_eq!((own.only, own.originals.len(), own.operator.as_deref(), own.other.len()), (true, 1, Some("x"), 0));
+        let plain = json!({ "presets": [{ "id": "b", "name": "b", "mods": [] }] });
+        let saved = serde_json::to_value(&normalize_preset_scope(&plain, ARKNIGHTS).presets[0]).unwrap();
+        assert!(["only", "originals", "operator", "wanted"].iter().all(|field| saved.get(field).is_none()));
     }
 }

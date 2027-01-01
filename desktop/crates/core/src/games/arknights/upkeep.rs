@@ -18,6 +18,7 @@ use super::{
     names::Names,
     resource_groups::{BundlePart, bundle_of},
     stat::{self, Kind},
+    voices,
 };
 use crate::{characters::inventory::EntryKind, mods::store, prelude::*, support::collate};
 
@@ -376,23 +377,30 @@ impl Conflicts {
             let bundles = (bundle_of(&left.key), bundle_of(&right.key));
             let (Some(a), Some(b)) = bundles else { return Ok(false) };
             // Two different parts of one bundle are apart, unless one of them is the whole bundle.
-            if a != b || (left.key != a && right.key != b) {
+            if (left.key != a && right.key != b) || !voices::meet(&a, &b) {
                 return Ok(false);
             }
         }
         let Some(own) = self.targets(&left.path)?.map(<[_]>::to_vec) else { return Ok(true) };
         let Some(others) = self.targets(&right.path)? else { return Ok(true) };
-        let overlaps = |a: &BundlePart, b: &BundlePart| a.bundle == b.bundle && targets_overlap(&a.targets, &b.targets);
+        let overlaps = |a: &BundlePart, b: &BundlePart| {
+            voices::meet(&a.bundle, &b.bundle) && targets_overlap(&a.targets, &b.targets)
+        };
         Ok(own.iter().any(|a| others.iter().any(|b| overlaps(a, b))))
     }
 
-    fn overlap_any(&mut self, version: &Rival, others: &[Rival]) -> Result<bool> {
+    /// The first of the others that one overlaps.
+    fn rival_of<'a>(&mut self, version: &Rival, others: &'a [Rival]) -> Result<Option<&'a Rival>> {
         for other in others {
             if self.overlap(other, version)? {
-                return Ok(true);
+                return Ok(Some(other));
             }
         }
-        Ok(false)
+        Ok(None)
+    }
+
+    fn overlap_any(&mut self, version: &Rival, others: &[Rival]) -> Result<bool> {
+        Ok(self.rival_of(version, others)?.is_some())
     }
 }
 
@@ -473,16 +481,16 @@ fn contested(versions: &[&Version]) -> Result<Vec<Vec<Rival>>> {
     Ok(by_bundle)
 }
 
-/// Calls `lost` for every version that overlaps one before it, until it returns false.
-fn settle_conflicts(versions: &[&Version], mut lost: impl FnMut(&Rival) -> Result<bool>) -> Result<()> {
+/// Calls `lost` for every version that overlaps one before it, with that one, until it returns false.
+fn settle_conflicts(versions: &[&Version], mut lost: impl FnMut(&Rival, &Rival) -> Result<bool>) -> Result<()> {
     let mut conflicts = Conflicts::default();
     for group in contested(versions)? {
         let mut kept: Vec<Rival> = Vec::new();
         for version in group {
-            if !conflicts.overlap_any(&version, &kept)? {
-                kept.push(version);
-            } else if !lost(&version)? {
-                return Ok(());
+            match conflicts.rival_of(&version, &kept)? {
+                None => kept.push(version),
+                Some(rival) if !lost(&version, rival)? => return Ok(()),
+                Some(_) => {}
             }
         }
     }
@@ -491,20 +499,37 @@ fn settle_conflicts(versions: &[&Version], mut lost: impl FnMut(&Rival) -> Resul
 
 fn has_conflicts(versions: &[&Version]) -> Result<bool> {
     let mut found = false;
-    settle_conflicts(versions, |_| {
+    settle_conflicts(versions, |_, _| {
         found = true;
         Ok(false)
     })?;
     Ok(found)
 }
 
+/// The version that is used in place of one this switched off, as JSON with the time.
+pub const DISPLACED: &str = "arknights-displaced";
+
+/// What [`DISPLACED`] holds.
+#[derive(Serialize, Deserialize)]
+pub struct Displaced {
+    /// Milliseconds since 1970.
+    pub at: i64,
+    /// The name of the version that stayed, with its part.
+    pub by: String,
+}
+
 /// Switches off versions that overlap a later one by name. Only conflicts introduced from outside
 /// are repaired: disjoint edits survive. `switched` hears of each folder and its new place.
 pub fn exclusive(versions: &[Version], switched: &mut dyn FnMut(&Path, &Path) -> Result<()>) -> Result<usize> {
     let mut count = 0;
-    settle_conflicts(&versions.iter().collect::<Vec<_>>(), |version| {
+    settle_conflicts(&versions.iter().collect::<Vec<_>>(), |version, rival| {
         let target = filing::rename(&version.path, false)?;
         count += 1;
+        // The user did not ask for it, so the list of problems says it.
+        let by = [layout::part_label(&rival.mod_name), layout::version_label(&rival.mod_name).to_owned()];
+        let by = by.into_iter().filter(|name| !name.is_empty()).collect::<Vec<_>>().join(" · ");
+        let displaced = Displaced { at: chrono::Utc::now().timestamp_millis(), by };
+        store::set_json(&store::owner(&target), DISPLACED, &displaced)?;
         switched(&version.path, &target)?;
         Ok(true)
     })?;
@@ -541,7 +566,6 @@ mod tests {
         let options = Options {
             library: &library.mods,
             root: &library.root,
-            destination: None,
             names: &library.names,
             progress: &mut |_, _| Ok(()),
         };
@@ -630,5 +654,8 @@ mod tests {
         filing::rename(&path(second), true).unwrap();
         assert_eq!(library.tidy().unwrap().switched_off, 1);
         assert!(files::is_disabled(&file_name(&path(first))));
+        let displaced: Displaced = store::json(&store::owner(&path(first)), DISPLACED).unwrap();
+        assert_eq!(displaced.by, "漫步于黄金之梦 · 立绘 · B");
+        assert!(store::text(&store::owner(&path(second)), DISPLACED).unwrap().is_none());
     }
 }

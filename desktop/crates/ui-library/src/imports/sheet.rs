@@ -32,6 +32,9 @@ pub struct ImportSheet {
     /// The open list of characters and the row it belongs to.
     pub(super) picker: Option<(Option<usize>, Entity<CharacterPicker>)>,
     pub(super) using: Using,
+    /// Whether the presets that came along were added.
+    pub(super) presets: Using,
+    pub(super) watched: Option<std::path::PathBuf>,
 }
 
 impl ImportSheet {
@@ -60,6 +63,8 @@ impl ImportSheet {
             naming: None,
             picker: None,
             using: Using::default(),
+            presets: Using::default(),
+            watched: qaqr_core::api::arknights_transfer::arknights_watch_folder(),
         }
     }
 
@@ -86,6 +91,7 @@ impl ImportSheet {
             Phase::Choose => t!("desktop.import.which"),
             Phase::Preparing => t!("desktop.import.preparing"),
             Phase::Passwords => t!("characters.import.passwordRequired"),
+            Phase::Confirm if flow.by_content => t!("desktop.import.check"),
             Phase::Confirm => t!("desktop.import.where"),
             Phase::Installing => t!("desktop.import.installing"),
             Phase::Done => {
@@ -114,7 +120,8 @@ impl ImportSheet {
             Phase::Confirm => {
                 let all = flow.rows.iter().filter(|row| row.is_ready()).count();
                 let chosen = flow.chosen_rows().count();
-                Some(t!("characters.import.previewSummary", previewItemsCount = all, filterCount = chosen))
+                let counts = t!("characters.import.previewSummary", previewItemsCount = all, filterCount = chosen);
+                Some(if flow.by_content { format!("{counts} · {}", t!("desktop.import.byContent")) } else { counts })
             }
             _ => None,
         }
@@ -175,7 +182,9 @@ impl ImportSheet {
             ))
         });
         let warning = self.flow.read(cx).error.clone();
+        let presets = self.offer_presets(cx);
         let pack = phase == Phase::Confirm
+            && !self.flow.read(cx).by_content
             && self.flow.read(cx).chosen_rows().any(|row| row.item.mode == ImportMode::Integrated);
         div()
             .flex_none()
@@ -226,6 +235,7 @@ impl ImportSheet {
                 )
             })
             .when_some(warning, |head, warning| head.child(Notice::new(Tone::Danger, warning)))
+            .children(presets)
             .when(pack, |head| head.child(Notice::new(Tone::Warning, t!("desktop.import.packReplaces"))))
     }
 

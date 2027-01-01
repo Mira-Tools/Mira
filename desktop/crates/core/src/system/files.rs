@@ -11,7 +11,7 @@ use anyhow::{Context, Error, Result, anyhow, bail};
 use windows::{
     Win32::{
         Foundation::E_ABORT,
-        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetDiskFreeSpaceExW, GetFileInformationByHandle},
         System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree},
         UI::Shell::{
             FILEOPERATION_FLAGS, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation,
@@ -346,6 +346,14 @@ pub fn remove_path(path: &Path) -> io::Result<()> {
             result => result,
         }
     })
+}
+
+/// What the user may still write to the drive of a folder, in bytes.
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    let mut free = 0;
+    // SAFETY: the path ends with a zero and lives through the call.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder), Some(&mut free), None, None) }?;
+    Ok(free)
 }
 
 /// True when the folder was empty and is gone.

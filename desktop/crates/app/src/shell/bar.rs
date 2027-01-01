@@ -32,6 +32,11 @@ impl Bar {
         Self { launch, tasks, show_tasks: false }
     }
 
+    /// Starts the game once more, the way it was started last.
+    pub fn start_again(&mut self, cx: &mut Context<Self>) {
+        self.launch.update(cx, |launch, cx| launch.start_again(cx));
+    }
+
     fn render_game(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = cx.tokens().clone();
         let session = cx.session();

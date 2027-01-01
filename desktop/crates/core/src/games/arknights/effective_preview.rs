@@ -1,12 +1,13 @@
 //! What the game shows with the enabled Mods: one bundle merged as the loader merges it, for the
 //! preview alone.
 
-use std::{collections::HashMap, fs};
+use std::{collections::HashMap, fs, time::Duration};
 
 use super::{
-    deployment::{self, Deploy, ModEntry},
     files,
+    plan::{self, ModEntry},
     preview::{ItemKind, ObjectType, PreviewItem, Role},
+    preview_worker::Priority,
     quality::Quality,
     resource_groups::logical_key,
     service,
@@ -17,14 +18,14 @@ pub(super) struct Merge<'a> {
     /// Where the merged bundle is kept.
     pub folder: &'a Path,
     pub bundle: &'a str,
-    /// The Mods that replace something in it, in the order they are deployed.
+    /// The Mods that replace something in it, in the order they are laid over each other.
     pub entries: Vec<ModEntry>,
     pub quality: &'a Quality,
     pub original_hd: bool,
 }
 
-/// Merges a bundle with the same projection and builder a live reload uses, in a folder of its
-/// own that the game never sees.
+/// Merges a bundle with the same builder a patch for the running game uses, in a folder the game
+/// never sees.
 pub(super) fn merge(merge: Merge<'_>) -> Result<PathBuf> {
     let service::Paths { library, game, .. } = service::paths();
     let invalid = || crate::error::anyhow!(t!("arknights.preview.errors.invalid"));
@@ -36,27 +37,15 @@ pub(super) fn merge(merge: Merge<'_>) -> Result<PathBuf> {
     }
     fs::create_dir_all(merge.folder)?;
     let work = Work(merge.folder.join(format!("build-{}", uuid::Uuid::new_v4().simple())));
-    let (resources, output, scope) = (work.0.join("Resources"), work.0.join("out"), work.0.join("scope"));
-    fs::create_dir_all(&scope)?;
-    let mut ids: Vec<&String> = merge.entries.iter().flat_map(|entry| &entry.character_ids).collect();
-    ids.sort();
-    ids.dedup();
+    let output = work.0.join("out");
+    let plan = plan::read(&library, plan::in_order(merge.entries), None)?;
+    let mods: Vec<_> = plan.mods.iter().filter_map(|supply| supply.row(|it| it.bundle == merge.bundle)).collect();
     let request = json!({
-        "action": "build-bundles", "source": resources, "gamePath": game, "output": output, "scopeSource": scope,
-        "affectedBundles": [merge.bundle], "characterIds": ids, "quality": merge.quality, "originalHD": merge.original_hd,
-        "hashStore": null
+        "action": "build-bundles", "patch": true, "skipUnboundMods": true, "library": library, "output": output,
+        "bundles": [merge.bundle], "mods": mods, "approvedPairs": plan.rivals,
+        "quality": merge.quality, "originalHD": merge.original_hd,
     });
-    let plan = deployment::prepare(merge.entries, None)?;
-    let options = Deploy {
-        library: &library,
-        destination: &resources,
-        game: game.as_deref(),
-        changed: None,
-        force: false,
-        can_reuse_build: None,
-    };
-    deployment::deploy(options, &plan)?;
-    let built = service::run_worker(&request, None)?;
+    let built = service::build_patch(request, Priority::Prefetch, Duration::from_secs(180))?;
     let rows = built["bundles"].as_array().into_iter().flatten();
     let mut rows = rows.filter(|row| row["logical"].as_str().and_then(logical_key).as_deref() == Some(merge.bundle));
     let replacement = rows.find_map(|row| row["replacement"].as_str().filter(|file| !file.is_empty()));

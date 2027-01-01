@@ -113,7 +113,7 @@ pub(super) fn unpack(
 
 pub(super) fn is_loose_mod(file: &Path, game_id: &str) -> bool {
     match game_id {
-        ARKNIGHTS => arknights::files::is_bundle(&format!(".{}", extension(file))),
+        ARKNIGHTS => arknights::import_pc::is_importable(file),
         crate::games::definitions::ENDFIELD => extension(file) == "bem",
         _ => false,
     }

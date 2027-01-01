@@ -9,7 +9,7 @@ use qaqr_core::{
         QuickStatus, Reload, ReloadReport,
     },
     api::{graphics, wuwa},
-    games::definitions::SILVER_PALACE,
+    games::definitions::{ARKNIGHTS, SILVER_PALACE},
     overlay::{
         activity,
         window::{self as rules, Panel},
@@ -490,7 +490,17 @@ impl OverlayState {
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let done = |_: &mut Self, reload, window: &mut Window, cx: &mut Context<Self>| {
             match &reload {
+                Reload::None if cx.session().read(cx).is_game(ARKNIGHTS) => {
+                    return say::note(t!("desktop.ark.overlay.notRunning"), window, cx);
+                }
                 Reload::None => return say::note(t!("desktop.overlay.reload.atStart"), window, cx),
+                Reload::Arknights(done) => match done.note() {
+                    Some(text) => say::note(text, window, cx),
+                    None if done.bundle_count == 0 => {
+                        return say::note(t!("desktop.ark.overlay.unchanged"), window, cx);
+                    }
+                    None => say::done(t!("desktop.ark.overlay.reloaded", count = done.bundle_count), window, cx),
+                },
                 Reload::Keys => say::done(t!("desktop.overlay.reload.pressed"), window, cx),
                 Reload::Channel(report) if report.failures > 0 && activity::asks_the_game() => {
                     Toast::new(t!("desktop.spf.errors.found", count = report.failures))

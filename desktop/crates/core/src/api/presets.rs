@@ -18,8 +18,8 @@ pub use crate::{
         ListOptions, ModStates, PersistGame, RemovedStates, SavedState, StateChange, StateKind, StateList, Variable,
     },
     presets::service::{
-        NO_MOD_PRESET_ID, PRESETS_CHANGED, Preset, PresetBinding, PresetList, PresetMod, PresetPrimary, PresetRequest,
-        PresetResults, PresetUpdate, preset_current, preset_reorder,
+        NO_MOD_PRESET_ID, PRESETS_CHANGED, Preset, PresetBinding, PresetDraft, PresetList, PresetMod, PresetPrimary,
+        PresetRequest, PresetResults, PresetUpdate, preset_current, preset_reorder,
     },
 };
 
@@ -31,11 +31,9 @@ pub fn preset_list() -> Result<PresetList> {
     operation_log::run("preset:list", (), service::preset_list)
 }
 
-/// Saves the Mods that are enabled now, or `mods` when given.
-pub fn preset_create(name: &str, description: &str, mods: Option<Vec<PresetMod>>) -> Result<Preset> {
-    operation_log::observe_as("preset:create", json!({ "name": name }), saved, || {
-        service::preset_create(name, description, mods)
-    })
+/// Saves the Mods that are enabled now, or those of the draft.
+pub fn preset_create(draft: PresetDraft) -> Result<Preset> {
+    operation_log::observe_as("preset:create", json!({ "name": draft.name }), saved, || service::preset_create(draft))
 }
 
 pub fn preset_delete(preset_id: &str) -> Result<()> {

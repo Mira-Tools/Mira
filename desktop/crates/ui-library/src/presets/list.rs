@@ -11,6 +11,7 @@ use super::{
 };
 
 const ROW: Pixels = px(56.);
+const HEADING: Pixels = px(32.);
 
 /// A row like the others for something that is not in the list.
 struct Entry {
@@ -53,7 +54,8 @@ impl PresetsPage {
         let shown = Shown::Preset(id.clone());
         let selected = self.shown == shown;
         let presets = self.presets.read(cx);
-        let (active, applying) = (presets.active_id() == Some(&preset.id), presets.applying() == Some(&preset.id));
+        let active = if preset.only { self.worn.contains(&preset.id) } else { presets.active_id() == Some(&preset.id) };
+        let applying = presets.applying() == Some(&preset.id);
         // Only what differs from the loader in use is worth a mark.
         let loader = presets.primary().and_then(|primary| match &preset.primary_loader {
             Some(loader) if *loader == primary.id => None,
@@ -67,7 +69,10 @@ impl PresetsPage {
                     .into_any_element(),
             ),
         });
-        let note = stats(preset);
+        let note = match &preset.operator {
+            Some(operator) => format!("{operator} · {}", t!("desktop.ark.sets.versions", count = mod_count(preset))),
+            None => stats(preset),
+        };
         let (open, menu_id) = (id.clone(), id.clone());
         div()
             .id(id.clone())
@@ -165,7 +170,14 @@ impl PresetsPage {
     pub(super) fn render_list(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tokens = cx.tokens().clone();
         let presets = self.presets.read(cx);
-        let own: Vec<_> = presets.all().iter().filter(|preset| !preset.is_built_in).map(|preset| preset.id.clone()).collect();
+        // The sets of single operators come after the presets, under a heading of their own.
+        let own = presets.all().iter().filter(|preset| !preset.is_built_in);
+        let (sets, own): (Vec<_>, Vec<_>) = own.partition(|preset| preset.operator.is_some());
+        let sections: Vec<(&'static str, usize)> = [("desktop.rail.presets", own.len()), ("desktop.ark.sets.title", sets.len())]
+            .into_iter()
+            .filter(|(_, count)| !sets.is_empty() && *count > 0)
+            .collect();
+        let own: Vec<_> = own.into_iter().chain(sets).map(|preset| preset.id.clone()).collect();
         let built_in = presets.all().iter().find(|preset| preset.is_built_in).cloned();
         let active = built_in.as_ref().is_some_and(|preset| presets.active_id() == Some(&preset.id));
         let state = presets.state().clone();
@@ -242,7 +254,22 @@ impl PresetsPage {
                     let mut ids = own.clone();
                     moved.apply(&mut ids);
                     this.presets.update(cx, |presets, cx| presets.reorder(ids, cx));
-                }));
+                }))
+                .when(!sections.is_empty(), |list| {
+                    let counts = sections.iter().map(|section| section.1).collect();
+                    let color = tokens.fg3;
+                    list.sections(counts, HEADING, move |at, _, _| {
+                        div()
+                            .size_full()
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .text_size(text::SMALL)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .children(sections.get(at).map(|section| t!(section.0)))
+                    })
+                });
                 div().flex_1().min_h_0().child(list).into_any_element()
             }
         };
@@ -270,21 +297,9 @@ impl PresetsPage {
                             .child(t!("navigation.presetSettings")),
                     )
                     .child(
-                        IconButton::new("more", Lucide::Ellipsis, t!("common.actions.more")).loading(self.busy).menu(
-                            view_menu(cx, |_, _, cx| {
-                                Menu::new()
-                                    .item(
-                                        MenuItem::new(t!("mods.presets.import"))
-                                            .icon(Lucide::Download)
-                                            .on_click(cx.listener(Self::import)),
-                                    )
-                                    .item(
-                                        MenuItem::new(t!("mods.presets.export"))
-                                            .icon(Lucide::Upload)
-                                            .on_click(cx.listener(Self::export)),
-                                    )
-                            }),
-                        ),
+                        IconButton::new("more", Lucide::Ellipsis, t!("common.actions.more"))
+                            .loading(self.busy)
+                            .menu(view_menu(cx, Self::menu)),
                     ),
             )
             .child(div().px(px(8.)).pb(px(8.)).flex_none().border_b_1().border_color(tokens.line).child(current))

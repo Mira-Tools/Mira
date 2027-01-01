@@ -2,7 +2,7 @@
 //!
 //! ```ignore
 //! // Once; the view keeps it.
-//! let sprites = Sprites::new(vec![SpriteTexture::new(page, Alpha::Straight)]);
+//! let sprites = Sprites::new(vec![SpriteTexture::named(name, size, loader)?]);
 //! // For every frame of the animation. The buffers are used again.
 //! sprites.update(|frame| {
 //!     frame.quad([0., 0., 64., 64.], [0., 0., 0.5, 0.5], WHITE);
@@ -12,17 +12,16 @@
 //! sprite_view(&sprites, SpriteView { world: [-200., 0., 400., 600.], up: true, view, ..Default::default() })
 //! ```
 
-use std::{any::Any, cell::RefCell, fmt, ops::Range, rc::Rc, sync::Arc};
+use std::{any::Any, cell::RefCell, fmt, ops::Range, rc::Rc, time::Instant};
 
 use anyhow::{Context, Result};
-use gpui_kit::{GpuPainter, IntoElement, Pixels, Styled, canvas, px};
+use gpui_kit::{EntityId, GpuPainter, IntoElement, Pixels, Styled, canvas, px};
 use gpui_renderer_d3d11::GpuFrame;
-use image::RgbaImage;
 use windows::{
     Win32::{
         Foundation::RECT,
         Graphics::{
-            Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_SRV_DIMENSION_TEXTURE2D},
+            Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             Direct3D11::*,
             Dxgi::Common::*,
         },
@@ -30,44 +29,13 @@ use windows::{
     core::s,
 };
 
+pub use super::textures::SpriteTexture;
 use super::{DynamicBuffer, PerDevice, report, shader};
 use crate::viewer::ViewTransform;
 
 pub const WHITE: [u8; 4] = [255; 4];
 /// The rectangle that leaves out nothing of a texture.
 pub const WHOLE: [f32; 4] = [0., 0., 1., 1.];
-
-/// How the colours of a picture relate to its alpha.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Alpha {
-    #[default]
-    Straight,
-    /// The colours are already multiplied by it.
-    Premultiplied,
-}
-
-/// The pixels of an atlas page. Copies share them.
-#[derive(Clone)]
-pub struct SpriteTexture(Arc<RgbaImage>);
-
-impl SpriteTexture {
-    pub fn new(mut image: RgbaImage, alpha: Alpha) -> Self {
-        if alpha == Alpha::Straight {
-            // Smaller levels and smoothed edges are only right with premultiplied colours.
-            for pixel in image.chunks_exact_mut(4) {
-                let alpha = u32::from(pixel[3]);
-                for channel in &mut pixel[..3] {
-                    *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
-                }
-            }
-        }
-        Self(Arc::new(image))
-    }
-
-    pub fn size(&self) -> (u32, u32) {
-        self.0.dimensions()
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
@@ -137,6 +105,13 @@ pub struct SpriteFrame {
 }
 
 impl SpriteFrame {
+    /// Takes everything out. The room stays for the next moment.
+    pub fn clear(&mut self) {
+        self.vertices.clear();
+        self.indices.clear();
+        self.batches.clear();
+    }
+
     fn end(&mut self, kind: Kind) {
         let start = self.batches.last().map_or(0, |batch| batch.indices.end);
         let end = self.indices.len() as u32;
@@ -193,12 +168,25 @@ impl SpriteFrame {
     }
 }
 
+/// Fills a canvas for the moment it is drawn: it empties the frame and adds the triangles, or
+/// leaves it as it is.
+pub type Motion = Box<dyn FnMut(&mut SpriteFrame, Instant) -> Moved>;
+
+/// What a [`Motion`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moved {
+    /// The frame has other triangles now.
+    Yes,
+    No,
+}
+
 struct Inner {
     textures: Vec<SpriteTexture>,
     frame: SpriteFrame,
     /// Raised by every update; the buffers on the card keep the last one they were given.
     revision: u64,
     uploaded: PerDevice<Uploaded>,
+    motion: Option<Motion>,
 }
 
 /// Textures and the triangles drawn with them. Copies share one canvas.
@@ -213,16 +201,50 @@ impl Sprites {
             frame: SpriteFrame::default(),
             revision: 0,
             uploaded: PerDevice::default(),
+            motion: None,
         })))
+    }
+
+    /// Shows another version of a texture, such as an enlarged one. Triangles stay as they are.
+    pub fn set_texture(&self, at: usize, texture: SpriteTexture) {
+        if let Some(own) = self.0.borrow_mut().textures.get_mut(at) {
+            *own = texture;
+        }
+    }
+
+    /// Lets the canvas move by itself: `motion` is asked for the triangles of every frame the
+    /// window shows while the view says [`SpriteView::moving`]. No element is built for that.
+    pub fn set_motion(&self, motion: Option<Motion>) {
+        self.0.borrow_mut().motion = motion;
+    }
+
+    /// Asks the motion for this moment without a frame, as for a canvas that stands still.
+    pub fn step(&self) {
+        let Inner { frame, motion, revision, .. } = &mut *self.0.borrow_mut();
+        if let Some(motion) = motion
+            && motion(frame, Instant::now()) == Moved::Yes
+        {
+            *revision += 1;
+        }
+    }
+
+    /// Whether every picture of the present triangles is there. `view` is drawn again when one
+    /// that is missing has come.
+    pub fn wait(&self, view: EntityId) -> bool {
+        let inner = self.0.borrow();
+        let used = inner.frame.batches.iter().filter_map(|batch| match batch.kind {
+            Kind::Draw { texture, .. } => inner.textures.get(texture),
+            _ => None,
+        });
+        // Each one is asked, not only the first that is missing.
+        used.fold(true, |all, texture| texture.wait(view) && all)
     }
 
     /// Replaces the triangles. The view still has to be drawn again.
     pub fn update(&self, fill: impl FnOnce(&mut SpriteFrame)) {
         let mut inner = self.0.borrow_mut();
         let frame = &mut inner.frame;
-        frame.vertices.clear();
-        frame.indices.clear();
-        frame.batches.clear();
+        frame.clear();
         fill(frame);
         inner.revision += 1;
     }
@@ -243,7 +265,12 @@ impl Sprites {
     /// For [`Window::paint_gpu`](gpui_kit::Window::paint_gpu), [`offscreen`](super::offscreen)
     /// or a [`Target`](super::Target). `scale` is the number of device pixels in a logical one.
     pub fn painter(&self, view: SpriteView, scale: f32) -> impl GpuPainter + use<> {
-        Painter { sprites: self.clone(), view, scale }
+        Painter { sprites: self.clone(), view, scale, at_once: false }
+    }
+
+    /// The same for one picture on a worker, which waits for the textures.
+    pub fn still_painter(&self, view: SpriteView, scale: f32) -> impl GpuPainter + use<> {
+        Painter { sprites: self.clone(), view, scale, at_once: true }
     }
 }
 
@@ -258,11 +285,13 @@ pub struct SpriteView {
     /// The corners of the area are cut off with this radius.
     pub corner: Pixels,
     pub opacity: f32,
+    /// Every frame of the window asks the canvas for its next moment.
+    pub moving: bool,
 }
 
 impl Default for SpriteView {
     fn default() -> Self {
-        Self { world: [0., 0., 1., 1.], up: false, view: ViewTransform::default(), corner: px(0.), opacity: 1. }
+        Self { world: [0., 0., 1., 1.], up: false, view: ViewTransform::default(), corner: px(0.), opacity: 1., moving: false }
     }
 }
 
@@ -282,6 +311,8 @@ struct Painter {
     sprites: Sprites,
     view: SpriteView,
     scale: f32,
+    /// Waits for the pictures, as there is no next frame.
+    at_once: bool,
 }
 
 impl fmt::Debug for Painter {
@@ -295,6 +326,10 @@ impl GpuPainter for Painter {
         if let Some(frame) = frame.downcast_ref::<GpuFrame>() {
             report(self.draw(frame), frame);
         }
+    }
+
+    fn is_moving(&self) -> bool {
+        self.view.moving
     }
 }
 
@@ -311,7 +346,6 @@ struct Constants {
 
 /// What a canvas has on the card.
 struct Uploaded {
-    textures: Vec<Option<ID3D11ShaderResourceView>>,
     vertices: DynamicBuffer,
     indices: DynamicBuffer,
     topology: Vec<u32>,
@@ -344,7 +378,13 @@ thread_local! {
 impl Painter {
     fn draw(&self, frame: &GpuFrame) -> Result<()> {
         let mut inner = self.sprites.0.borrow_mut();
-        let Inner { textures, frame: triangles, revision, uploaded } = &mut *inner;
+        let Inner { textures, frame: triangles, revision, uploaded, motion } = &mut *inner;
+        if self.view.moving
+            && let Some(motion) = motion
+            && motion(triangles, Instant::now()) == Moved::Yes
+        {
+            *revision += 1;
+        }
         let area = frame.bounds;
         let (width, height) = (area.size.width.0, area.size.height.0);
         let clip = RECT {
@@ -359,7 +399,6 @@ impl Painter {
         }
         let uploaded = uploaded.get(&frame.device, |_| {
             Ok(Uploaded {
-                textures: vec![None; textures.len()],
                 vertices: DynamicBuffer::default(),
                 indices: DynamicBuffer::default(),
                 topology: Vec::new(),
@@ -368,15 +407,6 @@ impl Painter {
             })
         })?;
         if uploaded.revision != Some(*revision) {
-            // Only pages of the current pose need a texture. Other animations may never be opened.
-            for batch in &triangles.batches {
-                if let Kind::Draw { texture, .. } = batch.kind
-                    && let Some(slot) = uploaded.textures.get_mut(texture)
-                    && slot.is_none()
-                {
-                    *slot = upload(frame, &textures[texture].0)?;
-                }
-            }
             uploaded.buffers.0 = uploaded.vertices.write(frame, D3D11_BIND_VERTEX_BUFFER, &triangles.vertices)?;
             // Motion usually changes positions but leaves every triangle intact.
             if uploaded.topology != triangles.indices {
@@ -415,8 +445,15 @@ impl Painter {
                 for batch in &triangles.batches {
                     match batch.kind {
                         Kind::Draw { texture, blend } => {
-                            let Some(Some(texture)) = uploaded.textures.get(texture) else { continue };
-                            context.PSSetShaderResources(0, Some(&[Some(texture.clone())]));
+                            let texture = textures.get(texture);
+                            let texture = if self.at_once {
+                                texture.map(|texture| texture.ready_now(&frame.device)).transpose()?
+                            } else {
+                                texture.and_then(|texture| texture.ready(&frame.device))
+                            };
+                            let Some(texture) = texture else { continue };
+                            context.PSSetShaderResources(0, Some(&texture.views));
+                            context.PSSetConstantBuffers(1, Some(&[texture.constants]));
                             context.OMSetBlendState(&pipeline.blends[blend as usize], None, u32::MAX);
                             context.DrawIndexed(batch.indices.len() as u32, batch.indices.start, 0);
                         }
@@ -432,7 +469,7 @@ impl Painter {
                         Kind::ClipEnd => context.OMSetDepthStencilState(&pipeline.open, 0),
                     }
                 }
-                context.PSSetShaderResources(0, Some(&[None]));
+                context.PSSetShaderResources(0, Some(&[None, None, None]));
                 context.OMSetRenderTargets(Some(&[Some(frame.target_view.clone())]), None);
             }
             Ok(())
@@ -464,44 +501,6 @@ impl Painter {
             opacity: self.view.opacity,
             pad: [0.; 2],
         }
-    }
-}
-
-/// Copies a picture to the card with all its smaller levels.
-fn upload(frame: &GpuFrame, image: &RgbaImage) -> Result<Option<ID3D11ShaderResourceView>> {
-    let (width, height) = image.dimensions();
-    if width == 0 || height == 0 {
-        return Ok(None);
-    }
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 0,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
-    };
-    let view = D3D11_SHADER_RESOURCE_VIEW_DESC {
-        Format: desc.Format,
-        ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
-        Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
-            Texture2D: D3D11_TEX2D_SRV { MostDetailedMip: 0, MipLevels: u32::MAX },
-        },
-    };
-    unsafe {
-        let mut texture = None;
-        frame.device.CreateTexture2D(&desc, None, Some(&mut texture))?;
-        let texture = texture.context("texture missing")?;
-        let mut resource = None;
-        frame.device.CreateShaderResourceView(&texture, Some(&view), Some(&mut resource))?;
-        let resource = resource.context("texture view missing")?;
-        frame.context.UpdateSubresource(&texture, 0, None, image.as_raw().as_ptr().cast(), width * 4, 0);
-        frame.context.GenerateMips(&resource);
-        Ok(Some(resource))
     }
 }
 
@@ -570,8 +569,6 @@ impl Pipeline {
                 AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
                 AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
                 AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
-                // Drawings look sharper with slightly larger levels.
-                MipLODBias: -0.4,
                 MaxAnisotropy: 1,
                 ComparisonFunc: D3D11_COMPARISON_NEVER,
                 MaxLOD: f32::MAX,
@@ -634,10 +631,13 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::Rgba;
+    use crate::gpu::textures::{Pixels, TextureData};
+    use image::RgbaImage;
 
-    fn texture(color: [u8; 4]) -> SpriteTexture {
-        SpriteTexture::new(RgbaImage::from_pixel(8, 8, Rgba(color)), Alpha::Straight)
+    /// A picture of one colour, given straight.
+    fn texture([red, green, blue, alpha]: [u8; 4]) -> SpriteTexture {
+        let premultiplied = |value: u8| (u32::from(value) * u32::from(alpha) / 255) as u8;
+        SpriteTexture::of_pixels([8, 8], [premultiplied(red), premultiplied(green), premultiplied(blue), alpha].repeat(64))
     }
 
     #[track_caller]
@@ -660,7 +660,7 @@ mod tests {
         });
         assert_eq!(sprites.bounds(), Some([0., 0., 4., 1.]));
         let view = SpriteView { world: [0., 0., 4., 1.], up: true, ..Default::default() };
-        let image = super::super::offscreen(80, 20, &sprites.painter(view, 1.)).unwrap();
+        let image = super::super::offscreen(80, 20, &sprites.still_painter(view, 1.)).unwrap();
         // y grows upwards, so the squares lie in the lower half.
         near(&image, 10, 5, [128, 128, 128, 255]);
         near(&image, 10, 15, [192, 128, 64, 255]);
@@ -688,11 +688,56 @@ mod tests {
             frame.finish(0, Blend::Normal);
         });
         let view = SpriteView { world: [0., 0., 40., 20.], ..Default::default() };
-        let image = super::super::offscreen(80, 40, &sprites.painter(view, 1.)).unwrap();
+        let image = super::super::offscreen(80, 40, &sprites.still_painter(view, 1.)).unwrap();
         near(&image, 10, 10, [255, 0, 0, 255]);
         near(&image, 30, 30, [255, 0, 0, 255]);
         near(&image, 30, 10, [0, 0, 0, 0]);
         near(&image, 50, 20, [255, 255, 255, 255]);
         near(&image, 70, 20, [0, 0, 0, 0]);
+    }
+
+    /// A block of BC7 in mode 5 with one colour: seven bits for each channel, eight for alpha.
+    fn block([red, green, blue, alpha]: [u8; 4]) -> [u8; 16] {
+        let mut bits = 1u128 << 5;
+        let mut at = 8;
+        for (value, size) in [(red >> 1, 7), (red >> 1, 7), (green >> 1, 7), (green >> 1, 7), (blue >> 1, 7), (blue >> 1, 7), (alpha, 8), (alpha, 8)] {
+            bits |= u128::from(value) << at;
+            at += size;
+        }
+        bits.to_le_bytes()
+    }
+
+    #[test]
+    fn stored_textures_are_drawn_upright_without_padding_and_multiplied() {
+        // Eight by eight with the lowest row first: red below, green above, and a blue edge that is only padding.
+        let (red, green, blue) = (block([254, 0, 0, 255]), block([0, 254, 0, 255]), block([0, 0, 254, 255]));
+        let data = [red, blue, green, blue].concat();
+        // The alpha comes from a texture of its own.
+        let (half, full) = (block([128, 0, 0, 255]), block([255, 0, 0, 255]));
+        let cover = [half, full, full, full].concat();
+        let smaller = [vec![[0, 200, 0, 200]; 4], vec![[90, 0, 0, 90]; 4]].concat().concat();
+        let loader = move || {
+            Ok(TextureData::Blocks {
+                size: [8, 8],
+                levels: 1,
+                data: data.clone(),
+                cover: Some(cover.clone()),
+                picture: [4, 8],
+                is_straight: true,
+                smaller: Pixels { size: [2, 4], data: smaller.clone() },
+            })
+        };
+        let sprites = Sprites::new(vec![SpriteTexture::new((4, 8), std::sync::Arc::new(loader))]);
+        sprites.update(|frame| {
+            frame.quad([0., 0., 4., 8.], WHOLE, WHITE);
+            frame.finish(0, Blend::Normal);
+        });
+        let view = SpriteView { world: [0., 0., 4., 8.], ..Default::default() };
+        let large = super::super::offscreen(40, 80, &sprites.still_painter(view, 1.)).unwrap();
+        near(&large, 20, 10, [0, 254, 0, 255]);
+        near(&large, 37, 70, [254, 0, 0, 128]);
+        // Much smaller the other texture takes over, whose colours are its own.
+        let small = super::super::offscreen(2, 4, &sprites.still_painter(view, 1.)).unwrap();
+        assert!(small.get_pixel(0, 0).0[1] > 200 && small.get_pixel(0, 3).0[0] > 200, "{:?}", small.as_raw());
     }
 }

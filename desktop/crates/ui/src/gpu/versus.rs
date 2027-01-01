@@ -1,5 +1,5 @@
-//! Two canvases drawn at the same place and compared: side by side, mixed, divided by a line, or
-//! as a map of where they differ.
+//! Canvases drawn at the same place and compared: two or more side by side, or two mixed, divided
+//! by a line, or as a map of where they differ.
 
 use std::{any::Any, cell::RefCell, fmt, rc::Rc};
 
@@ -31,9 +31,10 @@ pub enum VersusMode {
 
 #[derive(Clone)]
 pub struct Versus {
-    pub sides: [Sprites; 2],
-    /// Both are looked at the same way. Side by side each has half of the area.
-    pub views: [SpriteView; 2],
+    /// Side by side each has its column. Every other mode compares the first two.
+    pub sides: Vec<Sprites>,
+    /// All are looked at the same way.
+    pub views: Vec<SpriteView>,
     pub mode: VersusMode,
     /// How much of the second one is mixed in, or where the line is, from 0 to 1.
     pub amount: f32,
@@ -48,7 +49,7 @@ pub fn versus_view(versus: Versus) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            window.paint_gpu(bounds, Rc::new(Painter { versus, scale: window.scale_factor() }));
+            window.paint_gpu(bounds, Rc::new(Painter { versus, scale: window.scale_factor(), at_once: false }));
         },
     )
     .size_full()
@@ -57,6 +58,8 @@ pub fn versus_view(versus: Versus) -> impl IntoElement {
 struct Painter {
     versus: Versus,
     scale: f32,
+    /// Waits for the pictures, as there is no next frame.
+    at_once: bool,
 }
 
 impl fmt::Debug for Painter {
@@ -70,6 +73,10 @@ impl GpuPainter for Painter {
         if let Some(frame) = frame.downcast_ref::<GpuFrame>() {
             report(self.draw(frame), frame);
         }
+    }
+
+    fn is_moving(&self) -> bool {
+        self.versus.views.iter().any(|view| view.moving)
     }
 }
 
@@ -89,7 +96,7 @@ struct Pipeline {
     pixel: ID3D11PixelShader,
     rasterizer: ID3D11RasterizerState,
     constants: DynamicBuffer,
-    targets: Option<[Target; 2]>,
+    targets: Vec<Target>,
 }
 
 thread_local! {
@@ -110,29 +117,31 @@ impl Painter {
             return Ok(());
         }
         let versus = &self.versus;
-        let side = if versus.mode == VersusMode::SideBySide { (width / 2.).ceil() } else { width };
+        let is_beside = versus.mode == VersusMode::SideBySide;
+        let count = if is_beside { versus.sides.len() } else { 2 };
+        if versus.sides.len() < 2 || versus.views.len() < count {
+            return Ok(());
+        }
+        let columns = if is_beside { count } else { 1 };
+        let side = (width / columns as f32).ceil();
         PIPELINE.with_borrow_mut(|pipeline| {
             let pipeline = pipeline.get(&frame.device, Pipeline::new)?;
             let size = [side as u32, height as u32];
-            if pipeline.targets.as_ref().is_none_or(|targets| targets[0].size != size) {
-                let make = || Target::new(&frame.device, DXGI_FORMAT_B8G8R8A8_UNORM, size, 1);
-                pipeline.targets = Some([make()?, make()?]);
+            pipeline.targets.retain(|target| target.size == size);
+            while pipeline.targets.len() < count {
+                pipeline.targets.push(Target::new(&frame.device, DXGI_FORMAT_B8G8R8A8_UNORM, size, 1)?);
             }
-            let targets = pipeline.targets.as_ref().context("targets missing")?;
-            for ((target, sprites), view) in targets.iter().zip(&versus.sides).zip(versus.views) {
-                sprites.painter(view, self.scale).paint(&target.frame(&frame.device, &frame.context));
+            pipeline.targets.truncate(count);
+            for ((target, sprites), view) in pipeline.targets.iter().zip(&versus.sides).zip(&versus.views) {
+                let own = target.frame(&frame.device, &frame.context);
+                if self.at_once {
+                    sprites.still_painter(*view, self.scale).paint(&own);
+                } else {
+                    sprites.painter(*view, self.scale).paint(&own);
+                }
             }
             let paper = Rgba::from(versus.paper);
-            let constants = Constants {
-                area: [area.origin.x.0.round(), area.origin.y.0.round(), width, height],
-                paper: [paper.r, paper.g, paper.b, 1.],
-                mode: versus.mode as i32,
-                amount: versus.amount.clamp(0., 1.),
-                gain: versus.gain,
-                cell: 14. * self.scale,
-            };
-            let constants = [pipeline.constants.write(frame, D3D11_BIND_CONSTANT_BUFFER, &[constants])?];
-            let resources = targets.each_ref().map(|target| target.resource.clone());
+            let (left, top) = (area.origin.x.0.round(), area.origin.y.0.round());
             let context = &frame.context;
             unsafe {
                 context.OMSetRenderTargets(Some(&[Some(frame.target_view.clone())]), None);
@@ -142,17 +151,35 @@ impl Painter {
                 context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 context.VSSetShader(&pipeline.vertex, None);
                 context.PSSetShader(&pipeline.pixel, None);
-                context.PSSetConstantBuffers(0, Some(&constants));
-                context.PSSetShaderResources(0, Some(&resources));
                 context.RSSetState(&pipeline.rasterizer);
-                context.RSSetScissorRects(Some(&[clip]));
                 context.RSSetViewports(Some(&[D3D11_VIEWPORT {
                     Width: frame.target_size[0] as f32,
                     Height: frame.target_size[1] as f32,
                     MaxDepth: 1.,
                     ..Default::default()
                 }]));
-                context.Draw(3, 0);
+                for column in 0..columns {
+                    let start = left + side * column as f32;
+                    let constants = Constants {
+                        area: [start, top, side, height],
+                        paper: [paper.r, paper.g, paper.b, 1.],
+                        mode: versus.mode as i32,
+                        amount: versus.amount.clamp(0., 1.),
+                        gain: versus.gain,
+                        cell: 14. * self.scale,
+                    };
+                    let constants = [pipeline.constants.write(frame, D3D11_BIND_CONSTANT_BUFFER, &[constants])?];
+                    let second = if is_beside { column } else { 1 };
+                    let resources = [column, second].map(|at| pipeline.targets[at].resource.clone());
+                    let end = (start + side) as i32;
+                    let own = RECT { left: clip.left.max(start as i32), right: clip.right.min(end), ..clip };
+                    context.PSSetConstantBuffers(0, Some(&constants));
+                    context.PSSetShaderResources(0, Some(&resources));
+                    context.RSSetScissorRects(Some(&[own]));
+                    if own.right > own.left {
+                        context.Draw(3, 0);
+                    }
+                }
                 // The targets are drawn into again in the next frame.
                 context.PSSetShaderResources(0, Some(&[None, None]));
             }
@@ -181,7 +208,7 @@ impl Pipeline {
             pixel: pixel.context("pixel shader missing")?,
             rasterizer: rasterizer.context("rasterizer state missing")?,
             constants: DynamicBuffer::default(),
-            targets: None,
+            targets: Vec::new(),
         })
     }
 }
@@ -191,12 +218,12 @@ mod tests {
     use super::*;
     use crate::gpu::{
         offscreen,
-        sprites::{Alpha, Blend, SpriteTexture, WHITE, WHOLE},
+        sprites::{Blend, SpriteTexture, WHITE, WHOLE},
     };
     use image::RgbaImage;
 
     fn canvas_of(color: [u8; 4]) -> Sprites {
-        let texture = SpriteTexture::new(RgbaImage::from_pixel(4, 4, image::Rgba(color)), Alpha::Straight);
+        let texture = SpriteTexture::of_pixels([4, 4], color.repeat(16));
         let sprites = Sprites::new(vec![texture]);
         sprites.update(|frame| {
             frame.quad([0., 0., 1., 1.], WHOLE, WHITE);
@@ -207,20 +234,22 @@ mod tests {
 
     #[test]
     fn each_mode_shows_both_sides() {
-        let sides = [canvas_of([255, 0, 0, 255]), canvas_of([0, 0, 255, 255])];
+        let sides = vec![canvas_of([255, 0, 0, 255]), canvas_of([0, 0, 255, 255])];
         let view = SpriteView { world: [0., 0., 1., 1.], ..Default::default() };
-        let look = |mode, amount, sides: [Sprites; 2]| {
-            let versus = Versus { sides, views: [view; 2], mode, amount, gain: 1., paper: gpui_kit::black() };
-            offscreen(64, 32, &Painter { versus, scale: 1. }).unwrap()
+        let look = |mode, amount, sides: Vec<Sprites>| {
+            let versus = Versus { views: vec![view; sides.len()], sides, mode, amount, gain: 1., paper: gpui_kit::black() };
+            offscreen(64, 32, &Painter { versus, scale: 1., at_once: true }).unwrap()
         };
         let at = |image: &RgbaImage, x: u32| image.get_pixel(x, 16).0;
         let beside = look(VersusMode::SideBySide, 0., sides.clone());
         assert_eq!((at(&beside, 16), at(&beside, 48)), ([255, 0, 0, 255], [0, 0, 255, 255]));
+        let three = look(VersusMode::SideBySide, 0., vec![sides[0].clone(), sides[1].clone(), canvas_of([0, 255, 0, 255])]);
+        assert_eq!([10, 32, 54].map(|x| at(&three, x)), [[255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]]);
         let divided = look(VersusMode::Divided, 0.5, sides.clone());
         assert_eq!((at(&divided, 28), at(&divided, 36)), ([255, 0, 0, 255], [0, 0, 255, 255]));
         let mixed = at(&look(VersusMode::Mixed, 0.5, sides.clone()), 32);
         assert!(mixed[0].abs_diff(128) < 2 && mixed[2].abs_diff(128) < 2);
-        let same = at(&look(VersusMode::Difference, 0., [sides[0].clone(), sides[0].clone()]), 32);
+        let same = at(&look(VersusMode::Difference, 0., vec![sides[0].clone(), sides[0].clone()]), 32);
         let other = at(&look(VersusMode::Difference, 0., sides), 32);
         assert!(same[0] < 60 && other[0] == 255 && other[1] > 200);
     }

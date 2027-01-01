@@ -14,7 +14,7 @@ use super::{
     images::{CoverLookup, ImageSource},
     inventory::{Listing, Listings, ModFolder},
     libraries,
-    library::{Contents, FoundMod, library_of},
+    library::{Contents, CountParts, FoundMod, library_of},
     shelves::{self, Item, LibraryShelves, Place},
     skins::{self, assert_safe_path_segment, is_safe_path_segment},
 };
@@ -233,6 +233,34 @@ pub fn list_character_directories(mods_path: &Path, game_id: &str) -> Vec<Charac
     read_character_inventory(mods_path, game_id).map(|found| found.entries).unwrap_or_default()
 }
 
+fn summary(entry: CharacterEntry, game_id: &str, covers: &CoverLookup<'_>, count_parts: Option<&CountParts>) -> CharacterSummary {
+    let search_terms = catalog::alias_candidates(&entry.display_name, game_id, Some(&entry));
+    CharacterSummary {
+        cover: covers.cover(&entry.display_name, &search_terms, || Some(entry.root.clone())),
+        parts: count_parts.and_then(|count_parts| count_parts(&entry, &search_terms)),
+        skin_count: skins::official_skin_count(&entry.display_name, game_id),
+        search_terms,
+        loose: entry.place.is_some() && shelves::is_loose(&entry.disk_name),
+        place: entry.place,
+        name: entry.display_name,
+        counts: entry.counts,
+        loaders: entry.loaders,
+    }
+}
+
+/// One row of [`read_character_list`] as it is now, for a change that is about this character
+/// alone. Nothing when it is gone or hidden.
+pub fn read_character_row(mods_path: &Path, game_id: &str, character_name: &str) -> Result<Option<CharacterSummary>> {
+    let inventory = read_character_inventory(mods_path, game_id)?;
+    let covers = CoverLookup::new(game_id, Some((&inventory.folders, &inventory.listings)));
+    let count_parts = library_of(game_id).count_parts(mods_path, &inventory.listings)?;
+    let hidden = hidden::HiddenNames::of(game_id);
+    let entry = inventory.entries.iter().find(|entry| entry.display_name == character_name);
+    let entry = entry.filter(|entry| !hidden.contains(&entry.display_name)).cloned();
+    let entry = loaders::with_counts(entry.into_iter().collect(), game_id).pop();
+    Ok(entry.map(|entry| summary(entry, game_id, &covers, count_parts.as_ref())))
+}
+
 /// Reads the library and describes every visible character, in the order of the list.
 pub fn read_character_list(mods_path: &Path, game_id: &str) -> Result<CharacterList> {
     let inventory = read_character_inventory(mods_path, game_id)?;
@@ -242,23 +270,8 @@ pub fn read_character_list(mods_path: &Path, game_id: &str) -> Result<CharacterL
     let hidden = hidden::HiddenNames::of(game_id);
     let visible = inventory.entries.iter().filter(|entry| !hidden.contains(&entry.display_name)).cloned().collect();
     let visible = sort_character_entries(loaders::with_counts(visible, game_id), game_id);
-    let mut characters: Vec<_> = visible
-        .into_iter()
-        .map(|entry| {
-            let search_terms = catalog::alias_candidates(&entry.display_name, game_id, Some(&entry));
-            CharacterSummary {
-                cover: covers.cover(&entry.display_name, &search_terms, || Some(entry.root.clone())),
-                parts: count_parts.as_ref().and_then(|count_parts| count_parts(&entry, &search_terms)),
-                skin_count: skins::official_skin_count(&entry.display_name, game_id),
-                search_terms,
-                loose: entry.place.is_some() && shelves::is_loose(&entry.disk_name),
-                place: entry.place,
-                name: entry.display_name,
-                counts: entry.counts,
-                loaders: entry.loaders,
-            }
-        })
-        .collect();
+    let mut characters: Vec<_> =
+        visible.into_iter().map(|entry| summary(entry, game_id, &covers, count_parts.as_ref())).collect();
     let library = match inventory.shelves {
         Some(shelves) => Some(shelves),
         None => {

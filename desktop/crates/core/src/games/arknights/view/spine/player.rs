@@ -3,26 +3,26 @@
 use std::{ops::Range, sync::{Arc, OnceLock}};
 
 use super::{
-    data::{Blend, ModelFile, Shape, SkeletonData},
+    atlas::AtlasFile,
+    data::{Blend, Shape, SkeletonData},
+    file,
+    mixing::Track,
     pages::Page,
     skeleton::Skeleton,
+    source::{ModelFiles, ModelSettings},
 };
-use crate::{
-    games::arknights::preview::{ItemFiles, Role},
-    prelude::*,
-};
+use crate::{games::arknights::preview::Role, prelude::*};
 
 /// Moments of an animation the framing looks at.
 const FRAMED_MOMENTS: usize = 8;
-const ZOOM: (f64, f64) = (0.01, 100.);
 
 /// A model that was read. Shared by everything that shows it.
 pub struct SpineModel {
     pub pages: Vec<Page>,
     pub role: Option<Role>,
+    pub settings: ModelSettings,
+    files: ModelFiles,
     data: Arc<SkeletonData>,
-    /// What the game's camera shows of a moving illustration.
-    view: Option<Bounds>,
     /// Framing an animation samples the pose eight times. The result belongs to the model, not the player.
     frames: Vec<OnceLock<Bounds>>,
 }
@@ -32,6 +32,8 @@ pub struct AnimationInfo {
     pub name: String,
     /// In seconds; 0 for a pose.
     pub duration: f64,
+    /// When it tells the game something, and what.
+    pub events: Vec<(f64, String)>,
 }
 
 /// A rectangle in the units of the model. The y axis points up.
@@ -61,14 +63,14 @@ pub struct Camera {
     pub zoom: f64,
 }
 
-/// What a player was showing, for one that takes over from it.
+/// A slot for whoever looks into a model.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PlayerState {
-    pub animation: Option<String>,
-    pub time: f64,
-    pub playing: bool,
-    /// The zoom is relative to the one that fits.
-    pub camera: Camera,
+pub struct SlotInfo {
+    pub name: String,
+    /// What it shows now has a picture.
+    pub is_shown: bool,
+    /// The user does not want to see it.
+    pub is_hidden: bool,
 }
 
 /// One corner of a triangle, laid out for a vertex buffer.
@@ -76,8 +78,8 @@ pub struct PlayerState {
 /// With `texel` the premultiplied colour of the page at `uv`, the colour of a pixel is
 /// `(texel.a − texel.rgb) · dark + texel.rgb · light.rgb` with the alpha `texel.a · light.a`.
 ///
-/// Sample at `uv` clamped into `bounds`, with the mipmap level of the unclamped `uv`, and leave
-/// the pixel out when clamping moved it by more than one texel. Sheets of small figures are
+/// Sample at `uv` kept half a texel inside `bounds`, with the mipmap level of the free `uv`, and
+/// leave the pixel out when that moved it by more than one texel. Sheets of small figures are
 /// packed so tightly that a filter would reach into the neighbour.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -138,33 +140,53 @@ impl Geometry {
 }
 
 impl SpineModel {
-    /// Reads an unpacked model. The pictures are only measured.
-    pub fn load(files: &ItemFiles, role: Option<Role>) -> Result<Arc<Self>> {
-        let name = files.model.as_deref().context("The item is no model")?;
-        Self::open(&files.path(name), role)
+    /// Reads the skeleton and the atlases. Pictures are measured only where the atlas does not
+    /// say how large they are.
+    pub fn open(files: &ModelFiles) -> Result<Arc<Self>> {
+        Self::dressed(files, files.settings.skin.as_deref())
     }
 
-    /// Reads a `model.json`. `role` is the item's, and by default the one the file names.
-    pub fn open(file: &Path, role: Option<Role>) -> Result<Arc<Self>> {
-        let text = std::fs::read(file).with_context(|| file.display().to_string())?;
-        let model: ModelFile = serde_json::from_slice(&text).with_context(|| file.display().to_string())?;
-        let role = role.or(model.role);
-        let folder = file.parent().unwrap_or(Path::new(""));
-        let pages: Vec<Page> =
-            model.atlas.pages.iter().map(|page| Page { path: folder.join(&page.image), straight: page.straight }).collect();
-        let sizes = pages.iter().map(Page::size).collect::<Result<Vec<_>>>()?;
-        let view = model.view.as_deref().and_then(|view| match *view {
-            [left, bottom, right, top] => Some(Bounds { x: left, y: bottom, width: right - left, height: top - bottom }),
-            _ => None,
-        });
-        let data = Arc::new(SkeletonData::new(model.skeleton, model.atlas, &sizes, role)?);
+    /// The same in another skin than the default one.
+    pub fn dressed(files: &ModelFiles, skin: Option<&str>) -> Result<Arc<Self>> {
+        let read = |path: &Path| std::fs::read(path).with_context(|| path.display().to_string());
+        let skeleton = file::read(&read(&files.skeleton)?).with_context(|| files.skeleton.display().to_string())?;
+        let (mut atlas, mut pages) = (AtlasFile::default(), Vec::new());
+        for own in &files.atlases {
+            let first = atlas.pages.len();
+            atlas.read(&read(&own.file)?).with_context(|| own.file.display().to_string())?;
+            let count = atlas.pages.len() - first;
+            ensure!(own.pages.len() >= count, "An atlas has more pages than there are pictures");
+            pages.extend_from_slice(&own.pages[..count]);
+        }
+        let sizes = pages.iter().zip(&atlas.pages);
+        let sizes = sizes.map(|(page, own)| if own.width > 0. { Ok((0, 0)) } else { page.size() });
+        let sizes = sizes.collect::<Result<Vec<_>>>()?;
+        let data = Arc::new(SkeletonData::new(skeleton, atlas, &sizes, files.role, skin)?);
         let frames = (0..=data.animations.len()).map(|_| OnceLock::new()).collect();
-        Ok(Arc::new(Self { pages, role, data, view, frames }))
+        Ok(Arc::new(Self { pages, role: files.role, settings: files.settings.clone(), files: files.clone(), data, frames }))
+    }
+
+    /// Reads the model again in another of its [`skins`](Self::skins).
+    pub fn change_skin(&self, skin: &str) -> Result<Arc<Self>> {
+        Self::dressed(&self.files, Some(skin))
+    }
+
+    pub(super) fn data(&self) -> &SkeletonData {
+        &self.data
     }
 
     /// Pictures the model names and its atlas does not have.
     pub fn missing_regions(&self) -> usize {
         self.data.missing_regions.len()
+    }
+
+    pub fn skins(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.data.skins.iter().map(|skin| skin.name.as_str())
+    }
+
+    /// The one that is worn.
+    pub fn skin(&self) -> Option<usize> {
+        self.data.skin
     }
 }
 
@@ -186,7 +208,7 @@ pub(super) fn animation_choices(animations: &[AnimationInfo], role: Option<Role>
     (pose.into_iter().chain(others).collect(), initial)
 }
 
-/// Plays one model. Each window has its own.
+/// Shows one model at any moment of its animations. Each window has its own.
 pub struct SpinePlayer {
     model: Arc<SpineModel>,
     skeleton: Skeleton,
@@ -196,17 +218,13 @@ pub struct SpinePlayer {
     /// The place of the current one in `animations`.
     animation: Option<usize>,
     time: f64,
-    pub playing: bool,
-    pub speed: f64,
-    camera: Camera,
-    /// The zoom that shows the whole framing.
-    fitted: f64,
+    track: Track,
     bounds: Bounds,
-    /// The stage in pixels.
-    size: (f64, f64),
     geometry: Geometry,
+    /// The geometry shows this moment.
     drawn: Option<(Option<usize>, f64)>,
     outline: Vec<f32>,
+    hidden: Vec<bool>,
 }
 
 impl SpinePlayer {
@@ -215,7 +233,7 @@ impl SpinePlayer {
             .data
             .animations
             .iter()
-            .map(|animation| AnimationInfo { name: animation.name.clone(), duration: animation.duration })
+            .map(|own| AnimationInfo { name: own.name.clone(), duration: own.duration, events: own.events.clone() })
             .collect();
         let (order, initial) = animation_choices(&own, model.role);
         let mut player = Self {
@@ -224,15 +242,12 @@ impl SpinePlayer {
             animation: None,
             order,
             time: 0.,
-            playing: true,
-            speed: 1.,
-            camera: Camera::default(),
-            fitted: 1.,
+            track: Track::default(),
             bounds: Bounds::default(),
-            size: (1., 1.),
             geometry: Geometry::default(),
             drawn: None,
             outline: Vec::new(),
+            hidden: vec![false; model.data.slots.len()],
             model,
         };
         player.play(initial.and_then(|initial| player.order.iter().position(|at| *at == initial)));
@@ -251,18 +266,36 @@ impl SpinePlayer {
         self.animation.map(|at| &self.animations[at])
     }
 
+    pub fn has_animation(&self, name: &str) -> bool {
+        self.animations.iter().any(|own| own.name == name)
+    }
+
     /// Starts an animation and frames it. An unknown name shows the model as it was built.
     pub fn set_animation(&mut self, name: &str) {
         self.play(self.animations.iter().position(|animation| animation.name == name));
     }
 
+    /// Goes over to an animation in the time the game takes for it. `repeats` tells whether the
+    /// present one begins again while it is on its way out.
+    pub fn change_animation(&mut self, name: &str, repeats: bool) {
+        let from = self.animation.map(|at| (self.order[at], self.time, repeats));
+        let before = self.animation().map(|own| own.name.clone()).unwrap_or_default();
+        let mut track = std::mem::take(&mut self.track);
+        self.set_animation(name);
+        if let (Some(from), Some(to)) = (from, self.animation) {
+            track.change(&self.model.data, from, self.order[to], self.model.settings.mix(&before, name));
+            self.track = track;
+        }
+    }
+
     fn play(&mut self, animation: Option<usize>) {
         self.animation = animation;
         self.time = 0.;
+        self.track.clear();
         let model = self.model.clone();
         let index = animation.map_or(0, |at| self.order[at] + 1);
         self.bounds = *model.frames[index].get_or_init(|| self.framing());
-        self.reset_camera();
+        self.drawn = None;
     }
 
     pub fn duration(&self) -> f64 {
@@ -273,20 +306,48 @@ impl SpinePlayer {
         self.time
     }
 
+    /// Goes to a moment. An animation that was still on its way out is gone.
     pub fn seek(&mut self, time: f64) {
-        if self.animation.is_some() {
-            self.time = time.clamp(0., self.duration());
+        self.track.clear();
+        self.pass(time, 0.);
+    }
+
+    /// Shows a moment after `seconds` went by since the last one.
+    pub fn pass(&mut self, time: f64, seconds: f64) {
+        self.track.advance(seconds, &self.model.data);
+        self.time = time.clamp(0., self.duration());
+    }
+
+    /// Whether two animations are mixed now, so that something moves even beside the time.
+    pub fn is_mixing(&self) -> bool {
+        self.track.is_mixing()
+    }
+
+    /// The slots from back to front as the skeleton lists them.
+    pub fn slots(&self) -> impl Iterator<Item = SlotInfo> {
+        let data = &self.model.data;
+        data.slots.iter().enumerate().map(|(at, slot)| SlotInfo {
+            name: slot.name.clone(),
+            is_shown: self.skeleton.slot_attachment(at).is_some_and(|own| data.attachments[own].page.is_some()),
+            is_hidden: self.hidden[at],
+        })
+    }
+
+    pub fn hide_slot(&mut self, slot: usize, is_hidden: bool) {
+        if let Some(own) = self.hidden.get_mut(slot) {
+            *own = is_hidden;
+            self.drawn = None;
         }
     }
 
-    /// Lets time pass. Returns whether the picture changed.
-    pub fn advance(&mut self, seconds: f64) -> bool {
-        let duration = self.duration();
-        if !self.playing || duration <= 0. {
-            return false;
-        }
-        self.time = (self.time + seconds * self.speed) % duration;
-        true
+    /// Where the bones are now: each from its joint to its tip, which are the same for a bone
+    /// without a length.
+    pub fn bones(&self) -> impl Iterator<Item = [[f32; 2]; 2]> {
+        self.skeleton.bones.iter().zip(&self.model.data.bones).map(|(bone, own)| {
+            let world = bone.world;
+            let tip = [world.x + world.a * own.length, world.y + world.c * own.length];
+            [[world.x as f32, world.y as f32], tip.map(|value| value as f32)]
+        })
     }
 
     /// What the stage frames: the game's own view, or the whole of the animation.
@@ -295,7 +356,7 @@ impl SpinePlayer {
     }
 
     fn framing(&mut self) -> Bounds {
-        if let Some(view) = self.model.view {
+        if let Some(view) = self.model.settings.view() {
             return view;
         }
         let duration = self.duration();
@@ -310,7 +371,11 @@ impl SpinePlayer {
     }
 
     fn pose(&mut self, time: f64) {
-        self.skeleton.pose(self.animation.map(|at| self.order[at]), time);
+        if self.track.is_mixing() {
+            self.skeleton.pose_track(&mut self.track, time);
+        } else {
+            self.skeleton.pose(self.animation.map(|at| self.order[at]), time);
+        }
     }
 
     /// The rectangle around everything that shows a picture, nothing when that is empty.
@@ -346,21 +411,24 @@ impl SpinePlayer {
     /// The triangles of this moment. The buffers are used again for the next frame.
     pub fn frame(&mut self) -> &Geometry {
         let moment = (self.animation, self.time);
-        if self.drawn == Some(moment) {
+        if self.drawn == Some(moment) && !self.track.is_mixing() {
             return &self.geometry;
         }
         self.drawn = Some(moment);
         self.pose(self.time);
-        let data = self.model.data.clone();
+        let model = self.model.clone();
+        let (data, settings) = (&model.data, &model.settings);
         self.geometry.clear();
         // The slot a clip ends after, once there is a clip.
         let mut clip: Option<Option<usize>> = None;
         for shown in self.skeleton.shown() {
+            let mut opened = false;
             if let Some(attachment) = shown.attachment {
                 let own = &data.attachments[attachment];
                 match (own.shape, own.page) {
                     (Shape::Clipping, _) if clip.is_none() => {
                         clip = Some(own.end);
+                        opened = true;
                         self.skeleton.attachment_vertices(shown.slot, attachment, &mut self.outline);
                         let points = self.outline.chunks_exact(2);
                         let count = points.len() as u32;
@@ -368,14 +436,15 @@ impl SpinePlayer {
                         let fan = (1..count.saturating_sub(1)).flat_map(|at| [0, at, at + 1]);
                         self.geometry.push(DrawKind::ClipStart, vertices, fan);
                     }
-                    (Shape::Region | Shape::Mesh, Some(region)) => {
+                    (Shape::Region | Shape::Mesh, Some(region)) if !self.hidden[shown.slot] => {
                         let (tint, color) = (own.color, shown.color);
                         let alpha = color[3] * tint[3];
                         if alpha > 0. {
                             let light = |at: usize| (color[at] * tint[at] * alpha) as f32;
                             let light = [light(0), light(1), light(2), alpha as f32];
-                            let dark = shown.dark.unwrap_or_default().map(|channel| (channel * alpha) as f32);
-                            let kind = DrawKind::Triangles { page: region.page, blend: data.slots[shown.slot].blend };
+                            let dark = shown.dark.filter(|_| settings.tint).unwrap_or_default().map(|channel| (channel * alpha) as f32);
+                            let blend = settings.blend(data.slots[shown.slot].blend);
+                            let kind = DrawKind::Triangles { page: region.page, blend };
                             let vertex = |position, uv| Vertex { position, uv, light, dark, bounds: region.bounds };
                             if own.shape == Shape::Region {
                                 let points = self.skeleton.region(shown.slot, &own.corners);
@@ -394,7 +463,8 @@ impl SpinePlayer {
                     _ => {}
                 }
             }
-            if clip == Some(Some(shown.slot)) {
+            // A clip that ends at its own slot goes on to the end, as in the game.
+            if !opened && clip == Some(Some(shown.slot)) {
                 clip = None;
                 self.geometry.push(DrawKind::ClipEnd, std::iter::empty(), std::iter::empty());
             }
@@ -405,76 +475,11 @@ impl SpinePlayer {
         &self.geometry
     }
 
-    pub fn camera(&self) -> Camera {
-        self.camera
-    }
-
-    /// Frames the stage from outside, as when two players show the same view.
-    pub fn set_camera(&mut self, camera: Camera) {
-        self.camera = Camera { zoom: camera.zoom.clamp(ZOOM.0, ZOOM.1), ..camera };
-    }
-
-    fn fit(&self) -> f64 {
-        let margin = if self.model.view.is_some() { 1. } else { 0.92 };
-        (self.size.0 / self.bounds.width.max(1.)).min(self.size.1 / self.bounds.height.max(1.)) * margin
-    }
-
-    /// Shows the whole framing.
-    pub fn reset_camera(&mut self) {
-        let Bounds { x, y, width, height } = self.bounds;
-        self.fitted = self.fit();
-        self.camera = Camera { x: x + width / 2., y: y + height / 2., zoom: self.fitted };
-    }
-
-    /// Takes a new size of the stage in pixels. What is in view stays: the same centre, and the
-    /// same zoom relative to the one that fits.
-    pub fn resize(&mut self, width: f64, height: f64) {
-        self.size = (width.max(1.), height.max(1.));
-        let relative = self.relative_zoom();
-        self.fitted = self.fit();
-        self.camera.zoom = (self.fitted * relative).clamp(ZOOM.0, ZOOM.1);
-    }
-
-    fn relative_zoom(&self) -> f64 {
-        if self.fitted > 0. { self.camera.zoom / self.fitted } else { 1. }
-    }
-
-    /// Moves the picture by pixels of the stage.
-    pub fn pan(&mut self, dx: f64, dy: f64) {
-        self.camera.x -= dx / self.camera.zoom;
-        self.camera.y += dy / self.camera.zoom;
-    }
-
-    /// Zooms around a pixel of the stage, counted from its top left.
-    pub fn zoom_at(&mut self, factor: f64, x: f64, y: f64) {
-        if !factor.is_finite() || !x.is_finite() || !y.is_finite() || factor <= 0. {
-            return;
-        }
-        let (dx, dy) = (x - self.size.0 / 2., y - self.size.1 / 2.);
-        let (world_x, world_y) = (self.camera.x + dx / self.camera.zoom, self.camera.y - dy / self.camera.zoom);
-        self.camera.zoom = (self.camera.zoom * factor).clamp(ZOOM.0, ZOOM.1);
-        self.camera.x = world_x - dx / self.camera.zoom;
-        self.camera.y = world_y + dy / self.camera.zoom;
-    }
-
-    pub fn snapshot(&self) -> PlayerState {
-        PlayerState {
-            animation: self.animation().map(|animation| animation.name.clone()),
-            time: self.time,
-            playing: self.playing,
-            camera: Camera { zoom: self.relative_zoom(), ..self.camera },
-        }
-    }
-
-    pub fn restore(&mut self, state: &PlayerState) {
-        if let Some(name) = &state.animation
-            && self.animation().map(|animation| &animation.name) != Some(name)
-        {
-            self.set_animation(name);
-        }
-        self.time = state.time.clamp(0., self.duration());
-        self.playing = state.playing;
-        self.fitted = self.fit();
-        self.camera = Camera { zoom: (self.fitted * state.camera.zoom).clamp(ZOOM.0, ZOOM.1), ..state.camera };
+    /// The camera that shows the whole framing in a picture of this size.
+    pub fn camera(&self, width: f64, height: f64) -> Camera {
+        let margin = if self.model.settings.view.is_some() { 1. } else { 0.92 };
+        let own = self.bounds;
+        let zoom = (width / own.width.max(1.)).min(height / own.height.max(1.)) * margin;
+        Camera { x: own.x + own.width / 2., y: own.y + own.height / 2., zoom }
     }
 }

@@ -1,5 +1,5 @@
-//! The long-running `ArknightsTools --serve` that answers previews, so that a click does not pay
-//! for starting it. Separate from the tools that build and deploy, which run once per request.
+//! The long-running `ArknightsTools --serve` that answer previews and make patches for the running
+//! game, so that a click does not pay for starting them. Builds of the library run on their own.
 
 use std::{
     collections::VecDeque,
@@ -12,8 +12,8 @@ use std::{
 
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use super::service;
-use crate::prelude::*;
+use super::{service, worker::read_answer};
+use crate::{prelude::*, system::launch::Tie};
 
 /// Requests run one at a time: what the user asked for first, then what a page prepares ahead,
 /// then card pictures.
@@ -28,11 +28,15 @@ pub enum Priority {
 
 /// Tools nobody asks anything are stopped after this long.
 const IDLE: Duration = Duration::from_secs(90);
+/// Those that make patches know the library and the game by then, which is worth more.
+const BUILDS_IDLE: Duration = Duration::from_secs(10 * 60);
 const TIMEOUT: Duration = Duration::from_secs(180);
+const WORK_TIMEOUT: Duration = Duration::from_secs(600);
 
 struct Request {
     payload: Value,
     priority: Priority,
+    timeout: Duration,
     answer: mpsc::Sender<Result<Value>>,
 }
 
@@ -43,12 +47,22 @@ struct State {
     serving: bool,
     /// Includes the gap between dequeuing a request and starting its process.
     active: bool,
-    child: Option<Child>,
+    child: Option<Running>,
+}
+
+/// The tools, and what ends them and their own processes with the manager.
+struct Running(Child, Option<Tie>);
+
+impl Running {
+    fn is_alive(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
 }
 
 struct Worker {
     state: Mutex<State>,
     wake: Condvar,
+    idle: Duration,
 }
 
 /// The pipes of running tools. Lines are read on a thread of their own so that waiting for one
@@ -59,27 +73,32 @@ struct Pipes {
 }
 
 impl Worker {
-    const fn new() -> Self {
+    const fn new(idle: Duration) -> Self {
         let state = State { queue: VecDeque::new(), serving: false, active: false, child: None };
-        Self { state: Mutex::new(state), wake: Condvar::new() }
+        Self { state: Mutex::new(state), wake: Condvar::new(), idle }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn enqueue(&'static self, payload: Value, priority: Priority) -> Option<mpsc::Receiver<Result<Value>>> {
+    fn enqueue(
+        &'static self,
+        payload: Value,
+        priority: Priority,
+        timeout: Duration,
+    ) -> Option<mpsc::Receiver<Result<Value>>> {
         let mut state = self.state();
         // Warming is a hint. The first request will start the same worker if a card
         // or a selection is already waiting, and the tools retain their catalogue.
         if payload["action"] == "preview-warm"
-            && (state.active || !state.queue.is_empty() || state.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))))
+            && (state.active || !state.queue.is_empty() || state.child.as_mut().is_some_and(Running::is_alive))
         {
             return None;
         }
         let (answer, answered) = mpsc::channel();
         let place = state.queue.iter().position(|other| other.priority > priority).unwrap_or(state.queue.len());
-        state.queue.insert(place, Request { payload, priority, answer });
+        state.queue.insert(place, Request { payload, priority, timeout, answer });
         if !state.serving {
             state.serving = true;
             task::detach("arknights-previews", || self.serve());
@@ -96,7 +115,7 @@ impl Worker {
             let state = self.state();
             let (mut state, _) = self
                 .wake
-                .wait_timeout_while(state, IDLE, |state| state.queue.is_empty() && state.child.is_some())
+                .wait_timeout_while(state, self.idle, |state| state.queue.is_empty() && state.child.is_some())
                 .unwrap_or_else(PoisonError::into_inner);
             let Some(request) = state.queue.pop_front() else {
                 state.serving = false;
@@ -106,7 +125,7 @@ impl Worker {
             state.active = true;
             drop(state);
             sequence += 1;
-            let answer = self.answer(&mut pipes, sequence, request.payload);
+            let answer = self.answer(&mut pipes, sequence, request.payload, request.timeout);
             self.state().active = false;
             // Whoever asked may be gone.
             let _ = request.answer.send(answer);
@@ -114,8 +133,8 @@ impl Worker {
     }
 
     /// Sends one request. Tools that fail or hang are stopped, and the next request starts others.
-    fn answer(&self, pipes: &mut Option<Pipes>, id: u64, payload: Value) -> Result<Value> {
-        let running = self.state().child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+    fn answer(&self, pipes: &mut Option<Pipes>, id: u64, payload: Value, timeout: Duration) -> Result<Value> {
+        let running = self.state().child.as_mut().is_some_and(Running::is_alive);
         let open = match pipes.take().filter(|_| running) {
             Some(open) => open,
             None => self.start()?,
@@ -126,7 +145,7 @@ impl Worker {
             *pipes = None;
             return Err(self.ended());
         }
-        let deadline = std::time::Instant::now() + TIMEOUT;
+        let deadline = std::time::Instant::now() + timeout;
         loop {
             match open.lines.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
                 Ok(line) if line.trim().is_empty() => {}
@@ -150,23 +169,34 @@ impl Worker {
     }
 
     fn start(&self) -> Result<Pipes> {
-        let program = service::worker_path()?;
-        let mut child = Command::new(&program)
-            .arg("--serve")
-            .current_dir(program.parent().unwrap_or(Path::new("")))
+        let mut command = command()?;
+        let mut child = command
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| program.display().to_string())?;
+            .with_context(|| command.get_program().to_string_lossy().into_owned())?;
+        // Before the first request: with it they start processes of their own.
+        let tie = Tie::new(&child);
         let mut state = self.state();
         // stop() may have arrived during process creation. Never leave that process running.
         if !state.active {
-            end(&mut Some(child));
+            end(&mut Some(Running(child, tie)));
             return Err(crate::error::canceled());
         }
-        let (input, output) = child.stdin.take().zip(child.stdout.take()).context(t!("arknights.errors.workerFailed"))?;
+        let (input, output) =
+            child.stdin.take().zip(child.stdout.take()).context(t!("arknights.errors.workerFailed"))?;
+        if let Some(errors) = child.stderr.take() {
+            // Reading them keeps the tools from waiting. They only matter when the tools broke off.
+            task::detach("arknights-preview-errors", move || {
+                for line in BufReader::new(errors).lines().map_while(std::result::Result::ok) {
+                    if !line.starts_with("QAQR-PROGRESS") {
+                        debug!("Arknights tools: {line}");
+                    }
+                }
+            });
+        }
         let (sender, lines) = mpsc::channel();
         task::detach("arknights-preview-answers", move || {
             for line in BufReader::new(output).lines() {
@@ -177,13 +207,13 @@ impl Worker {
             }
         });
         end(&mut state.child);
-        state.child = Some(child);
+        state.child = Some(Running(child, tie));
         Ok(Pipes { input, lines })
     }
 
     /// The error of a request whose tools are gone.
     fn ended(&self) -> Error {
-        let code = self.state().child.take().and_then(|mut child| {
+        let code = self.state().child.take().and_then(|Running(mut child, _tie)| {
             let _ = child.kill();
             child.wait().ok()?.code()
         });
@@ -200,30 +230,43 @@ impl Worker {
     }
 }
 
-fn end(child: &mut Option<Child>) {
-    if let Some(mut child) = child.take() {
+fn command() -> Result<Command> {
+    #[cfg(test)]
+    if let Some(command) = super::worker::fake::tools().and_then(|tools| tools.serve()) {
+        return Ok(command);
+    }
+    let program = service::worker_path()?;
+    let mut command = Command::new(&program);
+    command.arg("--serve").current_dir(program.parent().unwrap_or(Path::new("")));
+    Ok(command)
+}
+
+fn end(child: &mut Option<Running>) {
+    if let Some(Running(mut child, _tie)) = child.take() {
         let _ = child.kill();
         let _ = child.wait();
     }
 }
 
-fn read_answer(result: Value) -> Result<Value> {
-    if result["success"] == true {
-        return Ok(result);
-    }
-    match result["error"].as_str().filter(|error| !error.is_empty()) {
-        Some(error) => bail!("{error}"),
-        None => bail!(t!("arknights.errors.workerFailed")),
-    }
-}
-
-static MODS: Worker = Worker::new();
+static MODS: Worker = Worker::new(IDLE);
 /// An operator's original bundles can take seconds to list. Their tools keep the listing for
 /// unpacking and do not hold up the Mods beside them.
-static ORIGINALS: Worker = Worker::new();
+static ORIGINALS: Worker = Worker::new(IDLE);
+/// Imports, comparisons and exports take their time and hold up no picture.
+static WORK: Worker = Worker::new(IDLE);
+/// Patches for the running game never wait for a preview.
+static BUILDS: Worker = Worker::new(BUILDS_IDLE);
+/// Has the graphics card while it runs, and keeps its engine loaded between pages.
+static ENHANCER: Worker = Worker::new(IDLE);
 
 fn originals(payload: &Value) -> bool {
     payload["action"] == "operator-parts" || !payload["gameCharacters"].is_null()
+}
+
+fn is_work(payload: &Value) -> bool {
+    // Without an action it is the analysis or the repaired copy of a package.
+    let action = payload["action"].as_str().unwrap_or("convert");
+    matches!(action, "convert" | "review-import" | "compare-parts" | "group-previews" | "export" | "check-skeletons")
 }
 
 fn warm_originals(payload: &Value) -> Option<Value> {
@@ -242,9 +285,14 @@ fn warm_originals(payload: &Value) -> Option<Value> {
 /// Sends a request and waits for its answer.
 pub fn request(payload: Value, priority: Priority) -> Result<Value> {
     // Start both processes before waiting for either. A queue with real work skips its own hint.
-    let warming = warm_originals(&payload).and_then(|warm| ORIGINALS.enqueue(warm, priority));
-    let worker = if originals(&payload) { &ORIGINALS } else { &MODS };
-    let pending = worker.enqueue(payload, priority);
+    let warming = warm_originals(&payload).and_then(|warm| ORIGINALS.enqueue(warm, priority, TIMEOUT));
+    let work = is_work(&payload);
+    let worker = match originals(&payload) {
+        _ if work => &WORK,
+        true => &ORIGINALS,
+        false => &MODS,
+    };
+    let pending = worker.enqueue(payload, priority, if work { WORK_TIMEOUT } else { TIMEOUT });
     if let Some(answer) = warming {
         let _ = answer.recv();
     }
@@ -254,10 +302,41 @@ pub fn request(payload: Value, priority: Priority) -> Result<Value> {
     }
 }
 
+/// Whether the tools for Mods run and wait for a request.
+pub fn is_running() -> bool {
+    let mut state = MODS.state();
+    !state.active && state.queue.is_empty() && state.child.as_mut().is_some_and(Running::is_alive)
+}
+
+/// Makes a patch or prepares one. `timeout` counts from when the tools begin with it.
+pub(super) fn build(request: Value, priority: Priority, timeout: Duration) -> Result<Value> {
+    match BUILDS.enqueue(request, priority, timeout) {
+        Some(answer) => answer.recv().unwrap_or_else(|_| Err(crate::error::canceled())),
+        None => Err(crate::error::canceled()),
+    }
+}
+
+/// Enlarges a few pages. A slow card may take any time for them; the user can stop it.
+pub(super) fn enhance(request: Value) -> Result<Value> {
+    const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+    match ENHANCER.enqueue(request, Priority::User, WEEK) {
+        Some(answer) => answer.recv().unwrap_or_else(|_| Err(crate::error::canceled())),
+        None => Err(crate::error::canceled()),
+    }
+}
+
+/// Gives the graphics card back at once. Finished pages stay.
+pub(super) fn stop_enhancing() {
+    ENHANCER.stop();
+}
+
 /// Stops the tools when the manager closes.
 pub fn stop() {
     MODS.stop();
     ORIGINALS.stop();
+    WORK.stop();
+    BUILDS.stop();
+    ENHANCER.stop();
 }
 
 #[cfg(test)]
@@ -282,13 +361,13 @@ mod tests {
 
     #[test]
     fn a_busy_queue_does_not_accept_warmups() {
-        static TEST: Worker = Worker::new();
+        static TEST: Worker = Worker::new(IDLE);
         // Hold the queue here rather than running a real worker.
         TEST.state().serving = true;
-        let warm = || TEST.enqueue(json!({ "action": "preview-warm" }), Priority::Prefetch);
+        let warm = || TEST.enqueue(json!({ "action": "preview-warm" }), Priority::Prefetch, TIMEOUT);
         assert!(warm().is_some());
         assert!(warm().is_none());
-        assert!(TEST.enqueue(json!({ "action": "preview-index" }), Priority::User).is_some());
+        assert!(TEST.enqueue(json!({ "action": "preview-index" }), Priority::User, TIMEOUT).is_some());
         let mut state = TEST.state();
         assert_eq!(state.queue.pop_front().unwrap().priority, Priority::User);
         state.queue.clear();

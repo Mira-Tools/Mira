@@ -162,8 +162,8 @@ fn stored_section(metadata: &Metadata, definitions: &[AppearanceSection], game_i
 
 fn resource_section(character_name: &str, mod_dir: &Path, game_id: &str) -> Option<AppearanceScope> {
     let sections = skins::official_sections(character_name, game_id);
-    match inspect_appearances(&[mod_dir.to_owned()], &sections) {
-        Ok(scopes) => scopes.into_iter().next(),
+    match inspect_appearances(&[mod_dir.to_owned()], &sections).into_iter().next()? {
+        Ok(scope) => Some(scope),
         Err(error) => {
             warn!("resources of {}: {error:#}", mod_dir.display());
             None

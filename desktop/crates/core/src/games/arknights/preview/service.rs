@@ -12,6 +12,7 @@ use indexmap::IndexMap;
 use super::{
     flights::Flights,
     items::{self, art_of},
+    loose::{self, Loose},
     source::{Resolved, digest, mod_source, text},
     *,
 };
@@ -22,14 +23,19 @@ use crate::{
         effective_preview::{self, Merge},
         files, game_bundles,
         names::Names,
-        quality::{self, Quality},
+        quality::Quality,
         resource_groups::logical_key,
-        stat,
+        stat, storage,
+        view::spine::ModelSettings,
     },
 };
 
-/// Results kept. A page of parts has a source in every row and in every version of the open one.
-const KEEP: usize = 64;
+/// What unpacked results may take on disk, in bytes.
+const LIMIT: u64 = 1536 << 20;
+/// Lists kept in memory. A page of parts has a source in every row and in every version of the open one.
+const KEEP: usize = 400;
+/// Lists of loose Mods kept in memory. They are quickly read again.
+const LOOSE: usize = 256;
 /// Sources the user opened last, which stay whatever else is read: all versions of a part are on
 /// screen together.
 const SHOWN: usize = 16;
@@ -46,6 +52,8 @@ pub(super) trait Host: Send + Sync {
     fn outfits(&self, character_name: &str) -> Vec<AppearanceSection>;
     fn game_version(&self, game: &Path) -> String;
     fn ask(&self, request: Value, priority: Priority) -> Result<Value>;
+    /// The tools run already and answer at once.
+    fn is_warm(&self) -> bool;
     fn enabled_mods(&self, bundles: &HashSet<String>) -> Result<Vec<EnabledMod>>;
     fn merge(&self, merge: Merge<'_>) -> Result<PathBuf>;
     fn quality(&self) -> Quality;
@@ -65,13 +73,13 @@ pub(super) struct Folders {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct Stored {
-    items: Vec<PreviewItem>,
-    bundles: Vec<String>,
-    atlas_files: Vec<String>,
-    warnings: Vec<Warning>,
-    card_items: Option<Vec<String>>,
+    pub items: Vec<PreviewItem>,
+    pub bundles: Vec<String>,
+    pub atlas_files: Vec<String>,
+    pub warnings: Vec<Warning>,
+    pub card_items: Option<Vec<String>>,
     /// Cropped copies of pictures, for comparisons only.
-    companions: Vec<PreviewItem>,
+    pub companions: Vec<PreviewItem>,
 }
 
 struct Held {
@@ -95,6 +103,8 @@ struct Kept {
     folder: PathBuf,
     /// When each result was last used. The age of those found on disk is read once.
     recent: HashMap<String, SystemTime>,
+    /// What each result takes, where nothing was added to it since it was looked at.
+    sizes: HashMap<String, u64>,
     listed: bool,
     readers: HashMap<Reader, String>,
     shown: Vec<String>,
@@ -116,8 +126,12 @@ struct Merged {
 
 pub(super) struct Previews<H> {
     pub host: H,
+    /// What the results may take on disk.
+    pub limit: u64,
     kept: Mutex<Kept>,
     merged: Mutex<IndexMap<String, Merged>>,
+    loose: Mutex<IndexMap<String, Option<Arc<Loose>>>>,
+    settings: Mutex<HashMap<String, Arc<HashMap<String, ModelSettings>>>>,
     scans: Flights<Resolved>,
     lists: Flights<Arc<Stored>>,
     unpacking: Flights<Arc<Value>>,
@@ -139,7 +153,6 @@ struct Group<'a> {
     ids: &'a [String],
     priority: Priority,
     repair: bool,
-    enhance: bool,
 }
 
 fn error(name: &str) -> Error {
@@ -180,8 +193,11 @@ impl<H: Host> Previews<H> {
     pub fn new(host: H) -> Self {
         Self {
             host,
+            limit: LIMIT,
             kept: Mutex::default(),
             merged: Mutex::default(),
+            loose: Mutex::default(),
+            settings: Mutex::default(),
             scans: Flights::default(),
             lists: Flights::default(),
             unpacking: Flights::default(),
@@ -208,7 +224,7 @@ impl<H: Host> Previews<H> {
         let lower = json!(text(game).to_lowercase());
         let resolved = |key: &[Value], request: Value| {
             let request = if let Value::Object(request) = request { request } else { Map::new() };
-            Resolved { key: digest(key), request, character_name: String::new(), bundle: None }
+            Resolved { key: digest(key), request, character_name: String::new(), bundle: None, files: Arc::default() }
         };
         let mut found = match source {
             PreviewSource::Mod { character_name, mod_name } => {
@@ -269,14 +285,12 @@ impl<H: Host> Previews<H> {
     }
 
     fn ask(&self, source: &PreviewSource, resolved: &Resolved, operation: Value, priority: Priority) -> Result<Value> {
-        let raw = operation["enhance"] == false;
         let send = |resolved: &Resolved| {
             let mut request = resolved.request.clone();
             if let Value::Object(operation) = operation.clone() {
                 request.extend(operation);
             }
-            let key = if raw { format!("{}-raw", resolved.key) } else { resolved.key.clone() };
-            request.insert("cacheKey".into(), key.into());
+            request.insert("cacheKey".into(), resolved.key.clone().into());
             self.host.ask(Value::Object(request), priority)
         };
         let Some(folder) = resolved.source().map(PathBuf::from) else { return send(resolved) };
@@ -298,8 +312,8 @@ impl<H: Host> Previews<H> {
         kept
     }
 
-    /// Removes the oldest results beyond what is kept, except those something shows or writes.
-    fn prune(&self, folder: &Path) {
+    /// Removes the oldest results until the others fit into `limit`, except those something shows or writes.
+    pub fn prune(&self, folder: &Path, limit: u64) {
         let mut kept = self.kept(folder);
         if !kept.listed {
             kept.listed = true;
@@ -314,7 +328,12 @@ impl<H: Host> Previews<H> {
                 }
             }
         }
-        let excess = kept.recent.len().saturating_sub(KEEP);
+        let unknown: Vec<_> = kept.recent.keys().filter(|key| !kept.sizes.contains_key(*key)).cloned().collect();
+        drop(kept);
+        let sizes: Vec<_> = unknown.into_iter().map(|key| (storage::size(&folder.join(&key)), key)).collect();
+        let mut kept = self.kept(folder);
+        kept.sizes.extend(sizes.into_iter().map(|(bytes, key)| (key, bytes)));
+        let mut excess = kept.sizes.values().sum::<u64>().saturating_sub(limit);
         if excess == 0 {
             return;
         }
@@ -324,7 +343,10 @@ impl<H: Host> Previews<H> {
         let mut oldest: Vec<_> = kept.recent.iter().filter(|(key, _)| !held.contains(*key)).map(|(key, used)| (*used, key.clone())).collect();
         oldest.sort();
         let mut removed = std::mem::take(&mut kept.leftovers);
-        for (_, key) in oldest.into_iter().take(excess) {
+        for (_, key) in oldest {
+            if excess == 0 {
+                break;
+            }
             // Renamed, the results are gone at once for whoever asks next.
             let gone = folder.join(format!(".removing-{key}-{}", uuid::Uuid::new_v4().simple()));
             match fs::rename(folder.join(&key), &gone) {
@@ -332,6 +354,7 @@ impl<H: Host> Previews<H> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => continue,
             }
+            excess = excess.saturating_sub(kept.sizes.remove(&key).unwrap_or(0));
             kept.recent.remove(&key);
             kept.forget(&key);
         }
@@ -340,8 +363,28 @@ impl<H: Host> Previews<H> {
         self.kept(folder).leftovers.extend(removed);
     }
 
+    /// What a loose Mod holds, when that can be told without the tools.
+    pub fn loose(&self, resolved: &Resolved) -> Option<Arc<Loose>> {
+        if resolved.files.is_empty() {
+            return None;
+        }
+        let mut known = lock(&self.loose);
+        if let Some(found) = known.get(&resolved.key) {
+            return found.clone();
+        }
+        let found = loose::read(&resolved.files).map(Arc::new);
+        known.insert(resolved.key.clone(), found.clone());
+        if known.len() > LOOSE {
+            known.shift_remove_index(0);
+        }
+        found
+    }
+
     /// The list of a source from memory, from disk or from the tools.
     fn list(&self, source: &PreviewSource, resolved: &Resolved, priority: Priority) -> Result<Arc<Stored>> {
+        if let Some(loose) = self.loose(resolved) {
+            return Ok(loose.list.clone());
+        }
         let (root, key) = (self.root(), &resolved.key);
         let (folder, file) = (root.join(key), root.join(key).join("index.json"));
         self.lists.once(key, || {
@@ -383,7 +426,7 @@ impl<H: Host> Previews<H> {
             fs::create_dir_all(&folder)?;
             fs::write(&file, &text)?;
             self.kept(&root).hold(key, &list, text.len(), stamp(&file));
-            self.prune(&root);
+            self.prune(&root, self.limit);
             Ok(list)
         })
     }
@@ -526,7 +569,7 @@ impl<H: Host> Previews<H> {
 
     /// A single read can list and unpack a source without walking every file in it twice.
     pub(super) fn extract_with(&self, request: &ExtractRequest, known: Option<&Resolved>) -> Result<HashMap<String, ItemFiles>> {
-        let ExtractRequest { source, key, ids, priority, repair, enhance } = request;
+        let ExtractRequest { source, key, ids, priority, repair } = request;
         if !is_key(key) || ids.is_empty() || ids.len() > 64 || !ids.iter().all(|id| is_id(id)) {
             return Err(error("invalid"));
         }
@@ -544,27 +587,7 @@ impl<H: Host> Previews<H> {
         if resolved.key != *key {
             return Err(error("changed"));
         }
-        let group = |enhance: bool, ids: &[String]| {
-            if ids.is_empty() {
-                return Ok(HashMap::new());
-            }
-            self.extract_group(&Group { source, resolved, ids, priority: *priority, repair: *repair, enhance })
-        };
-        if let Some(enhance) = enhance {
-            return group(*enhance, ids);
-        }
-        let quality = self.host.quality();
-        if !quality.enabled || (quality.disabled_operators.is_empty() && quality.disabled_parts.is_empty()) {
-            return group(quality.enabled, ids);
-        }
-        let opening = Opening { priority: Priority::Prefetch, comparison: true };
-        let parts = self.open_resolved(source, resolved, opening)?.part_keys;
-        let whole = resolved.bundle.as_deref().unwrap_or_default();
-        let (enhanced, raw): (Vec<String>, Vec<String>) =
-            ids.iter().cloned().partition(|id| quality::permits(&quality, parts.get(id).map_or(whole, String::as_str)));
-        let mut results = group(false, &raw)?;
-        results.extend(group(true, &enhanced)?);
-        Ok(results)
+        self.extract_group(&Group { source, resolved, ids, priority: *priority, repair: *repair })
     }
 
     /// Unpacks what the game shows with its Mods: bundles nothing replaces from the game, the
@@ -582,14 +605,12 @@ impl<H: Host> Previews<H> {
         for (bundle, ids) in wanted {
             let mods: Vec<_> = state.mods.iter().filter(|own| own.parts.iter().any(|part| part.bundle == bundle)).collect();
             if mods.is_empty() {
-                let own_art = bundle.starts_with("chararts/char_") || bundle.starts_with("skinpack/char_");
                 results.extend(self.extract_with(&ExtractRequest {
                     source: request.source.original(),
                     key: resolved.key.clone(),
                     ids,
                     priority: request.priority,
                     repair: request.repair,
-                    enhance: if state.original_hd && own_art { None } else { Some(false) },
                 }, Some(resolved))?);
                 continue;
             }
@@ -611,7 +632,13 @@ impl<H: Host> Previews<H> {
                 fields.extend(bundle_hints(&bundle));
             }
             let Value::Object(fields) = fields else { unreachable!() };
-            let merged = Resolved { key: stamp, request: fields, character_name: String::new(), bundle: Some(bundle.clone()) };
+            let merged = Resolved {
+                key: stamp,
+                request: fields,
+                character_name: String::new(),
+                bundle: Some(bundle.clone()),
+                files: Arc::default(),
+            };
             let source = PreviewSource::Bundle { bundle: bundle.clone(), effective: false };
             let opening = Opening { priority: Priority::Prefetch, comparison: false };
             let listing = self.open_resolved(&source, &merged, opening)?;
@@ -619,14 +646,13 @@ impl<H: Host> Previews<H> {
             let places = effective_preview::match_items(own, &listing.items);
             let mapped: Vec<String> =
                 ids.iter().map(|id| places.get(id.as_str()).map(|id| (*id).to_owned())).collect::<Option<_>>().ok_or_else(|| error("missing"))?;
-            // The merge already followed the user's choice of quality.
+            // The merge has the enlarged pictures the game has, where there are any.
             let mut loaded = self.extract_group(&Group {
                 source: &source,
                 resolved: &merged,
                 ids: &mapped,
                 priority: request.priority,
                 repair: request.repair,
-                enhance: false,
             })?;
             results.extend(ids.into_iter().zip(&mapped).filter_map(|(id, place)| Some((id, loaded.remove(place)?))));
         }
@@ -634,8 +660,10 @@ impl<H: Host> Previews<H> {
     }
 
     fn extract_group(&self, group: &Group<'_>) -> Result<HashMap<String, ItemFiles>> {
+        if let Some(loose) = self.loose(group.resolved) {
+            return Ok(self.extract_loose(&loose, group));
+        }
         let folder = self.root().join(&group.resolved.key);
-        let folder = if group.enhance { folder } else { folder.join("raw") };
         let game = self.host.paths().game;
         files::assert_outside_game(&folder, game.as_deref())?;
         let marker = |id: &str| folder.join(id).join("result.json");
@@ -662,7 +690,7 @@ impl<H: Host> Previews<H> {
         }
         if !missing.is_empty() {
             let names = missing.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(",");
-            let name = format!("{}:{}:{names}", group.resolved.key, if group.enhance { "hd" } else { "raw" });
+            let name = format!("{}:{names}", group.resolved.key);
             let answer = self.unpacking.once(&name, || {
                 // The tools trust the marker too. A file that cannot be read means that part of
                 // the result is gone, so the item is written again.
@@ -671,9 +699,10 @@ impl<H: Host> Previews<H> {
                     let _ = fs::remove_file(marker(id));
                 }
                 let operation =
-                    json!({ "action": "preview-extract", "enhance": group.enhance, "output": folder, "items": missing });
+                    json!({ "action": "preview-extract", "blocks": true, "output": folder, "items": missing });
                 self.ask(group.source, group.resolved, operation, group.priority).map(Arc::new)
             })?;
+            self.kept(&self.root()).sizes.remove(&group.resolved.key);
             for id in missing {
                 // Tools of today answer with what they wrote. Older ones only leave it on disk.
                 let written = answer.get("results").and_then(|results| results.get(id));
@@ -689,6 +718,65 @@ impl<H: Host> Previews<H> {
             files.directory = folder.join(id);
         }
         Ok(found)
+    }
+
+    /// Nothing is unpacked for a loose Mod. Its files are named where they lie now.
+    fn extract_loose(&self, loose: &Loose, group: &Group<'_>) -> HashMap<String, ItemFiles> {
+        let folder = PathBuf::from(group.resolved.source().unwrap_or_default());
+        let missing = || ItemFiles { error: Some(t!("arknights.preview.errors.missing")), ..Default::default() };
+        let files = |id: &String| {
+            let settings = loose.model(id).map(|(bundle, name, role)| {
+                // The game's camera decides what is seen of a moving illustration. Of a small
+                // figure nearly nothing depends on the game, so it does not wait for the tools.
+                let waits = role == Role::Dynamic || group.priority == Priority::User && self.host.is_warm();
+                self.model_settings(group.resolved, bundle, name, waits)
+            });
+            loose.files(&folder, id, settings.unwrap_or_default()).unwrap_or_else(missing)
+        };
+        group.ids.iter().map(|id| (id.clone(), files(id))).collect()
+    }
+
+    /// What the game says about showing its model of a name. Asked once for each bundle and
+    /// version of the game.
+    fn model_settings(&self, resolved: &Resolved, bundle: &str, name: &str, waits: bool) -> ModelSettings {
+        type Models = HashMap<String, ModelSettings>;
+        let (game, version) = (&resolved.request["gamePath"], &resolved.request["gameVersion"]);
+        let Some(bundle) = logical_key(bundle).filter(|_| game.as_str().is_some_and(|game| !game.is_empty())) else {
+            return ModelSettings::default();
+        };
+        let key = digest(&[json!("model-settings"), json!(bundle), game.clone(), version.clone()]);
+        let of = |models: &Models| models.get(&name.to_lowercase()).cloned().unwrap_or_default();
+        if let Some(known) = lock(&self.settings).get(&key) {
+            return of(known);
+        }
+        let file = self.root().join("settings").join(format!("{key}.json"));
+        let saved = fs::read(&file).ok().and_then(|text| serde_json::from_slice::<Models>(&text).ok());
+        if saved.is_none() && !waits {
+            return ModelSettings::default();
+        }
+        let asked = saved.map_or_else(
+            || {
+                let request = json!({ "action": "model-settings", "gamePath": game, "gameVersion": version, "bundle": bundle });
+                let mut answer = self.host.ask(request, Priority::User)?;
+                let models = Models::deserialize(answer["models"].take())?;
+                fs::create_dir_all(file.parent().unwrap_or(&file))?;
+                fs::write(&file, serde_json::to_vec(&models)?)?;
+                Ok(models)
+            },
+            Ok,
+        );
+        match asked {
+            Ok(models) => {
+                let found = of(&models);
+                lock(&self.settings).insert(key, Arc::new(models));
+                found
+            }
+            Err(error) => {
+                let error: Error = error;
+                warn!("how the game shows the models of {bundle}: {error:#}");
+                ModelSettings::default()
+            }
+        }
     }
 
     /// Starts the tools and has them read what every listing of the game needs.
@@ -713,22 +801,10 @@ impl PreviewSource {
     }
 }
 
-/// Ignore transient file errors, old rejections of 4.3-tagged game skeletons, and
-/// models or portraits written before the coverage and face placement fixes.
+/// A file was not there for a moment.
 fn is_expired(files: &ItemFiles) -> bool {
     let error = files.error.as_deref().unwrap_or_default();
     ["[Errno 2]", "[WinError 2]", "[WinError 3]"].iter().any(|code| error.starts_with(code))
-        || error.starts_with("Unsupported Spine version 4.3.")
-        || (files.model.is_some() && files.model_version.unwrap_or(0) == 0)
-        || (files.variants.iter().any(|variant| !variant.expressions.is_empty()) && files.face_version.is_none())
-}
-
-#[test]
-fn retry_old_spine_rejections_but_keep_unreadable_models_cached() {
-    let failed = |error: &str| ItemFiles { error: Some(error.into()), ..Default::default() };
-    assert!(is_expired(&failed("Unsupported Spine version 4.3.17")));
-    assert!(!is_expired(&failed("Unsupported Spine version 4.1.00")));
-    assert!(!is_expired(&failed("Unsupported Spine timeline layout 4.3.17")));
 }
 
 fn is_summon(bundle: &str) -> bool {

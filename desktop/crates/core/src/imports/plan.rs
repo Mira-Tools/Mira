@@ -153,7 +153,7 @@ impl ReviewItem {
         let mixed = row.loader.is_empty() && matches!(row.prepared.framework, Framework::Mixed { separate: true });
         row.set_mode(if forced || certain {
             ImportMode::Integrated
-        } else if mixed && !row.prepared.multi_mods.is_empty() {
+        } else if (mixed || row.prepared.several) && !row.prepared.multi_mods.is_empty() {
             ImportMode::Multiple
         } else {
             ImportMode::Single

@@ -206,7 +206,7 @@ pub fn set_pinned_mods(character_name: &str, names: &[String], game_id: &str) ->
 }
 
 /// Unpins a Mod that is gone from its character.
-pub(super) fn unpin(character_name: &str, mod_name: &str, game_id: &str) -> Result<()> {
+pub(crate) fn unpin(character_name: &str, mod_name: &str, game_id: &str) -> Result<()> {
     let mut names = pinned_mods(character_name, game_id);
     if !names.iter().any(|name| name == mod_name) {
         return Ok(());

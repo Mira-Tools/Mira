@@ -11,7 +11,7 @@ use super::ini_files::{self, Script};
 use crate::{
     characters::{directories, inventory::ModFolder},
     games::{
-        definitions::DISABLED_PREFIX,
+        definitions::{ARKNIGHTS, DISABLED_PREFIX},
         pak::{self, DeployedMod, contents::{self, Asset}},
         settings,
     },
@@ -213,6 +213,10 @@ fn shared_assets(folders: &[(String, PathBuf)], others: &[(String, PathBuf)]) ->
 /// The conflicts of one character of the current game, or of every character that has some.
 pub fn detect_mod_conflicts(character_name: Option<&str>) -> Result<Vec<CharacterConflicts>> {
     let game_id = settings::active_game_id();
+    // Its parts exclude each other when they are switched, and below them are no scripts to read.
+    if game_id == ARKNIGHTS {
+        return Ok(Vec::new());
+    }
     let Some(mods_path) = settings::mods_path(&game_id).filter(|folder| folder.exists()) else {
         return Ok(Vec::new());
     };

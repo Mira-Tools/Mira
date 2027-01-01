@@ -1,10 +1,18 @@
 //! One version: its name, what can be done with it, and its preview.
 
-use qaqr_core::games::arknights::view::parts::Version;
+use qaqr_core::{
+    api::{arknights::ModName, arknights_preview::arknights_choose_voices},
+    games::arknights::{view::parts::Version, voices},
+    task,
+};
 use qaqr_ui::{label::tooltip, prelude::*};
 
 use super::{Card, Hd, PartView};
-use crate::{actions::Operations, compare};
+use crate::{
+    actions::{Operations, VersionRef, say_reload},
+    compare,
+    round::{self, Use, round},
+};
 
 const PADDING: Pixels = px(10.);
 /// What a card is wider than its preview: the padding and the border.
@@ -15,32 +23,6 @@ const GAP: Pixels = px(8.);
 pub(super) const FRAME: Pixels = px(70.);
 /// A line below the preview that says why a version cannot be used, or what is folded into it.
 const REMARK: Pixels = px(34.);
-/// The round buttons of a card.
-const ACTION: Pixels = px(32.);
-
-/// What the round button that uses a version shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Use {
-    /// Can be taken into use.
-    Free,
-    /// In use, a click releases it.
-    On,
-    /// The game's own is in use because nothing else is.
-    Fixed,
-}
-
-fn action(id: &'static str, label: String, color: Hsla) -> Stateful<Div> {
-    div()
-        .id(id)
-        .size(ACTION)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(color.opacity(0.12))
-        .tooltip(tooltip(label))
-}
 
 impl PartView {
     fn version_of(&self, card: &Card) -> Option<&Version> {
@@ -49,9 +31,7 @@ impl PartView {
 
     fn remark(&self, card: &Card) -> Option<String> {
         let version = self.version_of(card).filter(|version| version.is_blocked())?;
-        let voice = self.part.kind.is_sound();
-        let hint = if voice { "arknights.parts.voiceHint" } else { "arknights.parts.convertHint" };
-        Some(version.game_mod.issue.clone().unwrap_or_else(|| t!(hint)))
+        Some(version.game_mod.issue.clone().unwrap_or_else(|| t!("arknights.parts.convertHint")))
     }
 
     fn group_of(&self, card: &Card) -> Option<&super::Group> {
@@ -125,7 +105,7 @@ impl PartView {
         let menu = version.clone().map(|version| {
             let (part, links) = (self.part.clone(), self.links.clone());
             move |_: &mut Window, cx: &mut App| {
-                Operations::global(cx).update(cx, |operations, cx| operations.menu(&part, &version, &links, cx))
+                Operations::global(cx).update(cx, |operations, cx| operations.menu(&VersionRef::of_card(&part, &version), &links, cx))
             }
         });
         let name = div()
@@ -180,14 +160,20 @@ impl PartView {
         let blocked = version.is_some_and(Version::is_blocked);
         let id = version.map(|version| version.id.clone());
         let operations = Operations::global(cx);
-        let busy = operations.read(cx).is_busy();
+        // The cards follow a choice at once. Until they do, no other can be made from them.
+        let busy = operations.read(cx).is_settling(&self.part);
         let running = operations.read(cx).is_running(id.as_deref().unwrap_or(&self.part.key));
         let mut buttons = Vec::new();
-        if self.has_pictures() && !blocked {
+        if let Some(version) = version.filter(|_| !blocked)
+            && let Some(languages) = self.languages(version, cx)
+        {
+            buttons.push(languages);
+        }
+        if self.can_compare() && !blocked {
             if !used {
                 let id = id.clone();
                 buttons.push(
-                    action("compare", t!("arknights.parts.compare"), tokens.fg2)
+                    round("compare", t!("arknights.parts.compare"), tokens.fg2)
                         .cursor_pointer()
                         .hover(|style| style.bg(tokens.accent_soft2))
                         .child(icon(Lucide::GitCompareArrows, px(17.), tokens.fg2))
@@ -197,6 +183,8 @@ impl PartView {
                         .into_any_element(),
                 );
             }
+        }
+        if self.has_pictures() && !blocked {
             let sharp = Hd::of(cx).part(&self.part.key);
             let (color, label) = if sharp {
                 (tokens.success, "arknights.parts.compareHDOn")
@@ -205,7 +193,7 @@ impl PartView {
             };
             let id = id.clone();
             buttons.push(
-                action("hd", t!(label), color)
+                round("hd", t!(label), color)
                     .cursor_pointer()
                     .hover(|style| style.bg(color.opacity(0.2)))
                     .child(icon(Lucide::Hd, px(18.), color))
@@ -221,29 +209,11 @@ impl PartView {
             (true, false) => Use::Fixed,
             (false, _) => Use::Free,
         };
-        let (label, color) = match state {
-            Use::Free => ("arknights.parts.use", tokens.info),
-            Use::On => ("arknights.parts.stopUsing", tokens.success),
-            Use::Fixed => ("arknights.parts.inUse", tokens.success),
-        };
-        let mark = if running {
-            Spinner::new().color(color).into_any_element()
-        } else if state == Use::Free {
-            div().size(px(18.)).rounded_full().border_2().border_color(color).into_any_element()
-        } else {
-            div()
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(tokens.success)
-                .child(icon(Lucide::Check, px(13.), white()))
-                .into_any_element()
-        };
+        let color = state.color(&tokens);
+        let mark = state.mark(running, &tokens);
         let active = state != Use::Fixed && !busy;
         buttons.push(
-            action("use", t!(label), color)
+            round("use", state.label(), color)
                 .child(mark)
                 .when(busy && !running, |button| button.opacity(0.45))
                 .when(active, |button| {
@@ -257,6 +227,44 @@ impl PartView {
                 .into_any_element(),
         );
         buttons
+    }
+
+    /// Which languages the recordings of a version are heard in, when there is a choice.
+    fn languages(&self, version: &Version, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tokens = cx.tokens().clone();
+        let (_, file) = voices::split(&self.part.bundle)?;
+        let there: Vec<String> = self.scope.voices.of(file).into_iter().map(str::to_owned).collect();
+        if there.len() < 2 {
+            return None;
+        }
+        let holds = version.game_mod.bundles.iter().find(|own| voices::split(&own.bundle).is_some_and(|(_, own)| own == file))?;
+        let chosen = version.game_mod.voice_folders.clone();
+        let heard: Vec<String> = self.scope.voices.heard(&holds.bundle, chosen.as_deref());
+        let heard: Vec<String> = heard.iter().filter_map(|own| Some(voices::split(own)?.0.to_owned())).collect();
+        let owner = version.owner().clone();
+        let menu = move |_: &mut Window, _: &mut App| {
+            let usual = owner.clone();
+            let choose = |folders: Option<Vec<String>>, owner: ModName| {
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| choose_voices(owner.clone(), folders.clone(), window, cx)
+            };
+            let items = there.iter().map(|folder| {
+                let is_heard = heard.contains(folder);
+                let mut next: Vec<String> = heard.iter().filter(|own| *own != folder).cloned().collect();
+                if !is_heard {
+                    next.push(folder.clone());
+                }
+                let is_last = next.is_empty();
+                let item = MenuItem::check(voices::language(folder), is_heard).disabled(is_last);
+                item.on_click(choose(Some(next), owner.clone()))
+            });
+            Menu::new()
+                .title(t!("desktop.arkPreview.voices.title"))
+                .items(items)
+                .separator()
+                .item(MenuItem::choice(t!("desktop.arkPreview.voices.usual"), chosen.is_none()).on_click(choose(None, usual)))
+        };
+        let button = IconButton::new("languages", Lucide::Languages, t!("desktop.arkPreview.voices.title")).size(round::SIDE).menu(menu);
+        Some(div().flex_none().rounded_full().bg(tokens.fg2.opacity(0.12)).child(button).into_any_element())
     }
 
     /// Opens the comparison of a version with the one in use, or with itself in both resolutions.
@@ -306,6 +314,19 @@ impl PartView {
                 .into_any_element(),
         )
     }
+}
+
+/// Keeps the languages of a version and has the library read again.
+fn choose_voices(owner: ModName, folders: Option<Vec<String>>, window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let done = task::attempt(move || arknights_choose_voices(&owner, folders.as_deref())).await;
+        let _ = handle.update(cx, |_, window, cx| match done {
+            Ok(reload) => say_reload(&reload, window, cx),
+            Err(error) => Toast::error(&error).show_in(window, cx),
+        });
+    })
+    .detach();
 }
 
 fn filled() -> StyleRefinement {

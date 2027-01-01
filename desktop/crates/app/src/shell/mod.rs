@@ -63,6 +63,11 @@ impl Shell {
         .detach();
         notices::follow(window, cx);
         qaqr_ui_arknights::host_reviews(window, cx);
+        imports::offer_downloads(window, cx);
+        let shell = cx.weak_entity();
+        qaqr_ui_arknights::host_notices(window, cx, move |_, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.bar.update(cx, |bar, cx| bar.start_again(cx)));
+        });
         let tasks = cx.new(Tasks::new);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);

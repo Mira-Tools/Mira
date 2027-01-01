@@ -9,7 +9,6 @@ use crate::{
     overlay::{activity, helper, hotkey_translation, keypress, mod_controls, quick_actions, window},
     persist,
     prelude::*,
-    presets::service as presets,
 };
 
 pub use crate::{
@@ -30,7 +29,6 @@ pub use crate::{
         quick_actions::{PauseMode, QuickOutcome, QuickStatus},
         window::{HotkeyState, ManagerTarget, OPEN_MANAGER_TARGET, SCALE_CHANGED},
     },
-    presets::service::{PresetResults, PresetScope},
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,14 +62,6 @@ pub struct OverlaySettingsUpdate {
 pub struct OverlayCharacters {
     pub game_id: String,
     pub characters: Vec<CharacterSummary>,
-}
-
-/// A preset that was used from the in-game window.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActivatedPreset {
-    pub results: PresetResults,
-    /// Nothing while the setting for it is off.
-    pub reload: Option<Reload>,
 }
 
 pub fn get_overlay_hotkey() -> HotkeyState {
@@ -223,33 +213,6 @@ pub fn apply_hotkey(hotkey: &HotkeyPayload) -> Result<()> {
 /// Shows a Mod in the manager's main window and hides the in-game one.
 pub fn open_manager_view(target: ManagerTarget) {
     window::open_manager(target);
-}
-
-/// The presets of the current game, the built-in one first.
-pub fn get_presets() -> PresetScope {
-    let mut scope = presets::load_presets(&settings::active_game_id());
-    scope.presets = presets::with_builtin_presets(scope.presets);
-    scope
-}
-
-/// Uses a preset by its name, and reloads the game when the settings say so.
-pub fn activate_preset(name: &str) -> Result<ActivatedPreset> {
-    operation_log::run("overlay-activate-preset", name, || {
-        let game_id = settings::active_game_id();
-        let scope = presets::load_presets(&game_id);
-        let preset = presets::find_preset_by_name(&scope, name)
-            .with_context(|| t!("backend.overlay.window.presetMissing"))?;
-        let results = presets::apply_preset(&preset, &game_id)?;
-        let reload = config::read(|config| config.flag("overlayPresetAutoReloadEnabled", false))
-            .then(|| helper::trigger_reload(Some(&game_id)))
-            .transpose()?;
-        // Read again: the preset may have been completed while it was applied.
-        let mut scope = presets::load_presets(&game_id);
-        scope.active_preset_id = Some(preset.id);
-        presets::save_presets(&scope, &game_id)?;
-        presets::notify_preset_applied(&game_id);
-        Ok(ActivatedPreset { results, reload })
-    })
 }
 
 /// Asks a running EFMR for its state, which takes a moment.

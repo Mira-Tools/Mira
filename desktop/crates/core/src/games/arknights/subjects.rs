@@ -67,8 +67,9 @@ fn shelf() -> MutexGuard<'static, Shelf> {
     SHELF.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The Mods to look into, without those of hidden characters.
-fn entries(library: &Path, only: Option<&str>) -> Result<Vec<SubjectEntry>> {
+/// The Mods to look into, without those of hidden characters. `follow` takes over what was changed
+/// in Explorer first.
+fn entries(library: &Path, only: Option<&str>, follow: bool) -> Result<Vec<SubjectEntry>> {
     static OPERATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)^char_[0-9]+_").expect("a valid pattern"));
     static ID: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i-u)^char_[0-9]+_[a-z0-9]+$").expect("a valid pattern"));
@@ -80,7 +81,7 @@ fn entries(library: &Path, only: Option<&str>) -> Result<Vec<SubjectEntry>> {
         None => directories::read_character_inventory(library, GAME)?,
     };
     // Folders renamed, moved or added in Explorer are recognised before the library is shown.
-    if only.is_none() && service::tend() {
+    if follow && service::tend_to(&found) {
         found = directories::read_character_inventory(library, GAME)?;
     }
     let mut entries = Vec::new();
@@ -122,7 +123,8 @@ pub fn read(what: LibraryRead<'_>) -> Result<Library> {
         // while the folders are read.
         story_index::prepare();
     }
-    let entries = entries(&library, only)?;
+    // The quick answer is followed by a complete one, which looks at the folders.
+    let entries = entries(&library, only, only.is_none() && !quick)?;
     let options = ScanOptions { library: only.is_none().then_some(&*library), fast: quick };
     let (mut mods, scan) = appearance::inspect_library_subjects(&entries, options)?;
     remember(&library, only, &entries, &mods);

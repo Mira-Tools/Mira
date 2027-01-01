@@ -10,6 +10,10 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use super::{activity, hotkey_expression::HotkeyPayload};
 use crate::{
     games::{
+        arknights::{
+            runtime,
+            service::{self as arknights, ReloadResult},
+        },
         definitions,
         endfield::{
             control_pipe::{Control, Failure, ReloadReply, prefer_channel},
@@ -60,6 +64,8 @@ pub enum Reload {
     Keys,
     /// EFMR reloaded and answered.
     Channel(ReloadReport),
+    /// Arknights took over what was changed.
+    Arknights(ReloadResult),
 }
 
 impl Reload {
@@ -82,6 +88,12 @@ pub fn trigger_reload(game_id: Option<&str>) -> Result<Reload> {
 pub fn trigger_reload_after(game_id: Option<&str>, before_keys: &dyn Fn()) -> Result<Reload> {
     let game_id = game_id.map_or_else(settings::active_game_id, str::to_owned);
     // A key would only reach whatever the game itself binds to it.
+    if game_id == definitions::ARKNIGHTS {
+        if !runtime::is_running() {
+            return Ok(Reload::None);
+        }
+        return arknights::reload_changed().map(Reload::Arknights);
+    }
     if definitions::is_pak_game(&game_id) {
         let report = |reply: ReloadReply| ReloadReport { scripts: reply.mods, failures: reply.failed, eff_failed: None };
         return Ok(pak::reload(&game_id)?.map_or(Reload::None, |reply| Reload::Channel(report(reply))));

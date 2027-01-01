@@ -143,6 +143,12 @@ impl Native {
         unsafe { IsIconic(self.hwnd()) }.as_bool()
     }
 
+    /// On the screen, if maybe behind other windows.
+    pub fn is_shown(self) -> bool {
+        // SAFETY: as above.
+        unsafe { IsWindowVisible(self.hwnd()).as_bool() && !self.is_minimized() }
+    }
+
     pub fn hide(self) {
         // SAFETY: as above.
         let _ = unsafe { ShowWindow(self.hwnd(), SW_HIDE) };

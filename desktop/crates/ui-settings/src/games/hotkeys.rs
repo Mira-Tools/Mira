@@ -5,6 +5,7 @@ use qaqr_core::{
     i18n, task,
 };
 use qaqr_ui::prelude::*;
+use qaqr_ui_extras::hotkeys;
 
 use crate::{
     registry::{Head, SettingsPart, groups},
@@ -43,6 +44,8 @@ impl LoaderHotkeysPage {
     pub fn new(game: &GameInfo, loader: HotkeyLoader, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let id = game.id.clone();
         let status = Status::new(&[], move || games::game_hotkeys(Some(&id), loader), window, cx);
+        let keys = hotkeys::shared(cx);
+        cx.observe(&keys, |_, _, cx| cx.notify()).detach();
         Self { game_id: game.id.clone(), loader, status, debug: false, acting: Acting::default() }
     }
 
@@ -140,6 +143,8 @@ impl Render for LoaderHotkeysPage {
                 false => group,
             }
         });
-        page.child(common).children(debug)
+        // Mira's own keys are the same whatever loader runs, so they are on the page of the main one.
+        let own = if self.loader == HotkeyLoader::Xxmi { hotkeys::groups(cx) } else { Vec::new() };
+        page.child(common).children(debug).children(own)
     }
 }

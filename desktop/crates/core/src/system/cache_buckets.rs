@@ -149,7 +149,7 @@ fn entries(folder: &Path) -> Vec<Entry> {
 }
 
 /// When this process began. Anything a task of this run made is newer.
-fn process_started() -> SystemTime {
+pub(crate) fn process_started() -> SystemTime {
     let mut times = [FILETIME::default(); 4];
     let [created, exited, kernel, user] = &mut times;
     // SAFETY: the handle stands for this process and needs no closing.
@@ -163,7 +163,7 @@ fn process_started() -> SystemTime {
 }
 
 /// Made and written before this manager started, so no task of this run can still be using it.
-fn is_from_earlier_run(path: &Path, started: SystemTime) -> bool {
+pub(crate) fn is_from_earlier_run(path: &Path, started: SystemTime) -> bool {
     let Ok(data) = fs::symlink_metadata(path) else { return false };
     [data.created(), data.modified()].into_iter().all(|time| time.is_ok_and(|time| time < started))
 }
@@ -396,7 +396,7 @@ fn remove(found: &[Found]) -> (u64, usize) {
 }
 
 /// Whether a game, or a loader that runs beside one, is running. Nothing when that cannot be told.
-fn is_game_running() -> Option<bool> {
+pub(crate) fn is_game_running() -> Option<bool> {
     let mut names: HashSet<String> = [
         "efmrloader.exe",
         "effloader.exe",

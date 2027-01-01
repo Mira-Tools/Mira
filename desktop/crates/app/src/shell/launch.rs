@@ -4,10 +4,14 @@ use std::time::Duration;
 
 use qaqr_core::{
     api::{
-        arknights::arknights_check_bindings,
+        arknights::{GAME_MISSING, arknights_check_bindings},
         games::{self, GameInfo, LaunchRequest, RunningGame},
     },
-    games::definitions::{ARKNIGHTS, SILVER_PALACE},
+    games::{
+        arknights::service::BUILD,
+        definitions::{ARKNIGHTS, SILVER_PALACE},
+    },
+    jobs::{self, JOBS_CHANGED, Job, JobStatus},
     prefs, task,
     view::{
         launch::{self, LaunchOption},
@@ -21,6 +25,18 @@ const MESSAGE: &str = "launch";
 const BINDINGS_SHOWN: &str = "qaqm.arknights.bindingCheckShown";
 const PACKAGES_SHOWN: &str = "mira.pak.checkShown";
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// The one that takes enlarged pictures in. A start that came meanwhile waits for it.
+const REFRESH: &str = "arknights-refresh";
+
+/// A message about Mods that were left out leads to the list of them.
+fn with_problems(toast: Toast, game: Option<&str>) -> Toast {
+    if game != Some(ARKNIGHTS) {
+        return toast;
+    }
+    toast.action(t!("desktop.arknights.problems.show"), |window, cx| {
+        qaqr_ui_arknights::problems::open_in_manager(window, cx);
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -35,11 +51,30 @@ pub struct Launch {
     preferred: LaunchRequest,
     running: Option<RunningGame>,
     watch: Option<Task<()>>,
+    /// What is being built for the start.
+    building: Option<Job>,
 }
 
 impl Launch {
     pub fn new(cx: &mut Context<Self>) -> Self {
         cx.observe(&cx.session(), |launch: &mut Self, _, cx| launch.follow_game(cx)).detach();
+        cx.spawn(async |this, cx| {
+            let mut changes = JOBS_CHANGED.stream();
+            while let Some(jobs) = changes.latest().await {
+                let is_build = |job: &Job| [BUILD, REFRESH].contains(&&*job.kind) && job.status == JobStatus::Running;
+                let job = jobs.into_iter().find(is_build);
+                let update = this.update(cx, |launch: &mut Self, cx| {
+                    if launch.building != job {
+                        launch.building = job;
+                        cx.notify();
+                    }
+                });
+                if update.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut launch = Self::default();
         launch.follow_game(cx);
         launch
@@ -115,11 +150,17 @@ impl Launch {
             let _ = this.update(cx, |launch, cx| {
                 if launch.game.as_deref() == Some(ARKNIGHTS) {
                     prefs::set(BINDINGS_SHOWN, check.signature);
-                    Toast::new(notice).info().key(MESSAGE).sticky().show(cx);
+                    with_problems(Toast::new(notice), Some(ARKNIGHTS)).info().key(MESSAGE).sticky().show(cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// The last way of starting once more.
+    pub fn start_again(&mut self, cx: &mut Context<Self>) {
+        self.running = None;
+        self.start(self.preferred, cx);
     }
 
     /// Says once which enabled Mods the installed version of the game has no use for.
@@ -164,7 +205,7 @@ impl Launch {
                         if shown {
                             launch.preferred = request;
                             if let Some(notice) = done.notice.filter(|notice| !notice.is_empty()) {
-                                Toast::new(notice).info().key(MESSAGE).sticky().show(cx);
+                                with_problems(Toast::new(notice), Some(&game)).info().key(MESSAGE).sticky().show(cx);
                             }
                         }
                     }
@@ -177,13 +218,19 @@ impl Launch {
         .detach();
     }
 
-    fn report(&self, error: &qaqr_core::error::Error, cx: &mut App) {
+    fn report(&self, error: &qaqr_core::error::Error, cx: &mut Context<Self>) {
         let text = format!("{error:#}");
         let text = if text.is_empty() { t!("games.launch.checkPaths") } else { text };
-        Toast::new(text)
-            .danger()
-            .key(MESSAGE)
-            .sticky()
+        let toast = Toast::new(text).danger().key(MESSAGE).sticky();
+        // Only a missing program is a matter of the settings there.
+        if self.game.as_deref() == Some(ARKNIGHTS) && qaqr_core::error::error_code(error) != Some(GAME_MISSING) {
+            let this = cx.weak_entity();
+            let again = move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |launch, cx| launch.start_again(cx));
+            };
+            return toast.action(t!("common.actions.retry"), again).show(cx);
+        }
+        toast
             .action(t!("navigation.gameSettings"), |_, cx| session::open(Route::GameSettings(Some("game-paths".into())), cx))
             .show(cx);
     }
@@ -229,6 +276,26 @@ impl Launch {
     }
 }
 
+/// The button while resources are built: how far it is, and a way to stop.
+fn building(job: &Job) -> SplitButton {
+    let progress = job.progress.clone().unwrap_or_default();
+    let phase = if progress.phase.is_empty() { t!(&job.title) } else { t!(&progress.phase) };
+    let label = if progress.total > 0 {
+        t!("desktop.bar.building", done = progress.done, total = progress.total)
+    } else {
+        t!("games.launch.launching")
+    };
+    let button = SplitButton::new("launch", label).icon(Lucide::Play).loading(true).disabled(true).tooltip(phase);
+    // Stopping the other one would only begin the build again for the start.
+    if !job.cancelable || job.kind != BUILD {
+        return button;
+    }
+    let id = job.id.clone();
+    button.action(t!("common.actions.cancel"), Lucide::X, move |_, _, _| {
+        jobs::cancel(&id);
+    })
+}
+
 impl Render for Launch {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let game: Option<GameInfo> = cx.session().read(cx).game().cloned();
@@ -251,6 +318,9 @@ impl Render for Launch {
         let starting = matches!(self.work, Some(Work::Starting(_)));
         let loaders = LaunchLoaders::new(&game);
         let request = main.request;
+        if let Some(job) = self.building.as_ref().filter(|_| starting) {
+            return building(job);
+        }
         let label = if starting { t!("games.launch.launching") } else { main.label };
         SplitButton::new("launch", label)
             .icon(Lucide::Play)

@@ -4,11 +4,16 @@
 
 mod clock;
 mod draw;
+mod export;
 mod full;
+mod inspect;
 mod load;
 mod model;
 mod portrait;
+mod sharpen;
 mod sounds;
+mod texture;
+mod tune;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -21,14 +26,18 @@ use qaqr_core::{
 };
 use qaqr_ui::{prelude::*, viewer::ViewerState};
 
-pub(crate) use clock::SharedClock;
+pub(crate) use clock::{Playing, SharedClock};
 pub use full::open_file;
 pub use sounds::stop_sounds;
 
 use load::Stage;
-pub(crate) use model::{Model, Prepared};
+pub(crate) use model::{Model, Phase, Prepared, Timing};
+pub(crate) use portrait::{Art, Figure, Portrait};
+pub(crate) use sharpen::{Order, Sharpener, find as find_enlarged};
+pub(crate) use texture::Sheet;
 
-/// Models and pictures one previewer keeps ready, the last ones it showed.
+/// Models and pictures one previewer keeps ready, the last ones it showed. Their textures keep to
+/// one budget for all previews, see [`budget`](qaqr_ui::gpu::textures::budget).
 const KEPT: usize = 4;
 
 /// No card shows less than this, however flat its content is.
@@ -95,6 +104,15 @@ pub struct Previewer {
     opening: Option<Task<()>>,
     /// Items made ready ahead of the user.
     ahead: Option<Task<()>>,
+    /// Looks for enlarged pictures of what is shown.
+    sharpening: Option<Task<()>>,
+    /// Draws the time while something moves. The model itself needs no view to be drawn.
+    ticking: Option<Task<()>>,
+    /// Reads the model again in another skin.
+    dressing: Option<Task<()>>,
+    ground: tune::Ground,
+    /// The list of slots lies over the picture.
+    inspecting: bool,
     sounds: sounds::Sounds,
     /// Shown over the whole window. The place it came from stays empty meanwhile.
     is_full: bool,
@@ -102,8 +120,7 @@ pub struct Previewer {
 
 impl Previewer {
     pub fn new(source: PreviewSource, options: PreviewOptions, cx: &mut Context<Self>) -> Self {
-        options.clock.join(cx.weak_entity());
-        let mut this = Self::empty(source, options);
+        let mut this = Self::empty(source, options, cx);
         this.open(cx);
         this
     }
@@ -115,13 +132,15 @@ impl Previewer {
         options: PreviewOptions,
         cx: &mut Context<Self>,
     ) -> Self {
-        options.clock.join(cx.weak_entity());
-        let mut this = Self::empty(source, options);
+        let mut this = Self::empty(source, options, cx);
         this.receive(Ok(listing), cx);
         this
     }
 
-    fn empty(source: PreviewSource, options: PreviewOptions) -> Self {
+    fn empty(source: PreviewSource, options: PreviewOptions, cx: &mut Context<Self>) -> Self {
+        options.clock.join(cx.weak_entity());
+        let view = cx.entity_id();
+        cx.on_release(move |_, cx| Sharpener::forget(view, cx)).detach();
         Self {
             source,
             options,
@@ -136,6 +155,11 @@ impl Previewer {
             failed: HashMap::new(),
             opening: None,
             ahead: None,
+            sharpening: None,
+            ticking: None,
+            dressing: None,
+            ground: tune::Ground::default(),
+            inspecting: false,
             sounds: sounds::Sounds::default(),
             is_full: false,
         }
@@ -192,6 +216,7 @@ impl Previewer {
         self.path = path;
         self.sounds.stop();
         self.show(cx);
+        self.sharpen(cx);
         cx.notify();
     }
 
@@ -202,6 +227,7 @@ impl Previewer {
     /// Everything stops: the page is gone or the window is hidden.
     pub fn suspend(&mut self, cx: &mut Context<Self>) {
         self.sounds.stop();
+        self.ticking = None;
         cx.notify();
     }
 
@@ -235,7 +261,10 @@ impl Previewer {
         let Shown::Item(item) = self.shown() else { return None };
         match &self.kept.iter().find(|kept| kept.item == item)?.stage {
             Stage::Text { .. } => None,
-            Stage::Model(model) => model.is_illustration().then_some(2048),
+            Stage::Model(model) => {
+                let side = |sheet: &Sheet| sheet.texture.size().0.max(sheet.texture.size().1);
+                model.is_illustration().then(|| model.sheets.iter().map(side).max().unwrap_or(2048).max(1536))
+            }
             stage => stage.size().map(|size| f32::from(size.width.max(size.height)) as u32),
         }
     }

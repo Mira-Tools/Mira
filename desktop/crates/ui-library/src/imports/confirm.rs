@@ -70,7 +70,7 @@ impl ImportSheet {
         let tokens = cx.tokens().clone();
         let flow = self.flow.read(cx);
         let Some(row) = flow.rows.get(index) else { return div().into_any_element() };
-        let together = flow.together;
+        let (together, by_content) = (flow.together, flow.by_content);
         let base = div().id("row").size_full().px(px(12.)).flex().items_center().gap(px(10.)).rounded(radius::CONTROL);
         if !row.is_ready() {
             let error = row.item.prepared.error.clone().unwrap_or_else(|| t!("common.errors.unknown"));
@@ -95,6 +95,8 @@ impl ImportSheet {
                 None => (managed.label, tokens.fg2),
             };
             Some(note(text, color).into_any_element())
+        } else if by_content {
+            None
         } else if row.item.mode == ImportMode::Integrated {
             Some(note(t!("characters.import.overwriteCurrentMods"), tokens.warning).into_any_element())
         } else if together {
@@ -125,6 +127,7 @@ impl ImportSheet {
         let name = SharedString::from(row.item.mod_name.clone());
         let source = row.item.display_path.clone();
         let taken = row.free_name.clone();
+        let left_out = row.item.prepared.remark.clone();
         let fixed = row.is_managed() || row.item.mode != ImportMode::Single;
         let faded = !row.item.selected;
         let field = self.naming.as_ref().filter(|naming| naming.row == index && !fixed).map(|naming| naming.text.clone());
@@ -165,6 +168,10 @@ impl ImportSheet {
                     Some(free) => {
                         label.child(line.text_color(tokens.warning).child(t!("desktop.import.nameTaken", name = free)))
                     }
+                    None if left_out.is_some() => {
+                        let remark = left_out.unwrap_or_default();
+                        label.child(line.id("remark").text_color(tokens.warning).child(remark.clone()).tooltip(tooltip(remark)))
+                    }
                     None if !editing && !source.is_empty() && source != name.as_ref() => {
                         label.child(line.text_color(tokens.fg3).child(source))
                     }
@@ -203,7 +210,7 @@ impl ImportSheet {
         let library = self.library.read(cx);
         let loaders = &library.loaders().loaders;
         let row = &self.flow.read(cx).rows[index];
-        if row.is_managed() || loaders.is_empty() {
+        if row.is_managed() || loaders.is_empty() || self.flow.read(cx).by_content {
             return None;
         }
         let auto = row.item.loader.is_empty();
@@ -269,6 +276,8 @@ impl ImportSheet {
             t!("characters.import.tryMultiple")
         };
         let names = row.item.prepared.multi_mods.iter().take(6).cloned().collect::<Vec<_>>();
+        let by_content = self.flow.read(cx).by_content;
+        let replaces = if by_content { String::new() } else { t!("characters.import.overwriteCurrentMods") };
         Menu::new().items(
             [
                 (ImportMode::Single, t!("desktop.import.oneMod"), String::new()),
@@ -276,7 +285,7 @@ impl ImportSheet {
                 (
                     ImportMode::Integrated,
                     t!("characters.import.integratedPackage"),
-                    t!("characters.import.overwriteCurrentMods"),
+                    replaces,
                 ),
             ]
             .map(|(mode, label, description)| {
@@ -416,6 +425,9 @@ impl ImportSheet {
     pub(super) fn target_bar(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let tokens = cx.tokens().clone();
         let flow = self.flow.read(cx);
+        if flow.by_content {
+            return None;
+        }
         let together = flow.together;
         let filed = flow.rows.iter().filter(|row| row.has_character() && row.is_ready()).count();
         if filed == 0 || (!together && filed < 2) {
@@ -452,7 +464,8 @@ impl ImportSheet {
 
     /// Those that will be filed under "other".
     pub(super) fn unmatched(&self, cx: &App) -> usize {
-        self.flow.read(cx).chosen_rows().filter(|row| row.is_unmatched()).count()
+        let flow = self.flow.read(cx);
+        if flow.by_content { 0 } else { flow.chosen_rows().filter(|row| row.is_unmatched()).count() }
     }
 }
 

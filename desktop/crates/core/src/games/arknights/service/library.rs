@@ -9,13 +9,11 @@ use regex::Regex;
 
 use super::{
     super::{
-        GAME, component,
-        deployment::{self, Deploy},
-        files, layout, migration,
+        GAME, component, files, layout, migration,
         names::{self, Names},
-        settings_migration, story_index, upkeep,
+        runtime, settings_migration, story_index, upkeep,
     },
-    BackupAction, LayoutBackup, LayoutRestored, LayoutStatus, Paths, Status, deploying,
+    BackupAction, LayoutBackup, LayoutRestored, LayoutStatus, Paths, Status,
     state::{self, Busy},
 };
 use crate::{
@@ -33,7 +31,6 @@ pub fn paths() -> Paths {
     let configured = |field: &str| Some(game.text(field)).filter(|text| !text.trim().is_empty()).map(paths::resolve);
     Paths {
         library: configured("modFolderPath").unwrap_or_else(|| root.join("Mods")),
-        destination: root.join("Resources"),
         bundle_root: root.join("PC-Bundles"),
         game: configured("gamePath"),
         root,
@@ -65,7 +62,7 @@ pub fn validate_library(library: &Path, game: Option<&Path>) -> Result<()> {
     let around = game.and_then(Path::parent).is_some_and(|folder| files::inside(folder, library));
     ensure!(!around, t!("arknights.errors.gameWrite"));
     let overlaps = |folder: &PathBuf| files::inside(library, folder) || files::inside(folder, library);
-    ensure!(![&places.destination, &places.bundle_root].into_iter().any(overlaps), t!("arknights.errors.overlap"));
+    ensure!(!overlaps(&places.bundle_root), t!("arknights.errors.overlap"));
     Ok(())
 }
 
@@ -89,8 +86,9 @@ pub fn initialize() {
         }
         Ok(())
     };
+    // Whoever reads the library next meets the same error and says it.
     if let Err(error) = prepare() {
-        deploying::failed(&error);
+        warn!("Arknights library: {error:#}");
     }
 }
 
@@ -142,7 +140,6 @@ fn convert_library(places: &Paths, job: &JobHandle) -> Result<()> {
     let result = migration::migrate(migration::Options {
         library: &places.library,
         root: &places.root,
-        destination: Some(&places.destination),
         names: &names,
         progress: &mut |done, total| {
             job.progress(JobProgress::phase("downloads.jobs.phases.layout").of(done as u64, total as u64));
@@ -155,19 +152,7 @@ fn convert_library(places: &Paths, job: &JobHandle) -> Result<()> {
     // Presets and other lists follow the new names. The library counts as brought over only
     // after that.
     settings_migration::convert(&result.packages, &places.root)?;
-    layout::mark(&places.library, None)?;
-    if !result.packages.is_empty() {
-        // Parts cut from a package are new to the deployment. What goes wrong here is said by the
-        // next one.
-        let deploy = || {
-            let plan = deployment::prepare(deploying::enabled_entries()?, None)?;
-            deployment::deploy(Deploy::new(&places.library, &places.destination, places.game.as_deref()), &plan)
-        };
-        if let Err(error) = deploy() {
-            job.log(error.to_string());
-        }
-    }
-    Ok(())
+    layout::mark(&places.library, None)
 }
 
 /// Waits until the library can be read. A migration that failed is tried again by whoever asks next.
@@ -187,20 +172,34 @@ pub fn ready() -> Result<()> {
 /// Takes over what was changed in Explorer since the library was last read. True when something
 /// was, so that an inventory read before is out of date.
 pub fn tend() -> bool {
+    tended(None)
+}
+
+/// [`tend`] with an inventory that was just read.
+pub fn tend_to(inventory: &directories::Inventory) -> bool {
+    let found = layout::Inventory {
+        characters: Vec::new(),
+        listings: inventory.listings.clone(),
+        containers: inventory.containers.clone(),
+    };
+    tended(Some(found))
+}
+
+fn tended(found: Option<layout::Inventory>) -> bool {
     static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    follow_explorer().unwrap_or_else(|error| {
+    follow_explorer(found).unwrap_or_else(|error| {
         warn!("Arknights library: {error:#}");
         false
     })
 }
 
-fn follow_explorer() -> Result<bool> {
+fn follow_explorer(found: Option<layout::Inventory>) -> Result<bool> {
     let library = paths().library;
     if state::is_busy() || !layout::is_current(&library) {
         return Ok(false);
     }
-    let found = layout::inventory(&library)?;
+    let found = found.map_or_else(|| layout::inventory(&library), Ok)?;
     if !upkeep::is_needed(&library, &found)? {
         return Ok(false);
     }
@@ -217,25 +216,21 @@ fn follow_explorer() -> Result<bool> {
     for failure in &changed.failed {
         warn!("Arknights library: {}: {}", failure.name, failure.error);
     }
-    // What went wrong is kept with the state of the deployment.
-    let _ = deploying::sync(deploying::Sync::default());
+    state::with(|state| state.known = None);
     Ok(true)
 }
 
 pub fn status() -> Status {
     let places = paths();
-    let (sync, filing, error) =
-        state::with(|state| (state.sync.clone(), state.bringing, state.bring_error.clone()));
+    let (filing, error) = state::with(|state| (state.bringing, state.bring_error.clone()));
     let filled = |text: String| Some(text).filter(|text| !text.is_empty());
     Status {
         layout: LayoutStatus { filing, error: filled(error), backup: layout_backup(&places) },
         component: component::state(),
-        sync,
         migration_error: filled(config::read(|config| config.text("arknightsMigrationError"))),
         game_path: places.game,
         root: places.root,
         library: places.library,
-        destination: places.destination,
         bundle_root: places.bundle_root,
     }
 }
@@ -255,7 +250,7 @@ pub fn change_layout_backup(action: BackupAction) -> Result<Option<LayoutRestore
             Ok(None)
         }
         BackupAction::Restore => {
-            ensure!(!component::is_running().unwrap_or(false), t!("arknights.errors.gameRunning"));
+            ensure!(!runtime::is_running(), t!("arknights.errors.gameRunning"));
             let restored = migration::restore(&places.library, &places.root)?;
             settings_migration::restore(&places.root)?;
             Ok(Some(restored))

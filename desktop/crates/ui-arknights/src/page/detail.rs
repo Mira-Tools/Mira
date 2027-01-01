@@ -6,15 +6,18 @@ use qaqr_core::{
     api::{
         arknights::ModName,
         arknights_preview::{
-            PreviewListing, PreviewSource, arknights_preview_open, arknights_preview_prioritize, arknights_preview_warm,
+            PreviewListing, PreviewSource, Voices, arknights_preview_open, arknights_preview_prioritize,
+            arknights_preview_warm, arknights_voices,
         },
         characters::AppearanceSection,
         mods::{self, ModList},
     },
-    games::arknights::view::{
-        listed::Tab,
-        parts::{self, OperatorSource, Part, Parts, VersionMod},
-        relations::portraits_elsewhere,
+    games::arknights::{
+        view::{
+            parts::{self, OperatorSource, Part, Parts, VersionMod},
+            relations::portraits_elsewhere,
+        },
+        voices,
     },
     task,
 };
@@ -36,6 +39,7 @@ use crate::{
 struct Operator {
     mods: Vec<Arc<VersionMod>>,
     sections: Vec<AppearanceSection>,
+    voices: Voices,
     has_mods: bool,
     listing: Option<Arc<PreviewListing>>,
     error: Option<SharedString>,
@@ -83,10 +87,7 @@ impl Detail {
         let list = cx.new(|cx| PartsList::new(target.clone(), links.clone(), compact.clone(), cx));
         cx.subscribe_in(&list, window, |this, _, event: &PartsEvent, window, cx| match event {
             PartsEvent::Open(open) => this.show(Some(open.clone()), false, cx),
-            PartsEvent::Back => {
-                let tab = if matches!(this.target, Target::Story(_)) { Tab::Story } else { Tab::Operators };
-                (this.links.open.clone())(Target::Tab(tab), None, window, cx);
-            }
+            PartsEvent::Back => (this.links.back.clone())(window, cx),
         })
         .detach();
         let siblings = match &target {
@@ -169,11 +170,23 @@ impl Detail {
                 cx.background_executor().timer(Duration::from_millis(40)).await;
             }
             let character = name.to_string();
-            let found = task::attempt(move || mods::get_mods(&character)).await;
+            let found = task::attempt(move || {
+                let found = mods::get_mods(&character)?;
+                let speaks = |entry: &&mods::Mod| {
+                    entry.scope.iter().flat_map(|scope| &scope.bundles).any(|part| voices::split(&part.bundle).is_some())
+                };
+                let own: Vec<_> = found.mods.iter().filter(speaks).map(|entry| ModName::new(&character, &entry.name)).collect();
+                let voices = arknights_voices(&own);
+                Ok((found, voices))
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.operator.reading = None;
                 match found {
-                    Ok(found) => this.receive_mods(&name, found),
+                    Ok((found, voices)) => {
+                        this.operator.voices = voices;
+                        this.receive_mods(&name, found);
+                    }
                     Err(error) => {
                         log::warn!("Mods of {name}: {error:#}");
                         this.operator.error = Some(error.to_string().into());
@@ -190,7 +203,8 @@ impl Detail {
         let own = found.mods.into_iter().map(|entry| {
             let name = ModName::new(character, entry.name);
             let version = VersionMod::new(name, entry.display_name, entry.enabled, entry.scope.unwrap_or_default());
-            Arc::new(VersionMod { package_name: entry.package_name, issue: entry.import_issue, ..version })
+            let voice_folders = self.operator.voices.chosen.get(&version.name).cloned();
+            Arc::new(VersionMod { package_name: entry.package_name, issue: entry.import_issue, voice_folders, ..version })
         });
         self.operator.mods = own.collect();
     }
@@ -218,6 +232,7 @@ impl Detail {
             story: if let Target::Story(id) = &self.target { Some(id.clone()) } else { None },
             listing: self.operator.listing.clone(),
             catalogue: Some(library.directory().book.catalogue.clone()),
+            voices: self.operator.voices.languages.clone(),
         }
     }
 
@@ -225,7 +240,7 @@ impl Detail {
         let library = self.library.read(cx);
         let directory = library.directory();
         match &self.target {
-            Target::Tab(tab) => tab.name().into(),
+            Target::Tab(_) | Target::Versions(_) | Target::Place(_) => SharedString::default(),
             Target::Operator(name) => {
                 library.operator(name).map_or_else(|| name.clone(), |operator| operator.title.clone().into())
             }
@@ -263,6 +278,7 @@ impl Detail {
                         mods: &mods,
                         sections: &self.operator.sections,
                         names: Some(directory.names()),
+                        voices: Some(&self.operator.voices.languages),
                     })
                 }
             }
@@ -273,7 +289,7 @@ impl Detail {
                     .map(|story| parts::of_story(story, &directory.book, &directory.operators))
                     .unwrap_or_default()
             }
-            Target::Item(_) | Target::Tab(_) => Parts::default(),
+            _ => Parts::default(),
         };
         let (scope, title) = (self.scope(cx), self.title(cx));
         self.parts = Rc::new(parts);
@@ -528,14 +544,7 @@ impl Detail {
             .child(IconButton::new("back", Lucide::ArrowLeft, t!("overlay.library.back")).size(px(36.)).on_click(
                 cx.listener(|this, _, window, cx| {
                     if !this.close_part(cx) {
-                        let tab = match &this.target {
-                            Target::Item(id) => {
-                                this.library.read(cx).directory().item(id).map(|item| item.tab).unwrap_or_default()
-                            }
-                            Target::Story(_) => Tab::Story,
-                            _ => Tab::Operators,
-                        };
-                        (this.links.open.clone())(Target::Tab(tab), None, window, cx);
+                        (this.links.back.clone())(window, cx);
                     }
                 }),
             ))

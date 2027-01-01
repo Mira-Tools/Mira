@@ -38,6 +38,14 @@ pub struct BuildState {
     pub bundle_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_count: Option<usize>,
+    /// How many of the bundles the build made itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_count: Option<usize>,
+    /// How long one of them took, in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_time: Option<u64>,
+    /// How far enlarging the pictures had come, see [`super::enhance::revision`].
+    pub enhanced: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_mods: Option<Vec<SkippedMod>>,
     /// The folder is being built in: its bundles may be taken over, but it is no build to launch.
@@ -57,6 +65,8 @@ pub struct Target {
     pub partial_bindings: bool,
     /// A changed distribution hash can still use an identical installed file.
     pub matching_bundle_files: bool,
+    /// Never a reason to build before a start: enlarged pictures are taken in while no game runs.
+    pub enhanced: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,11 +91,15 @@ pub fn build_generation(manifest: &Value) -> String {
 /// those it was installed with, so the originals a build was made from can all still be there,
 /// unchanged, while the game no longer loads them. A build that left Mods out is tried again only
 /// then, or when the tools can take more of them: trying on every launch made each one a build.
+/// Damaged files of the game are the exception. Repairing them changes neither version nor lists.
 pub fn evaluate(state: Option<&BuildState>, target: &Target) -> Verdict {
     static V3: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^incremental-bundle-build-v3(?:\+stock)?$").expect("a valid pattern"));
     static V4: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^incremental-bundle-build-v[4-8](?:\+stock)?(?:\+[0-9a-f]{16})?$").expect("a valid pattern")
+    });
+    static V9: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^incremental-bundle-build-v9(?:\+stock)?(?:\+[0-9a-f]{16})?$").expect("a valid pattern")
     });
     let Some(state) = state else { return Verdict::default() };
     let previous = match state.schema_version {
@@ -100,7 +114,10 @@ pub fn evaluate(state: Option<&BuildState>, target: &Target) -> Verdict {
     let reusable = same
         || (previous == SCHEMA_2_GENERATION && next == V2)
         || ((V3.is_match(next) || V4.is_match(next)) && (previous == V2 || V3.is_match(previous)))
-        || (V4.is_match(next) && V4.is_match(previous));
+        || (V4.is_match(next) && V4.is_match(previous))
+        // v9 stores textures in another way, so nothing from before it is kept.
+        || (V9.is_match(next) && V9.is_match(previous));
+    let repairable = state.skipped_mods.iter().flatten().any(|skipped| !skipped.is_left_out());
     let complete = state.skipped_mods.as_ref().is_none_or(Vec::is_empty);
     let same_bindings = state.partial_bindings == target.partial_bindings
         && state.matching_bundle_files == target.matching_bundle_files;
@@ -109,6 +126,7 @@ pub fn evaluate(state: Option<&BuildState>, target: &Target) -> Verdict {
         && (complete || (!target.game_version.is_empty() && same_bindings));
     let unchanged = same
         && settled
+        && !repairable
         && state.game_path == target.game_path
         && state.resource_fingerprint.as_deref() == Some(&target.resource_fingerprint);
     Verdict { reusable, unchanged }
@@ -127,6 +145,9 @@ pub fn record(target: &Target, bundles: usize, resources: usize, skipped: Vec<Sk
         matching_bundle_files: target.matching_bundle_files,
         bundle_count: Some(bundles),
         resource_count: Some(resources),
+        built_count: None,
+        bundle_time: None,
+        enhanced: target.enhanced,
         skipped_mods: Some(skipped),
         building: false,
     }
@@ -216,10 +237,12 @@ mod tests {
             (version(5), plus(stock(7), "+0123456789abcdef")),
             // v8 checks Spine overrides per bundle. Keep unrelated cached bundles.
             (plus(stock(7), "+0123456789abcdef"), plus(stock(8), "+0123456789abcdef")),
+            (plus(stock(9), "+0123456789abcdef"), version(9)),
         ] {
             assert_eq!(verdict(&record(&from, 0, 0, Vec::new()), &to), (true, false));
         }
         assert_eq!(verdict(&record(&version(4), 0, 0, Vec::new()), &version(3)), (false, false));
+        assert_eq!(verdict(&record(&version(8), 0, 0, Vec::new()), &version(9)), (false, false));
     }
 
     #[test]
@@ -247,6 +270,11 @@ mod tests {
         assert_eq!(verdict(&state, &game("26-11-22")), (true, true));
         assert_eq!(verdict(&state, &game("26-12-05")), (true, false));
         assert_eq!(verdict(&record(&game(""), 1, 1, skipped()), &game("")), (true, false));
+        // The player may have repaired the game, which its version does not tell.
+        let details = json!({ "code": "gameFileDamaged", "bundle": "chararts/a.ab" });
+        let damaged = SkippedMod { r#mod: "a".into(), details: Map::deserialize(details).unwrap() };
+        let state = record(&game("26-11-22"), 1, 1, vec![damaged]);
+        assert_eq!(verdict(&state, &game("26-11-22")), (true, false));
         assert_eq!(verdict(&BuildState { game_version: None, ..state.clone() }, &game("26-11-22")), (true, false));
         let partial = Target { partial_bindings: true, ..game("26-11-22") };
         assert_eq!(verdict(&state, &partial), (true, false));
@@ -272,7 +300,7 @@ mod tests {
         assert_eq!(verdict(&state, &version(1)), (true, false));
         assert_eq!(
             js::stringify(&state),
-            r#"{"schemaVersion":3,"buildGeneration":"incremental-bundle-build-v1","gamePath":"D:\\Games\\Arknights\\Arknights.exe","building":true}"#
+            r#"{"schemaVersion":3,"buildGeneration":"incremental-bundle-build-v1","gamePath":"D:\\Games\\Arknights\\Arknights.exe","enhanced":0,"building":true}"#
         );
     }
 

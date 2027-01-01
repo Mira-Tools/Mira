@@ -6,6 +6,7 @@
 
 pub mod mesh;
 pub mod sprites;
+pub mod textures;
 pub mod versus;
 
 use anyhow::{Context, Result};

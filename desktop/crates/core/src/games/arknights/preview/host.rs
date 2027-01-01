@@ -26,7 +26,7 @@ impl Host for Manager {
         Folders { root, library, game }
     }
     fn is_supported(&self) -> bool {
-        library::supports_capability("preview-serve-v1")
+        library::supports_capability("preview-raw-models-v1")
     }
     fn mod_folder(&self, character_name: &str, mod_name: &str) -> Result<PathBuf> {
         library::resolve_mod(character_name, mod_name)
@@ -42,6 +42,9 @@ impl Host for Manager {
     }
     fn ask(&self, request: Value, priority: Priority) -> Result<Value> {
         preview_worker::request(request, priority)
+    }
+    fn is_warm(&self) -> bool {
+        preview_worker::is_running()
     }
     fn enabled_mods(&self, bundles: &HashSet<String>) -> Result<Vec<EnabledMod>> {
         enabled_mods(bundles)
@@ -60,18 +63,19 @@ impl Host for Manager {
     }
 }
 
-/// The enabled Mods that replace something in these bundles, by the bindings deployments use.
+/// The enabled Mods that replace something in these bundles, by the bindings builds use.
 pub fn enabled_mods(bundles: &HashSet<String>) -> Result<Vec<EnabledMod>> {
-    let reports = library::last_reports();
+    let known = library::known_supplies();
     let entries = library::enabled_entries()?;
-    let found = entries.into_iter().filter(|entry| appearance::may_hold(&entry.path, bundles)).filter_map(|entry| {
-        let mut parts = match reports.get(&entry.path) {
-            Some(report) => {
-                let names: Vec<_> = report.identities.iter().map(|own| files::extension(&files::file_name(&own.path))).collect();
-                let resources: Vec<_> = report
-                    .identities
+    let held: HashSet<String> = bundles.iter().flat_map(|bundle| voices::in_any_language(bundle)).collect();
+    let found = entries.into_iter().filter(|entry| appearance::may_hold(&entry.path, &held)).filter_map(|entry| {
+        let mut parts = match known.get(&entry.path) {
+            Some(supply) => {
+                let extensions: Vec<_> = supply.resources.iter().map(|own| files::extension(&own.file)).collect();
+                let resources: Vec<_> = supply
+                    .resources
                     .iter()
-                    .zip(&names)
+                    .zip(&extensions)
                     .map(|(own, extension)| Loadable {
                         bundle: &own.bundle,
                         target: &own.target,

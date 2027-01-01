@@ -14,6 +14,7 @@ mod progress;
 mod result;
 mod sheet;
 mod source;
+mod watch;
 
 use std::path::PathBuf;
 
@@ -23,6 +24,7 @@ use qaqr_ui::{file_drop::DropPlan, prelude::*};
 use crate::library::{LibraryExt as _, LoadState};
 pub use flow::{FlowEvent, ImportFlow, Phase, Section};
 use sheet::ImportSheet;
+pub use watch::offer_downloads;
 
 /// What is known about an import before it begins.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

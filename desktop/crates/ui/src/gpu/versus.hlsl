@@ -1,4 +1,4 @@
-// Two drawings of one thing: side by side, mixed, divided by a line, or only where they differ.
+// Drawings of one thing: side by side, each in a pass of its own, or two of them mixed, divided by a line, or only where they differ.
 // Both textures are premultiplied and as large as the area one side has.
 
 cbuffer View : register(b0)
@@ -29,14 +29,6 @@ Varying vertex(uint id : SV_VertexID)
 float4 pixel(Varying input) : SV_Target
 {
     float2 at = input.position.xy - area.xy;
-    bool right = false;
-    if (mode == 0)
-    {
-        float half_width = area.z * 0.5;
-        right = at.x >= half_width;
-        if (right)
-            at.x -= half_width;
-    }
     int3 texel = int3(at, 0);
     float4 a = first.Load(texel), b = second.Load(texel);
     if (mode == 3)
@@ -50,7 +42,7 @@ float4 pixel(Varying input) : SV_Target
         float3 heat = lerp(float3(1, 0.12, 0.31), float3(1, 0.90, 0.27), smoothstep(0.36, 1, value));
         return float4(lerp(base, heat, smoothstep(0, 0.4, value)), 1);
     }
-    float share = mode == 0 ? (right ? 1 : 0) : mode == 1 ? amount : (at.x < area.z * amount ? 0 : 1);
+    float share = mode == 0 ? 0 : mode == 1 ? amount : (at.x < area.z * amount ? 0 : 1);
     float4 color = lerp(a, b, share);
     float2 grid = floor(input.position.xy / cell);
     float3 ground = paper.rgb + fmod(grid.x + grid.y, 2) * 0.027;

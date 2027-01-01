@@ -1,13 +1,13 @@
-//! The loader of Arknights: its files, the resources it takes from the enabled Mods, and the backup of the folders as
-//! they were before they were arranged by part.
+//! The loader of Arknights: its files, and the backup of the folders as they were before they were arranged by part.
 
 use qaqr_core::{
     api::arknights::{self as api, BackupAction, LayoutBackup, Status as Loader},
     error::Result,
     task,
 };
-use qaqr_ui::prelude::*;
+use qaqr_ui::{prelude::*, session::LibraryTarget};
 
+use super::watch::WatchRow;
 use crate::{
     games::{open_path, placeholder_rows, source_button},
     registry::groups,
@@ -19,6 +19,7 @@ const SOURCE: &str = "https://github.com/Mira-Tools/Arknights-Mod-Tools";
 /// The part of the loader's overview that only Arknights has.
 pub struct LoaderFiles {
     status: Entity<Status<Loader>>,
+    watch: Entity<WatchRow>,
     acting: Acting,
 }
 
@@ -37,12 +38,14 @@ fn size(bytes: u64) -> String {
 
 impl LoaderFiles {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { status: Status::new(&[], || Ok(api::arknights_status()), window, cx), acting: Acting::default() }
+        let watch = cx.new(|cx| WatchRow::new(window, cx));
+        Self { status: Status::new(&[], || Ok(api::arknights_status()), window, cx), watch, acting: Acting::default() }
     }
 
     pub fn show(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.acting.clear();
         self.status.update(cx, |status, cx| status.show(shown, cx));
+        self.watch.update(cx, |row, cx| row.show(shown, cx));
     }
 
     /// Runs an action, says what it answers and reads the state again. The answer may need attention.
@@ -66,15 +69,6 @@ impl LoaderFiles {
             Ok(result.notice.map_or((Tone::Success, done), |notice| (Tone::Warning, notice)))
         };
         self.change("prepare", work, cx);
-    }
-
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let work = || {
-            let result = api::arknights_sync()?;
-            let done = t!("arknights.settings.synced", modCount = result.mod_count, fileCount = result.file_count);
-            Ok((Tone::Success, done))
-        };
-        self.change("sync", work, cx);
     }
 
     fn backup(&mut self, action: BackupAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -101,16 +95,26 @@ impl LoaderFiles {
         SettingRow::new("backup", t!("arknights.layout.backup"))
             .description(t!("arknights.layout.backupHint", size = size(backup.bytes), count = backup.packages))
             .control(
-                Button::new("restore", t!("arknights.layout.restore")).disabled(busy).on_click(
-                    cx.listener(|part, _, window, cx| part.backup(BackupAction::Restore, window, cx)),
-                ),
+                Button::new("restore", t!("arknights.layout.restore"))
+                    .disabled(busy)
+                    .on_click(cx.listener(|part, _, window, cx| part.backup(BackupAction::Restore, window, cx))),
             )
             .control(
-                Button::new("remove", t!("arknights.layout.remove")).danger().disabled(busy).on_click(
-                    cx.listener(|part, _, window, cx| part.backup(BackupAction::Remove, window, cx)),
-                ),
+                Button::new("remove", t!("arknights.layout.remove"))
+                    .danger()
+                    .disabled(busy)
+                    .on_click(cx.listener(|part, _, window, cx| part.backup(BackupAction::Remove, window, cx))),
             )
     }
+}
+
+/// The page that says what all of it takes is in the library.
+fn storage_row() -> SettingRow {
+    let target = LibraryTarget { resource: Some("place:storage".into()), ..Default::default() };
+    SettingRow::new("storage", t!("desktop.ark.storage.title")).control(
+        Button::new("open-storage", t!("common.actions.open"))
+            .on_click(move |_, _, cx| session::open(Route::Library(target.clone()), cx)),
+    )
 }
 
 impl Render for LoaderFiles {
@@ -123,14 +127,15 @@ impl Render for LoaderFiles {
         let busy = self.acting.is_busy();
         let migration = loader.migration_error.clone();
         let migration = migration.map(|error| t!("settings.mi.legacyMigrationDeferred", error = error));
-        let sync = loader.sync.as_ref().and_then(|sync| sync.error.clone());
-        let sync = sync.map(|error| t!("arknights.syncFailed", error = error));
         let broken = loader.component.component_error.clone();
         let incomplete = !loader.component.worker_ready;
         let program = Some(loader.component.loader.as_path()).filter(|_| loader.component.loader_ready);
         let folder = program.and_then(|file| file.parent()).map(|folder| folder.to_path_buf());
-        let destination = loader.destination.clone();
-        let hint = [Some(t!("arknights.settings.loaderHint").to_string()), loader.component.version.clone(), loader.component.build.clone()];
+        let hint = [
+            Some(t!("arknights.settings.loaderHint").to_string()),
+            loader.component.version.clone(),
+            loader.component.build.clone(),
+        ];
         let hint = hint.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let mut row = PathRow::new("loader", t!("arknights.settings.loader"), program)
             .description(hint)
@@ -146,24 +151,12 @@ impl Render for LoaderFiles {
         }
         let files = SettingGroup::new("")
             .child(row)
-            .child(
-                PathRow::new("destination", t!("arknights.settings.destination"), Some(loader.destination.as_path()))
-                    .description(t!("arknights.settings.destinationHint"))
-                    .on_open(move |_, cx| open_path(&destination, cx))
-                    .action(
-                        Button::new("sync", t!("arknights.settings.sync"))
-                            .loading(self.acting.is("sync"))
-                            .disabled(busy)
-                            .on_click(cx.listener(|part, _, _, cx| part.sync(cx))),
-                    ),
-            )
-            .children(loader.layout.backup.as_ref().map(|backup| self.backup_row(backup, cx)));
+            .child(self.watch.clone())
+            .children(loader.layout.backup.as_ref().map(|backup| self.backup_row(backup, cx)))
+            .child(storage_row());
         part.children(broken.map(|error| Notice::new(Tone::Danger, error)))
-            .children(sync.map(|error| Notice::new(Tone::Danger, error)))
             .children(migration.map(|text| Notice::new(Tone::Warning, text)))
-            .when(incomplete, |part| {
-                part.child(Notice::new(Tone::Warning, t!("arknights.settings.workerMissing")))
-            })
+            .when(incomplete, |part| part.child(Notice::new(Tone::Warning, t!("arknights.settings.workerMissing"))))
             .child(files)
     }
 }

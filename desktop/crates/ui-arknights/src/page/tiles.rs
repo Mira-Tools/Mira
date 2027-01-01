@@ -6,6 +6,7 @@ use qaqr_ui::{label::tooltip, prelude::*};
 use crate::thumb::{Subject, Thumb, part_icon};
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type BuildMenu = Box<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// The text below a picture: a name, or a name with what there is below it.
 pub(super) const CAPTION: Pixels = px(28.);
@@ -24,7 +25,9 @@ pub(super) struct Tile {
     /// Mods in use, and all of them.
     counts: (usize, usize),
     current: bool,
+    pinned: bool,
     on_click: Option<Click>,
+    menu: Option<BuildMenu>,
 }
 
 impl Tile {
@@ -43,7 +46,9 @@ impl Tile {
             caption: LONG_CAPTION,
             counts: (story.enabled, story.mods.len()),
             current: false,
+            pinned: false,
             on_click: None,
+            menu: None,
         }
     }
 
@@ -60,12 +65,25 @@ impl Tile {
             caption: CAPTION,
             counts: (item.enabled, item.mods.len()),
             current: false,
+            pinned: false,
             on_click: None,
+            menu: None,
         }
     }
 
     pub fn current(mut self, current: bool) -> Self {
         self.current = current;
+        self
+    }
+
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = pinned;
+        self
+    }
+
+    /// What a click with the right button offers.
+    pub fn menu(mut self, build: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
+        self.menu = Some(Box::new(build));
         self
     }
 
@@ -120,7 +138,14 @@ impl RenderOnce for Tile {
                             .border_2()
                             .border_color(if self.current { tokens.accent } else { tokens.line })
                             .group_hover(group, |style| style.border_color(tokens.accent.opacity(0.7))),
-                    ),
+                    )
+                    .when(self.pinned, |place| {
+                        place.child(
+                            div().absolute().top(px(8.)).left(px(8.)).child(
+                                Badge::mark(Lucide::Pin, t!("desktop.ark.versions.pinned")).on_image(),
+                            ),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -149,6 +174,7 @@ impl RenderOnce for Tile {
                     }),
             )
             .when_some(self.on_click, |tile, handler| tile.on_click(handler))
+            .when_some(self.menu, |tile, menu| tile.context_menu(menu))
     }
 }
 
@@ -182,7 +208,9 @@ impl RenderOnce for Line {
             .tooltip(tooltip(tile.hint))
             .child(icon(tile.empty, px(16.), tokens.fg3))
             .child(div().flex_1().min_w_0().truncate().child(tile.title))
+            .when(tile.pinned, |line| line.child(icon(Lucide::Pin, px(13.), tokens.fg3)))
             .children(mod_counts(tile.counts, &tokens))
             .when_some(tile.on_click, |line, handler| line.on_click(handler))
+            .when_some(tile.menu, |line, menu| line.context_menu(menu))
     }
 }

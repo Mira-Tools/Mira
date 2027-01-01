@@ -2,7 +2,11 @@
 
 pub mod appearance;
 pub mod arknights;
+pub mod arknights_library;
 pub mod arknights_preview;
+pub mod arknights_sets;
+pub mod arknights_storage;
+pub mod arknights_transfer;
 pub mod characters;
 pub mod desktop;
 pub mod developer;

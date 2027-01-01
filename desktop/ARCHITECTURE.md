@@ -90,6 +90,35 @@ Mira keeps imported BEM packages under `data/BetterEndfield/Mods` using the usua
 
 With EFMR or EFMI enabled, the existing launcher loads the Better Endfield Next Host from its installation. With the primary loader off, Better Endfield Next starts the game and EFF can wait for it. An existing `xinput1_4.dll` blocks this integration because it can load another Host independently of the switch.
 
+## Arknights resources
+
+The code is in `core/games/arknights`. `plan.rs` reads the enabled Mods: every file with what it replaces, and a digest per bundle of names, sizes and times. The tools get that list and read the files of the library themselves. A Mod that cannot be read stands in `Plan::refused`; the tools list the ones they cannot use. `problems.rs` joins both with what imports left open. None of them keeps the others from being built.
+
+`service/building.rs` builds the library before a start, in place, and only what changed. Beside the build, `enabled-bundles.json` records what each bundle was made of. While the game runs, `reload.rs` compares that record, and what patches changed since, with the plan. The difference becomes one patch in a folder named by its content, so a state that was there before needs no work. More than 100 bundles wait for the next start.
+
+`service/switching.rs` renames folders in one go and tells the pages at once. `service/live.rs` collects the requests that come while a patch is made and hands them over together. When the game does not take it, the folders go back and the pages are told again. `service/variants.rs` makes the patches for the other versions of an open part ahead.
+
+`enhance.rs` is the only owner of the graphics card. It enlarges what the user looks at first, then the pages of the Mods in use, and pauses while a game runs. Builds never wait for it. Finished pages are taken in by a build of their own while no game runs; a switch stops that build, a start waits for its end.
+
+`runtime.rs` talks to the runtime in the game over its pipe. `preview_worker.rs` keeps the tools running, one process each for previews, the game's originals, imports and comparisons, patches, and the enlarger.
+
+`service/real_tools.rs` is an ignored test that runs the service with the real tools on the installed game, which is only read.
+
+## The Arknights library
+
+A version is a folder, and its name is what everything else about it is kept under. `settings_migration.rs` follows renames in the database, presets, rotation pools, keys and the history.
+
+- `service/switching.rs` is the only place that switches. `sets.rs` gives the pages one call for a mixed set of versions to use and to release, and `history.rs` records what each call changed: the last 20 steps with the way back, and what was in use on the first switch of each of 14 days.
+- `facts.rs` reads what is known about all versions at once (tags, notes, times, sizes, import) for the list of versions. `view/versions.rs` filters and orders it. The search knows `-word` and `标签:`, `作者:`, `来源:`, `备注:`, `导入:`, `是:`.
+- `import_log.rs` gives every import an id, which its versions keep. Packages that are imported together share one while an `import_log::begin` scope is held.
+- `storage.rs` measures the derived folders. The database is only compacted when the user asks for it.
+- `covers.rs` keeps drawn covers as WebP and converts older ones in small steps while no game runs.
+- `identity.rs` names versions for other devices: by the SHA-1 of the bundle they came from and the exchange key of the part. `preset_exchange.rs`, `transfer/` and `export.rs` use the same names, and AMR knows them too.
+- `transfer/` speaks to AMR on a phone in the local network, only while its page is open. The code of the phone travels in a header, never in an address.
+- `export.rs` writes archives for the computer (`pack.json`, loose files with their bindings) or for the phone (the original bundles). `pack.rs` reads the first kind. Names and paths of such a list are not trusted.
+- `live_edit.rs` follows a folder with an exported part. The first save becomes a version, later ones update it and go to the running game.
+- `rotation.rs` turns the versions of a part, `hotkeys.rs` binds keys to presets, the next version and the next turn.
+
 ## SPF of Silver Palace
 
 `api/spf.rs` is all of SPF for the pages. Settings are SPF's own files in `data/SPF`: `spf.ini`, and `view.ini`, `motion.ini`, `media.ini` and `inspect.ini` for its features. `games/pak/spf/settings.rs` has one table of the entries. They can be changed with and without the game, a file gets only what was set, and comments and unknown entries stay. After a change a running game is asked to read the files again (`settings` on the control pipe) and what it says about them is shown. SPF refuses a whole feature file for one wrong line, so nothing it would refuse is written. SPF speaks English on the pipe; `games/pak/spf/said.rs` has the words of this program for its sentences about movements and settings. The errors of a manifest stay as they are, they are for its author.
@@ -117,6 +146,16 @@ Some scripts draw native parts using only an index buffer hash and count. An ins
 ```
 
 Each key pairs a lowercase eight-digit IB hash with its decimal index count. Its folder can supply `index.ib` (u32 triangles), `position.buf` (three f32 values, Z up), `uv.buf` (two f32 values), a colour map (`diffuse.dds`, `diffuse.png`, `face.dds`, `iris.dds` or `hair.dds`) and optionally `normal.dds`. Only native draws take a replacement mesh. Re-exported components can take a missing colour map. The optional `shadows` list suppresses untextured hair and eyelid shadow geometry that would otherwise draw opaque. Use part names that identify approximate geometry. Keep local references out of source control and releases.
+
+## Arknights previews
+
+`core/src/games/arknights/preview` answers what a source holds and where the files of an item are. A Mod that is made of whole models and pictures is read where it lies, without the tools (`loose.rs`). Bundles, the game itself and Mods with only some pages of a model go through the resident `ArknightsTools --serve`, which hands over skeletons, atlases and textures as they are stored.
+
+`view/spine` reads `.skel` and JSON skeletons of Spine 3.8 and atlases, poses them as the game's runtime does, and mixes animations. Files of Mods are not to be trusted: a reader checks every count against what is left of the file, and whatever it accepts can be posed and drawn. `raster.rs` draws without a graphics card, for lists, covers and exports.
+
+On the screen a canvas (`ui/src/gpu/sprites.rs`) draws pictures and models alike. A model that plays has a `Motion`: the window presents the same scene with every frame of the display and the canvas asks for its next moment, without any view being drawn. Only the time below a model is drawn again, 25 times a second. Textures (`gpu/textures.rs`) are read and copied to the card on workers, are shared by all previews and keep to one budget of up to 512 MB. Nothing of them stays in the program's memory.
+
+Pictures are shown plain at once. How the game shows them enlarged is looked up afterwards in the texture store (`preview/enlarged.rs`), whose BC7 textures go to the card as they are. What is missing is ordered from the enlarging service, one preview at a time.
 
 ## Packaging and installing
 

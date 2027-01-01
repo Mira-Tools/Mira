@@ -1,18 +1,22 @@
-//! Spine 3.8 skeletons as the tools export them: Spine JSON and a described atlas.
+//! Spine 3.8 skeletons with every name looked up, ready to be posed.
 //!
-//! Numbers are kept as the JSON has them and rounded to single precision where Spine's own
+//! Numbers are kept as the file has them and rounded to single precision where Spine's own
 //! runtime works in it. A difference of one unit in the last place on a mirrored axis can turn
 //! a limb the other way round.
 
 use std::{
     collections::{HashMap, HashSet},
-    fmt,
     sync::Arc,
 };
 
 use indexmap::IndexMap;
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 
+pub(super) use super::file::Inherit;
+pub use super::file::Blend;
+use super::{
+    atlas::{AtlasFile, RegionFile},
+    file::*,
+};
 use crate::{games::arknights::preview::Role, prelude::*};
 
 /// Rounds to single precision.
@@ -32,55 +36,6 @@ pub(super) fn sin_degrees(degrees: f64) -> f64 {
     single(single(single(degrees) * DEGREE).sin())
 }
 
-/// `model.json`.
-#[derive(Deserialize)]
-pub(super) struct ModelFile {
-    pub skeleton: SkeletonFile,
-    #[serde(default)]
-    pub role: Option<Role>,
-    pub atlas: AtlasFile,
-    /// What the game's camera shows of a moving illustration: left, bottom, right, top.
-    #[serde(default)]
-    pub view: Option<Vec<f64>>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct AtlasFile {
-    pub pages: Vec<PageFile>,
-    #[serde(default)]
-    pub regions: Vec<RegionFile>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct PageFile {
-    pub image: String,
-    /// The size regions are measured in. The picture itself may be larger.
-    #[serde(default)]
-    pub width: f64,
-    #[serde(default)]
-    pub height: f64,
-    /// The colours are not multiplied with their coverage yet.
-    #[serde(default)]
-    pub straight: bool,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct RegionFile {
-    pub name: String,
-    pub page: usize,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub original_width: f64,
-    pub original_height: f64,
-    pub offset_x: f64,
-    pub offset_y: f64,
-    #[serde(default)]
-    pub rotate: Turn,
-}
-
 /// How a packer turned a region, counter-clockwise.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Turn {
@@ -97,24 +52,13 @@ impl Turn {
     }
 }
 
-impl<'de> Deserialize<'de> for Turn {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        Ok(match Value::deserialize(deserializer)?.as_f64() {
-            Some(90.) => Self::Quarter,
-            Some(180.) => Self::Half,
-            Some(270.) => Self::ThreeQuarters,
-            _ => Self::None,
-        })
-    }
-}
-
 /// A region with the size of its page.
 #[derive(Clone)]
 struct Region {
     file: RegionFile,
     page_width: f64,
     page_height: f64,
-    /// Where samples may be taken, for figures whose sheets are packed tightly.
+    /// What may be seen of the page, for figures whose sheets are packed tightly.
     bounds: [f32; 4],
 }
 
@@ -126,7 +70,7 @@ struct Atlas {
 }
 
 impl Atlas {
-    /// `sizes` are those of the pictures.
+    /// `sizes` are those of the pictures, for pages whose atlas does not say one.
     fn new(file: AtlasFile, sizes: &[(u32, u32)], role: Option<Role>) -> Self {
         let mut regions = HashMap::new();
         for region in file.regions {
@@ -135,15 +79,14 @@ impl Atlas {
             let page_width = if page.width > 0. { page.width } else { image_width };
             let page_height = if page.height > 0. { page.height } else { image_height };
             let mut bounds = UNBOUNDED;
-            if role.is_some_and(Role::is_chibi) && region.width > 0. && region.height > 0. && image_width > 0. {
+            if role.is_some_and(Role::is_chibi) && region.width > 0. && region.height > 0. {
                 let turned = region.rotate.is_sideways();
-                let width = if turned { region.height } else { region.width } / page_width;
-                let height = if turned { region.width } else { region.height } / page_height;
-                let (x, y) = (region.x / page_width, region.y / page_height);
-                let (dx, dy) = (width.min(1. / image_width) / 2., height.min(1. / image_height) / 2.);
-                bounds = [x + dx, y + dy, x + width - dx, y + height - dy].map(|value| value as f32);
+                let (width, height) = if turned { (region.height, region.width) } else { (region.width, region.height) };
+                let (right, bottom) = (region.x + width, region.y + height);
+                bounds = [region.x / page_width, region.y / page_height, right / page_width, bottom / page_height].map(|value| value as f32);
             }
-            regions.insert(region.name.clone(), Region { file: region, page_width, page_height, bounds });
+            // Of regions with the same name Spine takes the first.
+            regions.entry(region.name.clone()).or_insert(Region { file: region, page_width, page_height, bounds });
         }
         Self { regions }
     }
@@ -153,355 +96,6 @@ impl Atlas {
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub(super) struct SkeletonFile {
-    bones: Vec<BoneFile>,
-    slots: Vec<SlotFile>,
-    ik: Vec<IkFile>,
-    transform: Vec<TransformFile>,
-    path: Vec<PathFile>,
-    #[serde(deserialize_with = "skins")]
-    skins: Vec<SkinFile>,
-    animations: IndexMap<String, AnimationFile>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct BoneFile {
-    name: String,
-    parent: Option<String>,
-    length: Option<f64>,
-    x: Option<f64>,
-    y: Option<f64>,
-    rotation: Option<f64>,
-    scale_x: Option<f64>,
-    scale_y: Option<f64>,
-    shear_x: Option<f64>,
-    shear_y: Option<f64>,
-    transform: Option<Inherit>,
-    skin: Option<bool>,
-}
-
-/// What a bone takes over from its parent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum Inherit {
-    OnlyTranslation,
-    NoRotationOrReflection,
-    NoScale,
-    NoScaleOrReflection,
-    #[default]
-    #[serde(other)]
-    Normal,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct SlotFile {
-    name: String,
-    bone: String,
-    color: Option<String>,
-    dark: Option<String>,
-    attachment: Option<String>,
-    blend: Option<Blend>,
-}
-
-/// How a slot is laid over what is behind it. Colours are premultiplied.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Blend {
-    /// `source + target · (1 − source alpha)`
-    #[default]
-    Normal,
-    /// `source + target`
-    Additive,
-    /// `source · target + target · (1 − source alpha)`
-    Multiply,
-    /// `source + target · (1 − source)`
-    Screen,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct IkFile {
-    name: String,
-    order: Option<f64>,
-    skin: Option<bool>,
-    bones: Vec<String>,
-    target: String,
-    mix: Option<f64>,
-    softness: Option<f64>,
-    bend_positive: Option<bool>,
-    compress: Option<bool>,
-    stretch: Option<bool>,
-    uniform: Option<bool>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct TransformFile {
-    name: String,
-    order: Option<f64>,
-    skin: Option<bool>,
-    bones: Vec<String>,
-    target: String,
-    local: Option<bool>,
-    relative: Option<bool>,
-    rotation: Option<f64>,
-    x: Option<f64>,
-    y: Option<f64>,
-    scale_x: Option<f64>,
-    scale_y: Option<f64>,
-    shear_y: Option<f64>,
-    rotate_mix: Option<f64>,
-    translate_mix: Option<f64>,
-    scale_mix: Option<f64>,
-    shear_mix: Option<f64>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct PathFile {
-    name: String,
-    order: Option<f64>,
-    skin: Option<bool>,
-    bones: Vec<String>,
-    target: String,
-    position_mode: Option<String>,
-    spacing_mode: Option<String>,
-    rotate_mode: Option<String>,
-    rotation: Option<f64>,
-    position: Option<f64>,
-    spacing: Option<f64>,
-    rotate_mix: Option<f64>,
-    translate_mix: Option<f64>,
-}
-
-type AttachmentsFile = IndexMap<String, IndexMap<String, AttachmentFile>>;
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct SkinFile {
-    name: String,
-    bones: Vec<String>,
-    ik: Vec<String>,
-    transform: Vec<String>,
-    path: Vec<String>,
-    attachments: AttachmentsFile,
-}
-
-/// Skins are a list since 3.8; earlier exports have an object of attachments by name.
-fn skins<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<SkinFile>, D::Error> {
-    struct Skins;
-    impl<'de> Visitor<'de> for Skins {
-        type Value = Vec<SkinFile>;
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("skins")
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, sequence: A) -> std::result::Result<Self::Value, A::Error> {
-            Vec::deserialize(de::value::SeqAccessDeserializer::new(sequence))
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
-            let mut skins = Vec::new();
-            while let Some((name, attachments)) = map.next_entry()? {
-                skins.push(SkinFile { name, attachments, ..Default::default() });
-            }
-            Ok(skins)
-        }
-        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-    }
-    deserializer.deserialize_any(Skins)
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum AttachmentType {
-    #[default]
-    Region,
-    Mesh,
-    LinkedMesh,
-    Path,
-    Clipping,
-    /// Bounding boxes and points do not draw.
-    #[serde(other)]
-    Hidden,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct AttachmentFile {
-    r#type: Option<AttachmentType>,
-    name: Option<String>,
-    path: Option<String>,
-    color: Option<String>,
-    x: Option<f64>,
-    y: Option<f64>,
-    rotation: Option<f64>,
-    scale_x: Option<f64>,
-    scale_y: Option<f64>,
-    width: Option<f64>,
-    height: Option<f64>,
-    uvs: Vec<f32>,
-    triangles: Vec<u16>,
-    vertices: Vec<f64>,
-    vertex_count: usize,
-    parent: Option<String>,
-    skin: Option<String>,
-    deform: Option<bool>,
-    closed: Option<bool>,
-    constant_speed: Option<bool>,
-    lengths: Vec<f32>,
-    end: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct AnimationFile {
-    slots: IndexMap<String, SlotTimelines>,
-    bones: IndexMap<String, BoneTimelines>,
-    ik: IndexMap<String, Vec<IkKey>>,
-    transform: IndexMap<String, Vec<MixKey>>,
-    #[serde(alias = "paths")]
-    path: IndexMap<String, PathTimelines>,
-    deform: IndexMap<String, IndexMap<String, IndexMap<String, Vec<DeformKey>>>>,
-    #[serde(rename = "drawOrder", alias = "draworder")]
-    draw_order: Vec<OrderKey>,
-    events: Vec<EventKey>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct SlotTimelines {
-    attachment: Vec<AttachmentKey>,
-    color: Vec<ColorKey>,
-    two_color: Vec<TwoColorKey>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct BoneTimelines {
-    rotate: Vec<RotateKey>,
-    translate: Vec<VectorKey>,
-    scale: Vec<VectorKey>,
-    shear: Vec<VectorKey>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct PathTimelines {
-    position: Vec<PathKey>,
-    spacing: Vec<PathKey>,
-    mix: Vec<MixKey>,
-}
-
-#[derive(Default)]
-enum CurveFile {
-    #[default]
-    Linear,
-    Stepped,
-    /// All four values, or the first one with the others beside it.
-    Bezier(Vec<f64>),
-}
-
-impl<'de> Deserialize<'de> for CurveFile {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct Curve;
-        impl<'de> Visitor<'de> for Curve {
-            type Value = CurveFile;
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a curve")
-            }
-            fn visit_str<E>(self, text: &str) -> std::result::Result<Self::Value, E> {
-                Ok(if text == "stepped" { CurveFile::Stepped } else { CurveFile::Linear })
-            }
-            fn visit_f64<E: de::Error>(self, value: f64) -> std::result::Result<Self::Value, E> {
-                Ok(CurveFile::Bezier(vec![value]))
-            }
-            fn visit_u64<E: de::Error>(self, value: u64) -> std::result::Result<Self::Value, E> {
-                self.visit_f64(value as f64)
-            }
-            fn visit_i64<E: de::Error>(self, value: i64) -> std::result::Result<Self::Value, E> {
-                self.visit_f64(value as f64)
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> std::result::Result<Self::Value, A::Error> {
-                let mut values = Vec::with_capacity(4);
-                while let Some(value) = sequence.next_element()? {
-                    values.push(value);
-                }
-                Ok(CurveFile::Bezier(values))
-            }
-            fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-                Ok(CurveFile::Linear)
-            }
-        }
-        deserializer.deserialize_any(Curve)
-    }
-}
-
-/// When a key is and how the values run on from it.
-struct Key<'a> {
-    time: Option<f64>,
-    curve: &'a CurveFile,
-    /// The last three values of a curve that is written as four numbers.
-    rest: [Option<f64>; 3],
-}
-
-trait Keyed {
-    fn key(&self) -> Key<'_>;
-}
-
-/// Keys with what is set at them. The common fields are written out in each: flattening them
-/// would copy every number once more.
-macro_rules! keys {
-    ($($name:ident { $($field:ident: $kind:ty),* $(,)? })*) => {
-        $(
-            #[derive(Default, Deserialize)]
-            #[serde(rename_all = "camelCase", default)]
-            struct $name {
-                time: Option<f64>,
-                curve: CurveFile,
-                c2: Option<f64>,
-                c3: Option<f64>,
-                c4: Option<f64>,
-                $($field: $kind,)*
-            }
-            impl Keyed for $name {
-                fn key(&self) -> Key<'_> {
-                    Key { time: self.time, curve: &self.curve, rest: [self.c2, self.c3, self.c4] }
-                }
-            }
-        )*
-    };
-}
-
-keys! {
-    AttachmentKey { name: Option<String> }
-    ColorKey { color: Option<String> }
-    TwoColorKey { light: Option<String>, dark: Option<String> }
-    RotateKey { angle: Option<f64> }
-    VectorKey { x: Option<f64>, y: Option<f64> }
-    IkKey { mix: Option<f64>, softness: Option<f64>, bend_positive: Option<bool>, compress: Option<bool>, stretch: Option<bool> }
-    MixKey { rotate_mix: Option<f64>, translate_mix: Option<f64>, scale_mix: Option<f64>, shear_mix: Option<f64> }
-    PathKey { position: Option<f64>, spacing: Option<f64> }
-    DeformKey { offset: Option<f64>, vertices: Vec<f32> }
-    OrderKey { offsets: Option<Vec<OrderOffset>> }
-}
-
-#[derive(Deserialize)]
-struct OrderOffset {
-    slot: String,
-    offset: i64,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct EventKey {
-    time: Option<f64>,
-}
-
 /// Bones, slots, looks and animations of a model. It does not change while it is played.
 pub struct SkeletonData {
     pub(super) bones: Vec<BoneData>,
@@ -509,6 +103,8 @@ pub struct SkeletonData {
     pub(super) constraints: Vec<ConstraintData>,
     pub(super) attachments: Vec<Attachment>,
     pub(super) skins: Vec<Skin>,
+    /// The skin that is worn. What it lacks comes from the default one.
+    pub(super) skin: Option<usize>,
     pub(super) default_skin: Option<usize>,
     pub(super) animations: Vec<Animation>,
     /// Names of regions the atlas does not have.
@@ -537,16 +133,16 @@ pub(super) struct Pose {
 }
 
 pub(super) struct SlotData {
+    pub name: String,
     pub bone: usize,
     pub color: [f64; 4],
     pub dark: Option<[f64; 3]>,
-    /// The attachment of the default skin the slot starts with.
+    /// What the slot starts with in the worn skin.
     pub attachment: Option<usize>,
     pub blend: Blend,
 }
 
 pub(super) struct ConstraintData {
-    pub name: String,
     pub order: f64,
     pub skin_required: bool,
     pub bones: Vec<usize>,
@@ -613,11 +209,11 @@ pub(super) struct Mix {
 
 pub(super) struct Skin {
     pub name: String,
-    /// By slot and name, in the order of the file.
-    pub attachments: IndexMap<(usize, String), usize>,
-    /// Names of the bones and constraints that work only in this skin.
-    pub bones: HashSet<String>,
-    pub constraints: HashSet<String>,
+    /// For each slot what it can show, by name and in the order of the file.
+    pub slots: Vec<IndexMap<String, usize>>,
+    /// The bones and constraints that work only in this skin.
+    pub bones: HashSet<usize>,
+    pub constraints: HashSet<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -666,6 +262,8 @@ pub(super) struct Animation {
     pub name: String,
     pub duration: f64,
     pub timelines: Vec<Timeline>,
+    /// When the animation tells the game something, and what.
+    pub events: Vec<(f64, String)>,
 }
 
 pub(super) struct Timeline {
@@ -696,7 +294,7 @@ pub(super) enum Keys {
     Order(Vec<Option<Vec<usize>>>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ConstraintField {
     Ik,
     Transform,
@@ -782,39 +380,32 @@ fn bezier(points: &[f32; 18], percent: f64) -> f64 {
     y + (1. - y) * (percent - x) / (1. - x)
 }
 
-/// `rrggbbaa`, opaque white when missing.
-fn color(text: Option<&str>) -> [f64; 4] {
-    let text = text.filter(|text| !text.is_empty()).unwrap_or("ffffffff");
-    std::array::from_fn(|at| {
-        let digits = [0, 1].map(|digit| text.as_bytes().get(at * 2 + digit).map_or('f', |byte| char::from(*byte)));
-        let digits = digits.map(|digit| digit.to_digit(16).unwrap_or_default());
-        f64::from(digits[0] * 16 + digits[1]) / 255.
-    })
-}
-
-fn dark(text: Option<&str>) -> [f64; 3] {
-    let [red, green, blue, _] = color(text);
+fn opaque(Color([red, green, blue, _]): Color) -> [f64; 3] {
     [red, green, blue]
 }
 
 /// Points as one number list: x and y each, or the number of bones and for each bone its index,
 /// x, y and weight.
-fn read_vertices(values: &[f64], points: usize) -> Result<Vertices> {
+fn read_vertices(values: &[f64], points: usize, bone_count: usize) -> Result<Vertices> {
+    ensure!(points <= values.len(), "Vertices are cut short");
     if values.len() == points * 2 {
         return Ok(Vertices { bones: None, values: values.iter().map(|value| *value as f32).collect(), length: points * 2 });
     }
-    let (mut bones, mut weighted) = (Vec::new(), Vec::new());
+    let (mut bones, mut weighted, mut read) = (Vec::new(), Vec::new(), 0);
     let mut rest = values;
     while let [count, tail @ ..] = rest {
         let count = *count as usize;
-        ensure!(tail.len() >= count * 4, "Vertices are cut short");
+        ensure!(tail.len() / 4 >= count, "Vertices are cut short");
+        read += 1;
         bones.push(count as u32);
         for entry in tail[..count * 4].chunks_exact(4) {
+            ensure!((entry[0] as usize) < bone_count, BROKEN);
             bones.push(entry[0] as u32);
             weighted.extend(entry[1..].iter().map(|value| *value as f32));
         }
         rest = &tail[count * 4..];
     }
+    ensure!(read == points, "Vertices are cut short");
     Ok(Vertices { bones: Some(bones.into()), values: weighted.into(), length: points * 2 })
 }
 
@@ -907,37 +498,101 @@ struct Linked {
     inherit_deform: bool,
 }
 
+/// Constraints are kept in one list, the kinds one after the other.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Family {
+    Ik,
+    Transform,
+    Path,
+}
+
 /// Turns names into indexes.
 struct Reader {
     atlas: Atlas,
     bones: HashMap<String, usize>,
     slots: HashMap<String, usize>,
+    constraints: HashMap<(Family, String), usize>,
+    /// Where the constraints of each family begin.
+    families: [usize; 3],
     attachments: Vec<Attachment>,
     /// Texture coordinates of meshes as the file has them, by attachment.
     mesh_uvs: HashMap<usize, Vec<f32>>,
     linked: Vec<Linked>,
     missing_regions: HashSet<String>,
+    /// Numbers of all deform keys so far.
+    deformed: usize,
 }
 
 const BROKEN: &str = "Invalid skeleton references";
+/// More numbers in deform keys than this are no real model.
+const DEFORMED: usize = 1 << 26;
 
 impl Reader {
-    fn bone(&self, name: &str) -> Result<usize> {
-        self.bones.get(name).copied().context(BROKEN)
+    fn new(file: &SkeletonFile, atlas: Atlas) -> Self {
+        fn places<'a>(names: impl Iterator<Item = &'a String>) -> HashMap<String, usize> {
+            names.enumerate().map(|(at, name)| (name.clone(), at)).collect()
+        }
+        let ik = file.ik.iter().map(|own| (Family::Ik, &own.name));
+        let transform = file.transform.iter().map(|own| (Family::Transform, &own.name));
+        let path = file.path.iter().map(|own| (Family::Path, &own.name));
+        // Of constraints with the same name the first one is meant.
+        let mut constraints = HashMap::new();
+        for (at, (family, name)) in ik.chain(transform).chain(path).enumerate() {
+            constraints.entry((family, name.clone())).or_insert(at);
+        }
+        Self {
+            atlas,
+            bones: places(file.bones.iter().map(|bone| &bone.name)),
+            slots: places(file.slots.iter().map(|slot| &slot.name)),
+            constraints,
+            families: [0, file.ik.len(), file.ik.len() + file.transform.len()],
+            attachments: Vec::new(),
+            mesh_uvs: HashMap::new(),
+            linked: Vec::new(),
+            missing_regions: HashSet::new(),
+            deformed: 0,
+        }
     }
 
-    fn skin(&mut self, file: &SkinFile) -> Result<Skin> {
-        let mut attachments = IndexMap::new();
-        for (slot, entries) in &file.attachments {
-            let slot = *self.slots.get(slot).context("Skin names a missing slot")?;
+    fn bone(&self, place: &Ref) -> Option<usize> {
+        match place {
+            Ref::Name(name) => self.bones.get(name).copied(),
+            Ref::At(at) => Some(*at),
+        }
+    }
+
+    fn slot(&self, place: &Ref) -> Option<usize> {
+        match place {
+            Ref::Name(name) => self.slots.get(name).copied(),
+            Ref::At(at) => Some(*at),
+        }
+    }
+
+    fn constraint(&self, family: Family, place: &Ref) -> Option<usize> {
+        match place {
+            Ref::Name(name) => self.constraints.get(&(family, name.clone())).copied(),
+            Ref::At(at) => Some(self.families[family as usize] + at),
+        }
+    }
+
+    fn skin(&mut self, file: &SkinFile, slots: usize) -> Result<Skin> {
+        let mut own = vec![IndexMap::new(); slots];
+        for (slot, entries) in &file.attachments.0 {
+            let slot = self.slot(slot).context("Skin names a missing slot")?;
             for (key, value) in entries {
                 if let Some(attachment) = self.attachment(slot, key, value)? {
-                    attachments.insert((slot, key.clone()), attachment);
+                    own[slot].insert(key.clone(), attachment);
                 }
             }
         }
-        let constraints = [&file.ik, &file.transform, &file.path].into_iter().flatten().cloned().collect();
-        Ok(Skin { name: file.name.clone(), attachments, bones: file.bones.iter().cloned().collect(), constraints })
+        let families = [(Family::Ik, &file.ik), (Family::Transform, &file.transform), (Family::Path, &file.path)];
+        let constraints = families.iter().flat_map(|(family, places)| places.iter().filter_map(|place| self.constraint(*family, place)));
+        Ok(Skin {
+            name: file.name.clone(),
+            slots: own,
+            constraints: constraints.collect(),
+            bones: file.bones.iter().filter_map(|place| self.bone(place)).collect(),
+        })
     }
 
     fn attachment(&mut self, slot: usize, key: &str, file: &AttachmentFile) -> Result<Option<usize>> {
@@ -952,7 +607,7 @@ impl Reader {
         };
         let mut attachment = Attachment {
             shape,
-            color: color(file.color.as_deref()),
+            color: file.color.0,
             page: None,
             corners: [0.; 8],
             uvs: Vec::new(),
@@ -962,7 +617,7 @@ impl Reader {
             closed: file.closed.unwrap_or(false),
             constant_speed: file.constant_speed.unwrap_or(true),
             lengths: file.lengths.clone(),
-            end: file.end.as_ref().and_then(|end| self.slots.get(end).copied()),
+            end: file.end.as_ref().and_then(|end| self.slot(end)),
         };
         let texture =
             [&file.path, &file.name].into_iter().flatten().find(|name| !name.is_empty()).map_or(key, String::as_str);
@@ -987,11 +642,13 @@ impl Reader {
                 inherit_deform: file.deform.unwrap_or(true),
             }),
             AttachmentType::Mesh => {
-                attachment.vertices = read_vertices(&file.vertices, file.uvs.len() / 2)?;
+                let points = file.uvs.len() / 2;
+                ensure!(file.triangles.iter().all(|at| usize::from(*at) < points), "A triangle has a missing corner");
+                attachment.vertices = read_vertices(&file.vertices, points, self.bones.len())?;
                 attachment.uvs = self.page_uvs(texture, &file.uvs);
                 self.mesh_uvs.insert(id, file.uvs.clone());
             }
-            _ => attachment.vertices = read_vertices(&file.vertices, file.vertex_count)?,
+            _ => attachment.vertices = read_vertices(&file.vertices, file.vertex_count, self.bones.len())?,
         }
         self.attachments.push(attachment);
         Ok(Some(id))
@@ -1014,7 +671,7 @@ impl Reader {
                     Some(name) => skins.iter().find(|skin| skin.name == *name),
                     None => default_skin.map(|at| &skins[at]),
                 };
-                let own = owner.context(ORPHAN)?.attachments.get(&(mesh.slot, mesh.parent.clone())).copied();
+                let own = owner.context(ORPHAN)?.slots[mesh.slot].get(&mesh.parent).copied();
                 let parent = own.context(ORPHAN)?;
                 if open.contains(&parent) {
                     left.push(mesh);
@@ -1039,26 +696,25 @@ impl Reader {
     }
 
     fn constraints(&self, file: &SkeletonFile) -> Result<Vec<ConstraintData>> {
-        let bones = |names: &[String]| names.iter().map(|name| self.bone(name)).collect::<Result<Vec<_>>>();
+        let bone = |place: &Ref| self.bone(place).context(BROKEN);
+        let bones = |places: &[Ref]| places.iter().map(bone).collect::<Result<Vec<_>>>();
         let mut constraints = Vec::with_capacity(file.ik.len() + file.transform.len() + file.path.len());
         for item in &file.ik {
             constraints.push(ConstraintData {
-                name: item.name.clone(),
                 order: item.order.unwrap_or(0.),
                 skin_required: item.skin.unwrap_or(false),
                 bones: bones(&item.bones)?,
-                target: self.bone(&item.target)?,
+                target: bone(&item.target)?,
                 kind: ConstraintKind::Ik { uniform: item.uniform.unwrap_or(false) },
                 setup: ik_mix(item.mix, item.softness, item.bend_positive, item.compress, item.stretch),
             });
         }
         for item in &file.transform {
             constraints.push(ConstraintData {
-                name: item.name.clone(),
                 order: item.order.unwrap_or(0.),
                 skin_required: item.skin.unwrap_or(false),
                 bones: bones(&item.bones)?,
-                target: self.bone(&item.target)?,
+                target: bone(&item.target)?,
                 kind: ConstraintKind::Transform(TransformData {
                     local: item.local.unwrap_or(false),
                     relative: item.relative.unwrap_or(false),
@@ -1080,11 +736,10 @@ impl Reader {
         }
         for item in &file.path {
             constraints.push(ConstraintData {
-                name: item.name.clone(),
                 order: item.order.unwrap_or(0.),
                 skin_required: item.skin.unwrap_or(false),
                 bones: bones(&item.bones)?,
-                target: self.slots.get(&item.target).copied().context(BROKEN)?,
+                target: self.slot(&item.target).context(BROKEN)?,
                 kind: ConstraintKind::Path(PathData {
                     percent_position: matches!(item.position_mode.as_deref(), None | Some("percent" | "")),
                     spacing: match item.spacing_mode.as_deref() {
@@ -1111,25 +766,25 @@ impl Reader {
         Ok(constraints)
     }
 
-    fn animation(&self, name: String, file: AnimationFile, skeleton: &SkeletonData) -> Result<Animation> {
-        let mut animation = Animation { name, duration: 0., timelines: Vec::new() };
-        for (slot, entries) in &file.slots {
-            let Some(&slot) = self.slots.get(slot) else { continue };
+    fn animation(&mut self, name: String, file: AnimationFile, skeleton: &SkeletonData) -> Result<Animation> {
+        let mut animation = Animation { name, duration: 0., timelines: Vec::new(), events: Vec::new() };
+        for (slot, entries) in &file.slots.0 {
+            let Some(slot) = self.slot(slot) else { continue };
             animation.add(&entries.attachment, |keys| {
-                let names = keys.iter().map(|key| skeleton.default_attachment(slot, key.name.as_deref()));
+                let names = keys.iter().map(|key| skeleton.worn(slot, key.name.as_deref()));
                 Keys::Attachment { slot, names: names.collect() }
             });
             animation.add(&entries.color, |keys| Keys::Color {
                 slot,
-                colors: keys.iter().map(|key| color(key.color.as_deref())).collect(),
+                colors: keys.iter().map(|key| key.color.0).collect(),
             });
             animation.add(&entries.two_color, |keys| Keys::TwoColor {
                 slot,
-                colors: keys.iter().map(|key| (color(key.light.as_deref()), dark(key.dark.as_deref()))).collect(),
+                colors: keys.iter().map(|key| (key.light.0, opaque(key.dark))).collect(),
             });
         }
-        for (bone, entries) in &file.bones {
-            let Some(&bone) = self.bones.get(bone) else { continue };
+        for (bone, entries) in &file.bones.0 {
+            let Some(bone) = self.bone(bone) else { continue };
             let vectors = |keys: &[VectorKey], rest: f64| -> Vec<[f64; 2]> {
                 keys.iter().map(|key| [key.x.unwrap_or(rest), key.y.unwrap_or(rest)]).collect()
             };
@@ -1141,20 +796,19 @@ impl Reader {
             animation.add(&entries.scale, |keys| Keys::Scale { bone, values: vectors(keys, 1.) });
             animation.add(&entries.shear, |keys| Keys::Shear { bone, values: vectors(keys, 0.) });
         }
-        self.constraint_timelines(&mut animation, &file, skeleton);
-        self.deform_timelines(&mut animation, &file, skeleton);
+        self.constraint_timelines(&mut animation, &file);
+        self.deform_timelines(&mut animation, &file, skeleton)?;
         let orders = file.draw_order.iter().map(|key| self.draw_order(key)).collect::<Result<Vec<_>>>()?;
         animation.add(&file.draw_order, |_| Keys::Order(orders));
         for event in &file.events {
-            animation.duration = animation.duration.max(event.time.unwrap_or(0.));
+            let time = single(event.time.unwrap_or(0.));
+            animation.duration = animation.duration.max(time);
+            animation.events.push((time, event.name.clone()));
         }
         Ok(animation)
     }
 
-    fn constraint_timelines(&self, animation: &mut Animation, file: &AnimationFile, skeleton: &SkeletonData) {
-        let find = |name: &str, wanted: fn(&ConstraintKind) -> bool| {
-            skeleton.constraints.iter().position(|constraint| constraint.name == name && wanted(&constraint.kind))
-        };
+    fn constraint_timelines(&self, animation: &mut Animation, file: &AnimationFile) {
         let mixes = |keys: &[MixKey]| -> Vec<Mix> {
             keys.iter()
                 .map(|key| Mix {
@@ -1166,8 +820,8 @@ impl Reader {
                 })
                 .collect()
         };
-        for (name, keys) in &file.ik {
-            let Some(constraint) = find(name, |kind| matches!(kind, ConstraintKind::Ik { .. })) else { continue };
+        for (place, keys) in &file.ik.0 {
+            let Some(constraint) = self.constraint(Family::Ik, place) else { continue };
             animation.add(keys, |keys| {
                 let values = keys
                     .iter()
@@ -1175,16 +829,16 @@ impl Reader {
                 Keys::Constraint { constraint, field: ConstraintField::Ik, values: values.collect() }
             });
         }
-        for (name, keys) in &file.transform {
-            let Some(constraint) = find(name, |kind| matches!(kind, ConstraintKind::Transform(_))) else { continue };
+        for (place, keys) in &file.transform.0 {
+            let Some(constraint) = self.constraint(Family::Transform, place) else { continue };
             animation.add(keys, |keys| Keys::Constraint {
                 constraint,
                 field: ConstraintField::Transform,
                 values: mixes(keys),
             });
         }
-        for (name, entries) in &file.path {
-            let Some(constraint) = find(name, |kind| matches!(kind, ConstraintKind::Path(_))) else { continue };
+        for (place, entries) in &file.path.0 {
+            let Some(constraint) = self.constraint(Family::Path, place) else { continue };
             animation.add(&entries.position, |keys| {
                 let values = keys.iter().map(|key| Mix { position: key.position.unwrap_or(0.), ..Mix::default() });
                 Keys::Constraint { constraint, field: ConstraintField::PathPosition, values: values.collect() }
@@ -1201,18 +855,25 @@ impl Reader {
         }
     }
 
-    fn deform_timelines(&self, animation: &mut Animation, file: &AnimationFile, skeleton: &SkeletonData) {
-        for (skin, slots) in &file.deform {
-            let Some(skin) = skeleton.skins.iter().find(|own| own.name == *skin) else { continue };
-            for (slot, entries) in slots {
-                let Some(&slot) = self.slots.get(slot) else { continue };
+    fn deform_timelines(&mut self, animation: &mut Animation, file: &AnimationFile, skeleton: &SkeletonData) -> Result<()> {
+        for (skin, slots) in &file.deform.0 {
+            let skin = match skin {
+                Ref::Name(name) => skeleton.skins.iter().find(|own| own.name == *name),
+                Ref::At(at) => skeleton.skins.get(*at),
+            };
+            let Some(skin) = skin else { continue };
+            for (slot, entries) in &slots.0 {
+                let Some(slot) = self.slot(slot) else { continue };
                 for (key, keys) in entries {
-                    let Some(&attachment) = skin.attachments.get(&(slot, key.clone())) else { continue };
+                    let Some(&attachment) = skin.slots[slot].get(key) else { continue };
                     if skeleton.attachments[attachment].shape == Shape::Region {
                         continue;
                     }
                     let own = &skeleton.attachments[attachment].vertices;
                     let length = own.deform_length();
+                    // Each key is spread out to every point.
+                    self.deformed = self.deformed.saturating_add(length.saturating_mul(keys.len()));
+                    ensure!(self.deformed <= DEFORMED, "Deform keys are too large");
                     animation.add(keys, |keys| {
                         let mut vertices = vec![0f32; length * keys.len()];
                         for (key, points) in keys.iter().zip(vertices.chunks_exact_mut(length.max(1))) {
@@ -1233,6 +894,7 @@ impl Reader {
                 }
             }
         }
+        Ok(())
     }
 
     /// The slots from back to front at a key, nothing for the order of the skeleton.
@@ -1243,7 +905,7 @@ impl Reader {
         let mut unchanged = Vec::new();
         let mut original = 0;
         for change in offsets {
-            let slot = *self.slots.get(&change.slot).context("Draw order names a missing slot")?;
+            let slot = self.slot(&change.slot).context("Draw order names a missing slot")?;
             ensure!(original <= slot, "Draw order is not sorted");
             unchanged.extend(original..slot);
             let place = usize::try_from(slot as i64 + change.offset).ok().and_then(|place| order.get_mut(place));
@@ -1283,7 +945,7 @@ impl Vertices {
 impl Animation {
     fn add<K: Keyed>(&mut self, keys: &[K], build: impl FnOnce(&[K]) -> Keys) {
         let Some(last) = keys.last() else { return };
-        self.duration = self.duration.max(last.key().time.unwrap_or(0.));
+        self.duration = self.duration.max(single(last.key().time.unwrap_or(0.)));
         let mut beziers = Vec::new();
         let curves = keys
             .iter()
@@ -1292,19 +954,17 @@ impl Animation {
                 match key.curve {
                     CurveFile::Linear => Curve::Linear,
                     CurveFile::Stepped => Curve::Stepped,
-                    CurveFile::Bezier(values) => {
-                        let first = values.first().copied().unwrap_or(0.);
-                        let [y1, x2, y2] = match values[..] {
-                            [_, y1, x2, y2, ..] => [y1, x2, y2],
-                            _ => [key.rest[0].unwrap_or(0.), key.rest[1].unwrap_or(1.), key.rest[2].unwrap_or(1.)],
-                        };
-                        beziers.push(bezier_points([first, y1], [x2, y2]));
+                    CurveFile::Bezier(first, rest) => {
+                        let beside = || [key.rest[0].unwrap_or(0.), key.rest[1].unwrap_or(1.), key.rest[2].unwrap_or(1.)];
+                        let [y1, x2, y2] = rest.unwrap_or_else(beside);
+                        beziers.push(bezier_points([*first, y1], [x2, y2]));
                         Curve::Bezier(beziers.len() - 1)
                     }
                 }
             })
             .collect();
-        let times = keys.iter().map(|key| key.key().time.unwrap_or(0.)).collect();
+        // A JSON skeleton has decimal times, and the time of a pose is single precision.
+        let times = keys.iter().map(|key| single(key.key().time.unwrap_or(0.))).collect();
         self.timelines.push(Timeline { times, curves, beziers, keys: build(keys) });
     }
 }
@@ -1319,25 +979,18 @@ fn listed_order<T>(entries: IndexMap<String, T>) -> Vec<(String, T)> {
 }
 
 impl SkeletonData {
-    /// `sizes` are those of the pictures of the pages.
+    /// `sizes` are those of the pictures of the pages. `skin` is worn over the default one.
     pub(super) fn new(
         mut file: SkeletonFile,
         atlas: AtlasFile,
         sizes: &[(u32, u32)],
         role: Option<Role>,
+        skin: Option<&str>,
     ) -> Result<Self> {
-        let mut reader = Reader {
-            atlas: Atlas::new(atlas, sizes, role),
-            bones: file.bones.iter().enumerate().map(|(at, bone)| (bone.name.clone(), at)).collect(),
-            slots: file.slots.iter().enumerate().map(|(at, slot)| (slot.name.clone(), at)).collect(),
-            attachments: Vec::new(),
-            mesh_uvs: HashMap::new(),
-            linked: Vec::new(),
-            missing_regions: HashSet::new(),
-        };
+        let mut reader = Reader::new(&file, Atlas::new(atlas, sizes, role));
         let bones = file.bones.iter().enumerate().map(|(at, bone)| {
-            let parent = bone.parent.as_deref().filter(|name| !name.is_empty());
-            let parent = parent.map(|name| reader.bone(name)).transpose()?;
+            let parent = bone.parent.as_ref().filter(|place| **place != Ref::default());
+            let parent = parent.map(|place| reader.bone(place).context(BROKEN)).transpose()?;
             // Bones are built and posed in this order.
             ensure!(parent.is_none_or(|parent| parent < at), BROKEN);
             Ok(BoneData {
@@ -1359,7 +1012,7 @@ impl SkeletonData {
         });
         let bones = bones.collect::<Result<Vec<_>>>()?;
         let constraints = reader.constraints(&file)?;
-        let skins = file.skins.iter().map(|skin| reader.skin(skin)).collect::<Result<Vec<_>>>()?;
+        let skins = file.skins.iter().map(|skin| reader.skin(skin, file.slots.len())).collect::<Result<Vec<_>>>()?;
         let default_skin = skins.iter().position(|skin| skin.name == "default");
         reader.link(&skins, default_skin)?;
         let mut data = Self {
@@ -1367,6 +1020,7 @@ impl SkeletonData {
             slots: Vec::with_capacity(file.slots.len()),
             constraints,
             attachments: std::mem::take(&mut reader.attachments),
+            skin: skin.and_then(|name| skins.iter().position(|skin| skin.name == name)).or(default_skin),
             skins,
             default_skin,
             animations: Vec::with_capacity(file.animations.len()),
@@ -1374,10 +1028,11 @@ impl SkeletonData {
         };
         for (at, slot) in file.slots.iter().enumerate() {
             data.slots.push(SlotData {
-                bone: reader.bone(&slot.bone)?,
-                color: color(slot.color.as_deref()),
-                dark: slot.dark.as_deref().filter(|text| !text.is_empty()).map(|text| dark(Some(text))),
-                attachment: data.default_attachment(at, slot.attachment.as_deref()),
+                name: slot.name.clone(),
+                bone: reader.bone(&slot.bone).context(BROKEN)?,
+                color: slot.color.0,
+                dark: slot.dark.map(opaque),
+                attachment: data.worn(at, slot.attachment.as_deref()),
                 blend: slot.blend.unwrap_or_default(),
             });
         }
@@ -1387,8 +1042,9 @@ impl SkeletonData {
         Ok(data)
     }
 
-    /// Models are shown in their default skin.
-    fn default_attachment(&self, slot: usize, name: Option<&str>) -> Option<usize> {
-        self.skins[self.default_skin?].attachments.get(&(slot, name?.to_owned())).copied()
+    /// What a slot shows under a name in the worn skin.
+    fn worn(&self, slot: usize, name: Option<&str>) -> Option<usize> {
+        let name = name?;
+        [self.skin, self.default_skin].into_iter().flatten().find_map(|skin| self.skins[skin].slots[slot].get(name).copied())
     }
 }

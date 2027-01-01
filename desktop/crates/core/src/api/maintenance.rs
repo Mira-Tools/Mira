@@ -7,7 +7,11 @@ use chrono::Local;
 
 use crate::{
     dialogs::{self, FileFilter, PickOptions},
-    games::settings::{active_game, active_game_id},
+    games::{
+        arknights::preset_exchange,
+        definitions::ARKNIGHTS,
+        settings::{active_game, active_game_id},
+    },
     json_store,
     prelude::*,
     presets::service::{PRESETS_CHANGED, load_presets, normalize_preset_scope, save_presets},
@@ -156,6 +160,11 @@ pub fn config_export() -> Result<Option<PathBuf>> {
     let name = format!("{}_presets_{game_id}_{}.json", crate::APP_NAME, now.format("%Y-%m-%d"));
     let Some(file) = save_as(t!("backend.ipc.settings.exportPresets"), name.into(), "JSON", "json") else { return Ok(None) };
     observe("config:export", &json!({ "path": file }), || {
+        if game_id == ARKNIGHTS {
+            let ids: Vec<_> = load_presets(&game_id).presets.into_iter().map(|preset| preset.id).collect();
+            preset_exchange::write(&file, &ids)?;
+            return Ok(Some(file.clone()));
+        }
         let data = json!({
             "version": software_updates::VERSION,
             "exportedAt": now.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -181,6 +190,11 @@ fn exported_presets<'a>(data: &'a Value, game_id: &str) -> &'a Value {
 pub fn config_import() -> Result<Option<usize>> {
     let Some(file) = open_json(t!("backend.ipc.settings.importPresets")) else { return Ok(None) };
     observe("config:import", &json!({ "path": file }), || {
+        // Presets of Arknights have a form they share with AMR, which also reads earlier files.
+        if active_game_id() == ARKNIGHTS {
+            let plan = preset_exchange::import_document(&json_store::read_text(&file)?)?;
+            return Ok(Some(preset_exchange::save(plan)?.len()));
+        }
         let data: Value = json_store::read(&file)?;
         ensure!(data["presets"].is_object(), t!("backend.ipc.settings.invalidPresetFile"));
         let game_id = active_game_id();

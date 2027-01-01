@@ -292,15 +292,18 @@ impl LibraryTools {
                     .description(t!("characters.catalog.updateHint"))
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.update_catalog(window, cx))),
-            )
-            .item(
+            );
+        // Where folders do not decide, what lies in the wrong place is filed again by itself.
+        if !arknights {
+            menu = menu.item(
                 MenuItem::new(t!("characters.organization.title"))
                     .icon(Lucide::FolderTree)
                     .description(t!("characters.organization.previewHint"))
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.organize(window, cx))),
-            )
-            .separator();
+            );
+        }
+        menu = menu.separator();
         if arknights {
             return menu.item(
                 MenuItem::new(t!("arknights.fit.title"))

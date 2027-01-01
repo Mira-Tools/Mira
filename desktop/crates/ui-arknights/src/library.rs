@@ -17,7 +17,7 @@ use std::{
 use gpui_kit::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, SharedString, Task, WeakEntity};
 use qaqr_core::{
     api::{
-        arknights::{ModName, Quality, QualityChange, QualityRequest, arknights_quality},
+        arknights::{ModName, QUALITY_CHANGED, Quality, QualityChange, QualityRequest, arknights_quality},
         arknights_preview::{
             GameNames, LibraryMod, LibraryRead, StoryCatalogue, arknights_game_bundles, arknights_library,
             arknights_stories,
@@ -25,6 +25,7 @@ use qaqr_core::{
     },
     desktop::notifications::{ALL_CHARACTERS, ChangeReason, MODS_CHANGED, ModsChanged},
     games::arknights::{
+        layout::version_label,
         service,
         view::{
             items::{self, Item},
@@ -60,6 +61,11 @@ impl Directory {
     /// A thing by its id, `item:…`.
     pub fn item(&self, id: &str) -> Option<&Arc<Item>> {
         self.items.iter().find(|item| item.id == id)
+    }
+    /// What a version is called on the pages. One that is gone has only the name of its folder.
+    pub fn title_of(&self, name: &ModName) -> SharedString {
+        let title = self.game_mod(name).map(|own| own.display_name.as_str()).filter(|title| !title.is_empty());
+        title.unwrap_or_else(|| version_label(&name.mod_name)).to_owned().into()
     }
     pub fn game_mod(&self, name: &ModName) -> Option<&Arc<LibraryMod>> {
         self.mods.iter().find(|entry| entry.character_name == name.character_name && entry.mod_name == name.mod_name)
@@ -120,6 +126,8 @@ pub struct ArknightsLibrary {
     error: Option<SharedString>,
     /// Grows with every change of files, so that pictures made before are looked at again.
     revision: u64,
+    /// The same for the cover of a single Mod. Covers are drawn by the hundred in the background.
+    covers: HashMap<ModName, u64>,
     quality: Option<Rc<Quality>>,
 }
 
@@ -172,6 +180,16 @@ impl ArknightsLibrary {
             }
         })
         .detach();
+        // Also when it was changed in the settings or by the window in the game.
+        cx.spawn(async |this, cx| {
+            let mut changes = QUALITY_CHANGED.stream();
+            while let Some(quality) = changes.latest().await {
+                if this.update(cx, |this, cx| this.receive_quality(quality, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut this = Self {
             shared,
             active: false,
@@ -190,6 +208,7 @@ impl ArknightsLibrary {
             roster: Rc::default(),
             error: None,
             revision: 0,
+            covers: HashMap::new(),
             quality: None,
         };
         this.follow_game(cx);
@@ -213,9 +232,12 @@ impl ArknightsLibrary {
             return;
         }
         if change.reason == ChangeReason::Preview {
-            self.revision += 1;
             if let Some(name) = change.mod_name {
-                cx.emit(ArknightsEvent::Cover(ModName::new(change.character_name, name)));
+                let name = ModName::new(change.character_name, name);
+                *self.covers.entry(name.clone()).or_default() += 1;
+                cx.emit(ArknightsEvent::Cover(name));
+            } else {
+                self.revision += 1;
             }
             cx.notify();
             return;
@@ -464,8 +486,14 @@ impl ArknightsLibrary {
     pub fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
     }
-    pub fn revision(&self) -> u64 {
-        self.revision
+    /// The state of the files a picture was made from: of all, and of the cover of one Mod.
+    pub fn revision(&self, cover: Option<&ModName>) -> (u64, u64) {
+        (self.revision, cover.and_then(|name| self.covers.get(name)).copied().unwrap_or(0))
+    }
+    /// Pictures that were kept on disk are gone. Those on screen are asked for again.
+    pub fn pictures_cleared(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
+        cx.notify();
     }
 
     /// The choice of high resolution, nothing until it was read.
@@ -483,14 +511,16 @@ impl ArknightsLibrary {
         cx.spawn(async move |this, cx| {
             let request = QualityRequest { character_name, change };
             let state = task::attempt(move || arknights_quality(&request)).await?;
-            this.update(cx, |this, cx| {
-                if this.quality.as_deref() != Some(&state.quality) {
-                    this.quality = Some(Rc::new(state.quality));
-                    this.revision += 1;
-                    cx.emit(ArknightsEvent::Quality);
-                    cx.notify();
-                }
-            })
+            this.update(cx, |this, cx| this.receive_quality(state.quality, cx))
         })
+    }
+
+    fn receive_quality(&mut self, quality: Quality, cx: &mut Context<Self>) {
+        if self.quality.as_deref() != Some(&quality) {
+            self.quality = Some(Rc::new(quality));
+            self.revision += 1;
+            cx.emit(ArknightsEvent::Quality);
+            cx.notify();
+        }
     }
 }

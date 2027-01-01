@@ -8,8 +8,10 @@ mod filters;
 mod overview;
 mod parts;
 mod picker;
+mod sets;
 mod siblings;
 mod tiles;
+mod versions;
 
 use std::rc::Rc;
 
@@ -27,10 +29,12 @@ use qaqr_ui_library::imports::{self, ImportTarget};
 
 use crate::{
     library::{ArknightsLibrary, GAME},
+    places::Place,
     preview::stop_sounds,
 };
 use detail::Detail;
 use overview::Overview;
+pub use sets::WornSets;
 
 /// A page of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -41,6 +45,10 @@ pub enum Target {
     Story(SharedString),
     /// A thing that is listed by itself, by its id `item:…`.
     Item(SharedString),
+    /// Every version in one list, with a search in the spelling of its search box.
+    Versions(SharedString),
+    /// A page about no single thing.
+    Place(Place),
 }
 
 /// What to show first on a page.
@@ -55,8 +63,21 @@ pub enum Focus {
 #[derive(Clone)]
 pub struct Links {
     pub open: Rc<dyn Fn(Target, Option<Focus>, &mut Window, &mut App)>,
+    /// To where the user came from: the list as it was left, or the page before in a narrow window.
+    pub back: Rc<dyn Fn(&mut Window, &mut App)>,
     /// Opens a version in the manager, for the window in the game.
     pub open_in_manager: Option<Rc<dyn Fn(ModName, &mut Window, &mut App)>>,
+}
+
+impl Links {
+    /// Those of the manager, which follow the window's route.
+    pub fn of_manager() -> Self {
+        Self {
+            open: Rc::new(|target, focus, _, cx| open(target, focus, cx)),
+            back: Rc::new(|_, cx| session::open(Route::default(), cx)),
+            open_in_manager: None,
+        }
+    }
 }
 
 /// What a narrow window adds to the page.
@@ -76,6 +97,8 @@ impl Target {
             Self::Operator(name) => target.character = Some(name.clone()),
             Self::Story(id) => target.resource = Some(format!("story:{id}").into()),
             Self::Item(id) => target.resource = Some(id.clone()),
+            Self::Versions(query) => target.resource = Some(format!("versions:{query}").into()),
+            Self::Place(place) => target.resource = Some(format!("place:{}", place.id()).into()),
         }
         target.game_mod = match focus {
             Some(Focus::Mod(name)) => Some(name.clone().into()),
@@ -96,6 +119,10 @@ impl Target {
                 Self::Tab(Tab::parse(tab)?)
             } else if let Some(story) = resource.strip_prefix("story:") {
                 Self::Story(story.to_owned().into())
+            } else if let Some(query) = resource.strip_prefix("versions:") {
+                Self::Versions(query.to_owned().into())
+            } else if let Some(place) = resource.strip_prefix("place:") {
+                Self::Place(Place::parse(place)?)
             } else {
                 Self::Item(resource.clone())
             };
@@ -132,6 +159,10 @@ pub struct ArknightsPage {
     library: Entity<ArknightsLibrary>,
     overview: Entity<Overview>,
     detail: Option<Entity<Detail>>,
+    /// The open page that is about no single thing.
+    place: Option<(Place, AnyView)>,
+    /// A version of a category whose page is known once the library was read.
+    awaited: Option<ModName>,
     shown: Target,
     /// The pages before this one, for a narrow window.
     history: Vec<Target>,
@@ -142,9 +173,7 @@ pub struct ArknightsPage {
 impl ArknightsPage {
     /// The page of the manager. It follows the window's route.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let open =
-            Rc::new(|target: Target, focus: Option<Focus>, _: &mut Window, cx: &mut App| open(target, focus, cx));
-        let mut this = Self::build(None, Links { open, open_in_manager: None }, window, cx);
+        let mut this = Self::build(None, Links::of_manager(), window, cx);
         // The user may come back from Explorer.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -176,7 +205,11 @@ impl ArknightsPage {
         let open = Rc::new(move |target: Target, focus: Option<Focus>, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.show(target, focus, window, cx));
         });
-        let links = Links { open, open_in_manager: options.open_in_manager.clone() };
+        let this = cx.weak_entity();
+        let back = Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.go_back(window, cx));
+        });
+        let links = Links { open, back, open_in_manager: options.open_in_manager.clone() };
         let mut this = Self::build(Some(options), links, window, cx);
         this.shown = Target::Tab(Tab::Operators);
         this.overview.update(cx, |overview, cx| overview.select(Tab::Operators, cx));
@@ -199,10 +232,46 @@ impl ArknightsPage {
             }
         })
         .detach();
-        Self { library, overview, detail: None, shown: Target::Tab(Tab::All), history: Vec::new(), compact, links }
+        cx.observe_in(&library, window, |this, library, window, cx| {
+            if library.read(cx).has_mods()
+                && let Some(name) = this.awaited.take()
+            {
+                let (target, focus) = Target::of_mod(&name, cx);
+                this.go(target, focus, window, cx);
+            }
+        })
+        .detach();
+        Self {
+            library,
+            overview,
+            detail: None,
+            place: None,
+            awaited: None,
+            shown: Target::Tab(Tab::All),
+            history: Vec::new(),
+            compact,
+            links,
+        }
     }
 
     fn follow(&mut self, target: &LibraryTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.awaited = None;
+        // Presets, imports and the window in the game name a version by its folder. That of a
+        // category stands for no operator; its versions are on the pages of what they replace.
+        if let (Some(folder), None) = (&target.character, &target.resource)
+            && is_category_folder(folder)
+        {
+            let Some(name) = target.game_mod.as_ref().filter(|name| !name.starts_with("part:")) else {
+                return self.go(Target::Tab(Tab::of_folder(folder)), None, window, cx);
+            };
+            let name = ModName::new(folder.to_string(), name.to_string());
+            if self.library.read(cx).has_mods() {
+                let (target, focus) = Target::of_mod(&name, cx);
+                return self.go(target, focus, window, cx);
+            }
+            self.awaited = Some(name);
+            return self.go(Target::Tab(Tab::of_folder(folder)), None, window, cx);
+        }
         match Target::of_route(target) {
             Some((target, focus)) => self.go(target, focus, window, cx),
             // The library's own tab: back to where the lists were left.
@@ -225,11 +294,24 @@ impl ArknightsPage {
         if self.shown != target {
             stop_sounds(cx);
         }
+        self.place = match &target {
+            Target::Place(place) => match self.place.take() {
+                Some(open) if open.0 == *place => Some(open),
+                _ => Some((*place, place.open(self.links.clone(), window, cx))),
+            },
+            _ => None,
+        };
         match &target {
             Target::Tab(tab) => {
                 self.detail = None;
                 self.overview.update(cx, |overview, cx| overview.select(*tab, cx));
             }
+            Target::Versions(query) => {
+                self.detail = None;
+                let query = query.clone();
+                self.overview.update(cx, |overview, cx| overview.show_versions(query, window, cx));
+            }
+            Target::Place(_) => self.detail = None,
             _ => {
                 let kept = self.detail.clone().filter(|detail| {
                     *detail.read(cx).target() == target || detail.update(cx, |detail, cx| detail.switch(&target, cx))
@@ -262,13 +344,18 @@ impl ArknightsPage {
                 self.go(target, None, window, cx);
                 true
             }
-            None if self.detail.is_some() => {
+            None if self.detail.is_some() || self.place.is_some() => {
                 let tab = self.overview.read(cx).tab();
                 self.go(Target::Tab(tab), None, window, cx);
                 true
             }
             None => false,
         }
+    }
+
+    /// The operator whose page is open.
+    pub fn operator(&self) -> Option<&SharedString> {
+        if let Target::Operator(name) = &self.shown { Some(name) } else { None }
     }
 
     /// Movement and sound stop while the window is hidden. Shown again, it looks for changes.
@@ -316,9 +403,10 @@ impl Render for ArknightsPage {
                     }),
                 )
             }))
-            .child(div().flex_1().min_h_0().map(|page| match &self.detail {
-                Some(detail) => page.child(detail.clone()),
-                None => page.child(self.overview.clone()),
+            .child(div().flex_1().min_h_0().map(|page| match (&self.detail, &self.place) {
+                (_, Some((_, place))) => page.child(place.clone()),
+                (Some(detail), None) => page.child(detail.clone()),
+                (None, None) => page.child(self.overview.clone()),
             }))
             .child(self.drop_area())
     }
@@ -335,6 +423,8 @@ mod tests {
             (Target::Operator("能天使".into()), Some(Focus::Mod("原皮 · 立绘›A".into()))),
             (Target::Story("main_1".into()), Some(Focus::Part("avg/images/75_i02.ab".into()))),
             (Target::Item("item:arts/ui/namecardskin/[uc]nc_a.ab".into()), None),
+            (Target::Versions("标签:夏日 -旧".into()), None),
+            (Target::Place(super::Place::Storage), None),
         ];
         for (page, focus) in pages {
             let Route::Library(target) = page.route(focus.as_ref()) else { panic!("another page") };

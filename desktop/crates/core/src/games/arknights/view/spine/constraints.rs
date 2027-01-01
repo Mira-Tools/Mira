@@ -289,11 +289,11 @@ fn transform_local(skeleton: &mut Skeleton, data: &ConstraintData, own: &Transfo
                 pose.y += (target.y - pose.y + own.y) * mix.translate;
             }
             if mix.scale != 0. {
-                if pose.scale_x > 0.00001 {
+                if pose.scale_x != 0. {
                     pose.scale_x += (target.scale_x - pose.scale_x + own.scale_x) * mix.scale;
                     pose.scale_x /= skeleton.bones[bone].applied.scale_x;
                 }
-                if pose.scale_y > 0.00001 {
+                if pose.scale_y != 0. {
                     pose.scale_y += (target.scale_y - pose.scale_y + own.scale_y) * mix.scale;
                     pose.scale_y /= skeleton.bones[bone].applied.scale_y;
                 }

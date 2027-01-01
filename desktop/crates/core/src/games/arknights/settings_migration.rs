@@ -8,10 +8,11 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 
 use super::{
-    GAME,
+    GAME, history,
     layout::ModName,
     migration::{self, Package, PackageVersion},
     resource_groups::{bundle_of, merged_key, selection_key},
+    rotation,
     upkeep::Moved,
 };
 use crate::{
@@ -143,6 +144,8 @@ pub fn follow(moves: &[Moved]) -> Result<()> {
         versions: vec![PackageVersion { name: to.clone(), key: to.id(), path: PathBuf::new() }],
         selection: None,
     };
+    history::follow(moves)?;
+    rotation::follow(moves)?;
     apply(&moves.iter().map(package).collect::<Vec<_>>(), |_| {})
 }
 

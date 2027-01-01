@@ -9,7 +9,7 @@ use image::{RgbaImage, imageops};
 
 use super::{
     data::Blend,
-    pages::PageImage,
+    pages::{Page, PageImage},
     player::{Camera, DrawKind, Geometry, SpineModel, SpinePlayer, Vertex},
 };
 use crate::{prelude::*, task};
@@ -20,12 +20,12 @@ const SNAP: i64 = 256;
 const SMALL: usize = 160_000;
 
 /// A page with its mipmaps, each half the size of the one before.
-struct Texture {
+pub(super) struct Texture {
     levels: Vec<PageImage>,
 }
 
 impl Texture {
-    fn new(page: PageImage) -> Self {
+    pub(super) fn new(page: PageImage) -> Self {
         let mut levels = vec![page];
         while let Some(half) = levels.last().filter(|last| last.width.max(last.height) > 1).map(PageImage::halved) {
             levels.push(half);
@@ -49,7 +49,7 @@ impl Texture {
 
 impl PageImage {
     /// The picture at half its size, each pixel the mean of the four it covers.
-    fn halved(&self) -> Self {
+    pub(super) fn halved(&self) -> Self {
         let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
         let mut pixels = vec![0; width as usize * height as usize * 4];
         let row = |y: u32| &self.pixels[y.min(self.height - 1) as usize * self.width as usize * 4..][..self.width as usize * 4];
@@ -183,14 +183,18 @@ impl Band {
             let (u, v) = (change(&slopes[0]) as f32 * size[0], change(&slopes[1]) as f32 * size[1]);
             u * u + v * v
         };
-        let level = steps(|slope| slope.1).max(steps(|slope| slope.2)).log2() / 2.;
+        // The live view leans towards the larger level by as much.
+        let level = steps(|slope| slope.1).max(steps(|slope| slope.2)).log2() / 2. - 0.4;
         let Vertex { light, dark, bounds, .. } = *triangle.corners[0];
+        // Samples stay half a texel away from what lies beside the region.
+        let inset = |axis: usize| (0.5 / size[axis]).min((bounds[axis + 2] - bounds[axis]) / 2.);
+        let (dx, dy) = (inset(0), inset(1));
         self.cover(triangle, |band, at, x, y| {
             if clipped && !band.stencil[at] {
                 return;
             }
             let [u, v] = slopes.map(|(start, across, down)| (start + across * x as f64 + down * y as f64) as f32);
-            let (inside_u, inside_v) = (u.max(bounds[0]).min(bounds[2]), v.max(bounds[1]).min(bounds[3]));
+            let (inside_u, inside_v) = (u.max(bounds[0] + dx).min(bounds[2] - dx), v.max(bounds[1] + dy).min(bounds[3] - dy));
             if (inside_u - u).abs() * size[0] > 1. || (inside_v - v).abs() * size[1] > 1. {
                 return;
             }
@@ -244,7 +248,7 @@ impl Band {
 }
 
 /// Draws a frame on a transparent picture.
-fn render(geometry: &Geometry, textures: &[Texture], camera: Camera, width: u32, height: u32) -> RgbaImage {
+pub(super) fn render(geometry: &Geometry, textures: &[Texture], camera: Camera, width: u32, height: u32) -> RgbaImage {
     let (columns, lines) = (width as usize, height as usize);
     let place = |vertex: &Vertex| {
         let x = (f64::from(vertex.position[0]) - camera.x) * camera.zoom + f64::from(width) / 2.;
@@ -289,15 +293,13 @@ pub fn draw_model(model: Arc<SpineModel>, side: u32, enlarge: bool) -> Result<Rg
     let mut player = SpinePlayer::new(model);
     let bounds = player.bounds();
     let (width, height) = fitted(bounds.width, bounds.height, side, enlarge);
-    player.resize(width.into(), height.into());
-    player.reset_camera();
-    let camera = player.camera();
+    let camera = player.camera(width.into(), height.into());
     Ok(render(player.frame(), &textures, camera, width, height))
 }
 
 /// A picture made smaller, or as it is when it is small enough.
-pub fn shrink(picture: &Path, side: u32) -> Result<RgbaImage> {
-    let mut page = PageImage::open(picture, true)?;
+pub fn shrink(picture: &Page, side: u32) -> Result<RgbaImage> {
+    let mut page = picture.decode()?;
     let (width, height) = fitted(page.width.into(), page.height.into(), side, false);
     let whole = (page.width, page.height) == (width, height);
     while page.width >= width * 2 && page.height >= height * 2 {
@@ -307,6 +309,11 @@ pub fn shrink(picture: &Path, side: u32) -> Result<RgbaImage> {
     if !whole {
         picture = imageops::resize(&picture, width, height, imageops::FilterType::Triangle);
     }
+    Ok(straight(picture))
+}
+
+/// Divides premultiplied colours by their coverage, as picture files have them.
+pub(super) fn straight(mut picture: RgbaImage) -> RgbaImage {
     for pixel in picture.pixels_mut() {
         let [red, green, blue, alpha] = pixel.0;
         if alpha != 0 && alpha != 255 {
@@ -314,5 +321,5 @@ pub fn shrink(picture: &Path, side: u32) -> Result<RgbaImage> {
             pixel.0 = [straight(red), straight(green), straight(blue), alpha];
         }
     }
-    Ok(picture)
+    picture
 }

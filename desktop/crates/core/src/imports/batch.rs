@@ -13,7 +13,7 @@ use super::{
     folder::Folder,
     integrated::{self, IntegratedOptions},
     local::{self, LocalImport},
-    shared_namespaces,
+    nested, shared_namespaces,
     stage::{self, CopyOptions, PublishOptions, Stage},
     target::{self, ImportTarget},
 };
@@ -161,6 +161,8 @@ struct Analysis<'a> {
     total: usize,
     item: &'a ImportItem,
     password: Option<&'a str>,
+    /// What opened the archives in which another one is locked. The password is for that one.
+    opened: &'a Opened,
     cancel: &'a task::CancelToken,
 }
 
@@ -215,6 +217,9 @@ impl Analysis<'_> {
         let item = self.item;
         let source = item.path.as_path();
         let data = fs::metadata(source).with_context(|| source.display().to_string())?;
+        if data.is_dir() && settings::active_game_id() == ARKNIGHTS && arknights::pack::is_pack(source) {
+            return self.prepare_copy(source);
+        }
         if let Some(chosen) = item.managed.as_ref().filter(|chosen| chosen.content_type != InstallContentType::Mod) {
             let target = managed::describe_target(chosen.content_type, &chosen.game_id, &chosen.importer);
             let target = managed::ManagedTarget { suggested: chosen.suggested, ..target };
@@ -227,12 +232,18 @@ impl Analysis<'_> {
         if batch_scan::is_large_archive(source) {
             return Ok(self.outcome(PreparedStatus::TooLarge, Some(batch_scan::large_archive_message(source))));
         }
+        self.prepare_copy(source)
+    }
+
+    /// Unpacks the source to a folder of its own, where it can be laid out for the install.
+    fn prepare_copy(&self, source: &Path) -> Result<PreparedImport> {
+        let item = self.item;
         let folder = temp::root_near(source, &format!(".qaqm-batch-{}", uuid::Uuid::new_v4()))?;
         let unpacked = self.unpack(source, &folder).and_then(|unpacked| {
             system::files::assert_has_files(&folder, "Batch decrypt")?;
-            Ok(unpacked)
+            unpacked.map(|unpacked| self.look_inside(source, &folder, unpacked)).transpose()
         });
-        let Unpacked { name, unlocked } = match unpacked {
+        let Unpacked { name, unlocked, inside } = match unpacked {
             Ok(Some(unpacked)) => unpacked,
             other => {
                 let _ = fs::remove_dir_all(&folder);
@@ -246,13 +257,17 @@ impl Analysis<'_> {
             (None, [only], []) => only.name(),
             _ => item.name.clone(),
         };
-        let described = self.describe(&contents, Some(own_name));
+        let described = inside.complete(self.describe(&contents, Some(own_name)));
         prepared().insert(folder.clone(), (Instant::now(), unlocked));
         Ok(PreparedImport { prepared: Some(folder), ..described })
     }
 
     /// Nothing for a video that is only a video.
     fn unpack(&self, source: &Path, folder: &Path) -> Result<Option<Unpacked>> {
+        if source.is_dir() {
+            stage::copy_tree(source, folder, &mut CopyOptions { progress: None, cancel: self.cancel.clone() })?;
+            return Ok(Some(Unpacked::default()));
+        }
         let kind = extension(source);
         if self.item.disguised.unwrap_or_else(|| disguised::is_disguised(source)) {
             self.running(t!("backend.imports.batch.preparingVideoDecryption"));
@@ -265,7 +280,7 @@ impl Analysis<'_> {
                     ..Default::default()
                 });
             })?;
-            return Ok(Some(Unpacked { name, unlocked: None }));
+            return Ok(Some(Unpacked { name, ..Default::default() }));
         }
         match kind.as_str() {
             "mp4" => {
@@ -276,12 +291,43 @@ impl Analysis<'_> {
             "rar" | "7z" | "exe" => self.running(t!("backend.imports.batch.extractingArchive")),
             _ if local::is_loose_mod(source, &settings::active_game_id()) => {
                 fs::copy(source, folder.join(source.file_name().unwrap_or_default()))?;
-                return Ok(Some(Unpacked { name: None, unlocked: None }));
+                return Ok(Some(Unpacked::default()));
             }
             _ => bail!(t!("backend.imports.batch.unsupportedFormat")),
         }
-        let unlocked = unpack_archive(source, folder, self.password, self.cancel)?;
-        Ok(Some(Unpacked { name: None, unlocked }))
+        let before = opened(self.opened).get(&self.index).cloned();
+        let password = before.as_ref().map_or(self.password, |outer| outer.password.as_deref());
+        let unlocked = unpack_archive(source, folder, password, self.cancel)?;
+        Ok(Some(Unpacked { unlocked, ..Default::default() }))
+    }
+
+    /// Lays out an archive that describes its contents, and opens the archives inside any other.
+    fn look_inside(&self, source: &Path, folder: &Path, unpacked: Unpacked) -> Result<Unpacked> {
+        let game_id = settings::active_game_id();
+        if game_id == ARKNIGHTS
+            && let Some(pack) = arknights::pack::unfold(folder)?
+        {
+            let names = pack.names.clone();
+            let name = if let [only] = names.as_slice() { Some(only.clone()) } else { unpacked.name };
+            let inside = Inside { several: names.len() > 1, names, left_out: pack.refused.clone() };
+            return Ok(Unpacked { name, inside, ..unpacked });
+        }
+        let used = unpacked.unlocked.as_ref().map(|archive| archive.password.clone());
+        let passwords = || {
+            let given = [used.clone(), self.password.map(str::to_owned)];
+            given.into_iter().flatten().chain(hints::supplied(source).unwrap_or_default()).collect()
+        };
+        let locked = |inner: &str| {
+            let mut known = opened(self.opened);
+            // The first password of the user may have been for the outer archive.
+            let asked = known.contains_key(&self.index);
+            known.insert(self.index, Outer { password: used.clone(), inner: inner.to_owned(), asked });
+        };
+        let options = nested::Options { game_id: &game_id, passwords: &passwords, locked: &locked, cancel: self.cancel };
+        let found = nested::open(folder, &options)?;
+        let inner = found.password.map(|password| Unlocked { file: source.into(), password });
+        let inside = Inside { several: found.several, names: Vec::new(), left_out: found.failed };
+        Ok(Unpacked { unlocked: unpacked.unlocked.or(inner), inside, ..unpacked })
     }
 
     /// Whether the contents are a pack, several Mods or one.
@@ -305,10 +351,51 @@ impl Analysis<'_> {
     }
 }
 
+/// An archive that is open, and the one inside that is not.
+#[derive(Clone)]
+struct Outer {
+    password: Option<String>,
+    inner: String,
+    /// A password for the inner one was asked for before.
+    asked: bool,
+}
+
+/// By the position of the item.
+type Opened = Mutex<HashMap<usize, Outer>>;
+
+fn opened(known: &Opened) -> std::sync::MutexGuard<'_, HashMap<usize, Outer>> {
+    known.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
 struct Unpacked {
     /// The name a disguised Mod has inside.
     name: Option<String>,
     unlocked: Option<Unlocked>,
+    inside: Inside,
+}
+
+/// What a package turned out to hold once it was laid out.
+#[derive(Default)]
+struct Inside {
+    several: bool,
+    /// The versions of an archive that describes them. Nothing for any other package.
+    names: Vec<String>,
+    left_out: Vec<String>,
+}
+
+impl Inside {
+    fn complete(self, prepared: PreparedImport) -> PreparedImport {
+        let remark = (!self.left_out.is_empty())
+            .then(|| t!("desktop.import.nested.leftOut", names = self.left_out.join(&t!("common.listSeparator"))));
+        let prepared = PreparedImport { several: self.several, remark, ..prepared };
+        if self.names.is_empty() {
+            return prepared;
+        }
+        // It is said what they are, whatever the folders look like.
+        let multi_mods = if self.several { self.names } else { Vec::new() };
+        PreparedImport { multi_mods, integrated: None, integrated_ambiguous: false, ..prepared }
+    }
 }
 
 /// How the log counts a list of outcomes.
@@ -331,13 +418,15 @@ pub struct Preparation {
     results: Vec<PreparedImport>,
     /// What the next run works on, with the passwords to try.
     open: Vec<(usize, Option<String>)>,
+    opened: std::sync::Arc<Opened>,
     cancel: task::CancelToken,
 }
 
 impl Preparation {
     pub fn new(items: Vec<ImportItem>) -> Self {
         let open = (0..items.len()).map(|index| (index, None)).collect();
-        Self { results: vec![PreparedImport::default(); items.len()], items, open, cancel: Default::default() }
+        let results = vec![PreparedImport::default(); items.len()];
+        Self { results, items, open, opened: Default::default(), cancel: Default::default() }
     }
 
     /// Stops [`run`](Self::run) at once, from any thread. What was unpacked so far is removed.
@@ -348,8 +437,10 @@ impl Preparation {
     /// Works on everything still open and returns the archives that need a password. Nothing left
     /// to ask means it is finished. Progress goes to [`PREPARE_PROGRESS`].
     pub fn run(&mut self) -> Vec<PasswordQuestion> {
-        let cancel = self.cancel.clone();
-        self.run_with(|index, total, item, password| Analysis { index, total, item, password, cancel: &cancel }.run())
+        let (cancel, opened) = (self.cancel.clone(), self.opened.clone());
+        self.run_with(|index, total, item, password| {
+            Analysis { index, total, item, password, opened: &opened, cancel: &cancel }.run()
+        })
     }
 
     fn run_with(
@@ -378,11 +469,14 @@ impl Preparation {
             return Vec::new();
         }
         let locked = round.iter().filter(|(index, _)| self.results[*index].status == PreparedStatus::NeedsPassword);
+        let opened = opened(&self.opened);
         locked
-            .map(|(index, password)| PasswordQuestion {
-                index: *index,
-                name: self.items[*index].planned().into_iter().map(|item| item.display_path).next().unwrap_or_default(),
-                wrong: password.is_some(),
+            .map(|(index, password)| {
+                let name = self.items[*index].planned().into_iter().map(|item| item.display_path).next().unwrap_or_default();
+                match opened.get(index) {
+                    Some(outer) => PasswordQuestion { index: *index, name: format!("{name} › {}", outer.inner), wrong: outer.asked },
+                    None => PasswordQuestion { index: *index, name, wrong: password.is_some() },
+                }
             })
             .collect()
     }
@@ -571,6 +665,12 @@ impl Installation {
             requests: self.requests,
             cancel: self.cancel,
         };
+        let _import = (batch.game_id == ARKNIGHTS).then(|| {
+            let root = |request: &ImportRequest| request.plan_root.clone().filter(|root| !root.as_os_str().is_empty());
+            let package = |request: &ImportRequest| root(request).unwrap_or_else(|| request.source.clone());
+            let packages: Vec<_> = batch.requests.iter().map(|request| (&*request.mod_name, package(request))).collect();
+            arknights::import_log::begin(packages.iter().map(|(name, source)| (*name, source.as_path())))
+        });
         let sources: Vec<_> = batch.requests.iter().map(|request| &request.source).collect();
         let input = json!({ "paths": sources });
         let _ = operation_log::observe("batch:add-mods", &input, || {
@@ -599,6 +699,7 @@ impl Batch {
             });
             let steps = if result.success { result.mod_count } else { 0 };
             progress.complete(&result.mod_name, result.success, steps);
+            let result = ImportResult { presets: arknights::pack::presets_of(origin(&request)), ..result };
             self.close_request(&request, &result);
             self.results.push(result);
         }
@@ -692,7 +793,8 @@ impl Batch {
                 cancel: self.cancel.clone(),
                 disguised: request.disguised.filter(|_| request.prepared.is_none()),
                 ..Default::default()
-            });
+            })
+            .inspect(|result| arknights::pack::describe(origin(request), origin(request), &result.installed_mod_dirs));
         }
         self.install_single(index, request, &route, result, progress)
     }
@@ -754,6 +856,7 @@ impl Batch {
             entry.appearance_section_id = Some(self.assign_appearance(request, &entry)?);
             if game_id == ARKNIGHTS {
                 let imported = arknights::service::prepare_imported_mod(&entry.target_path, true)?;
+                arknights::pack::describe(source, &folder, &imported.installed);
                 result.skipped_versions.extend(imported.skipped);
                 let names = arknights::service::describe_versions(&imported.installed);
                 result.unavailable_versions.extend(arknights::service::describe_versions(&imported.unavailable));

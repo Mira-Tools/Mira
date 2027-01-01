@@ -1,29 +1,38 @@
-//! What a Mod or the game holds, listed and unpacked by the tools for showing.
+//! What a Mod or the game holds, listed and unpacked for showing.
 //!
-//! The tools write plain JSON, PNG and audio files. Each source's results stay in a folder of
-//! `Preview` named after its files' identities, so a changed Mod gets a new one; the newest few
-//! are kept. The Electron manager names and reads the same folders.
+//! Mods that are made of whole models and pictures are read where they lie. For everything else
+//! the tools write a list, the files of models as they are, pictures and sounds. Each source's
+//! results stay in a folder of `Preview` named after its files' identities, so a changed Mod gets
+//! a new one; the newest are kept. Pictures are as the Mod or the game has them: how they look
+//! enlarged is a question of its own, see [`enlarged`].
 
+pub mod enlarged;
 mod flights;
 mod host;
 mod items;
+mod loose;
 mod service;
 mod source;
 mod stills;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use super::{
     appearance::Form,
     resource_groups::{BundlePart, Stage},
+    view::spine::{self, ModelFiles, Page, SpineModel},
+    voices,
 };
 pub use super::preview_worker::Priority;
 pub use self::{host::{enabled_mods, operator_catalogue}, items::preview_key};
 pub(super) use self::items::is_mask;
 use self::service::{Opening, PREVIEWS};
-use super::deployment::ModEntry;
+use super::plan::ModEntry;
 use crate::{characters::images::ImageSource, prelude::*};
 
 /// Where a preview reads from.
@@ -262,9 +271,11 @@ impl PreviewListing {
 
     /// Whether an item belongs to a part, or to the bundle `part` names.
     pub fn in_part(&self, item: &PreviewItem, part: &str) -> bool {
-        self.part_keys
-            .get(&item.id)
-            .is_some_and(|key| key == part || key.split("::").next() == Some(part))
+        // Recordings are a version of every language they are heard in.
+        let speaker = |key: &str| voices::split(key).map(|(_, file)| file.to_owned());
+        self.part_keys.get(&item.id).is_some_and(|key| {
+            key == part || key.split("::").next() == Some(part) || speaker(key).is_some_and(|own| Some(own) == speaker(part))
+        })
     }
 
     pub fn unreadable_bundles(&self) -> usize {
@@ -279,12 +290,21 @@ pub struct ItemFiles {
     /// The folder the names below are in.
     #[serde(skip)]
     pub directory: PathBuf,
+    /// A picture or a model of a loose Mod, whose files are shown where they lie.
+    #[serde(skip)]
+    pub page: Option<Page>,
+    #[serde(skip)]
+    pub parts: Option<Arc<ModelFiles>>,
     /// Why the item cannot be shown.
     pub error: Option<String>,
     pub image: Option<String>,
+    /// The coverage of the picture, where the game keeps it apart.
+    pub mask: Option<String>,
+    /// What the picture is, for finding its enlarged version.
+    pub from: Option<Value>,
     pub width: u32,
     pub height: u32,
-    /// A Spine model, for [`super::view::spine_model`].
+    /// The description of a Spine model, see [`ItemFiles::model_files`].
     pub model: Option<String>,
     pub model_version: Option<u32>,
     pub origins: Origins,
@@ -307,8 +327,47 @@ impl ItemFiles {
     pub fn path(&self, name: &str) -> PathBuf {
         self.directory.join(name)
     }
-    pub fn image_path(&self) -> Option<PathBuf> {
-        self.image.as_deref().map(|name| self.path(name))
+    /// The picture of an item that is one.
+    pub fn picture(&self) -> Option<Page> {
+        let image = self.image.as_deref();
+        self.page.clone().or_else(|| image.map(|image| self.page_of(image, self.mask.as_deref(), self.from.as_ref())))
+    }
+
+    /// A picture among the unpacked files.
+    fn page_of(&self, image: &str, mask: Option<&str>, from: Option<&Value>) -> Page {
+        Page { path: self.path(image), mask: mask.map(|mask| self.path(mask)), from: from.cloned(), ..Page::default() }
+    }
+
+    /// A figure of a story portrait, or one of its faces.
+    pub fn figure(&self, variant: &PortraitVariant) -> Page {
+        self.page_of(&variant.image, variant.mask.as_deref(), variant.from.as_ref())
+    }
+
+    pub fn expression(&self, own: &Expression) -> Page {
+        self.page_of(&own.image, own.mask.as_deref(), own.from.as_ref())
+    }
+
+    /// What stands for the item in a list: its picture, or the figure of a portrait.
+    pub fn cover(&self) -> Option<Page> {
+        self.picture().or_else(|| self.variants.first().map(|variant| self.figure(variant)))
+    }
+
+    /// The item as a small picture: a model in its first pose, or the artwork itself. Nothing for
+    /// what cannot be seen.
+    pub fn draw(&self, side: u32, enlarge: bool) -> Result<Option<image::RgbaImage>> {
+        if self.parts.is_some() || self.model.is_some() {
+            return spine::draw_model(SpineModel::open(&*self.model_files()?)?, side, enlarge).map(Some);
+        }
+        self.cover().map(|page| spine::shrink(&page, side)).transpose()
+    }
+
+    /// The files of an item that is a model.
+    pub fn model_files(&self) -> Result<Arc<ModelFiles>> {
+        if let Some(parts) = &self.parts {
+            return Ok(parts.clone());
+        }
+        let name = self.model.as_deref().context("The item is no model")?;
+        ModelFiles::read(&self.path(name)).map(Arc::new)
     }
 }
 
@@ -332,6 +391,8 @@ impl Origins {
 #[serde(rename_all = "camelCase", default)]
 pub struct PortraitVariant {
     pub image: String,
+    pub mask: Option<String>,
+    pub from: Option<Value>,
     pub width: u32,
     pub height: u32,
     pub expressions: Vec<Expression>,
@@ -344,6 +405,8 @@ pub struct PortraitVariant {
 pub struct Expression {
     pub number: u32,
     pub image: String,
+    pub mask: Option<String>,
+    pub from: Option<Value>,
     /// It replaces the whole figure instead of the face.
     pub whole: bool,
 }
@@ -368,13 +431,11 @@ pub struct ExtractRequest {
     pub priority: Priority,
     /// Unpacks again although the item was written before, after one of its files went missing.
     pub repair: bool,
-    /// High resolution or the original pixels, whatever the user's setting is.
-    pub enhance: Option<bool>,
 }
 
 impl ExtractRequest {
     pub fn new(source: PreviewSource, key: impl Into<String>, ids: Vec<String>) -> Self {
-        Self { source, key: key.into(), ids, priority: Priority::User, repair: false, enhance: None }
+        Self { source, key: key.into(), ids, priority: Priority::User, repair: false }
     }
 }
 
@@ -395,6 +456,11 @@ pub fn open(source: &PreviewSource) -> Result<PreviewListing> {
 /// Unpacks items once; later requests read what is already there.
 pub fn extract(request: &ExtractRequest) -> Result<HashMap<String, ItemFiles>> {
     PREVIEWS.extract(request)
+}
+
+/// Where the files of an item are for the parts of a comparison: the bundle it belongs to.
+pub fn bundle_of_item(item: &PreviewItem) -> &str {
+    if item.bundle.is_empty() { &item.source } else { &item.bundle }
 }
 
 /// The small picture a list shows of a part: the artwork itself, a portrait's figure or a model
@@ -424,6 +490,11 @@ pub(super) fn open_for(source: &PreviewSource, priority: Priority, comparison: b
 pub(super) fn describe_folder(folder: &Path, library: &Path) -> Result<(Map<String, Value>, String)> {
     let found = source::mod_source(folder, library, None, "")?;
     Ok((found.request, found.key))
+}
+
+/// Removes everything unpacked that is not on screen.
+pub(super) fn clear() {
+    PREVIEWS.prune(&PREVIEWS.root(), 0);
 }
 
 /// A small copy of a picture outside the results.

@@ -1,6 +1,6 @@
 //! What a source is made of: the request the tools read it by, and the name of its results.
 
-use super::*;
+use super::{loose::LooseFile, *};
 use crate::{
     games::arknights::{
         files::{self, ReadOptions, WalkOptions},
@@ -10,8 +10,8 @@ use crate::{
 };
 
 /// The version of the lists and files the tools write. Results of another one are not used.
-/// 13 combines the coverage of independently compressed Spine pages.
-const GENERATION: u32 = 13;
+/// 14 has models as the files they are and pictures as the game or the Mod has them.
+const GENERATION: u32 = 14;
 
 /// A source that was found, and the name of the folder its results are kept in.
 #[derive(Clone, Debug)]
@@ -22,6 +22,8 @@ pub(super) struct Resolved {
     pub character_name: String,
     /// The game bundle the source is, by its logical path.
     pub bundle: Option<String>,
+    /// The files of a Mod.
+    pub files: Arc<Vec<LooseFile>>,
 }
 
 impl Resolved {
@@ -30,7 +32,7 @@ impl Resolved {
     }
 }
 
-/// The name of a results folder. The Electron manager computes the same one.
+/// The name of a results folder.
 pub(super) fn digest(parts: &[Value]) -> String {
     let mut all = vec![json!(GENERATION)];
     all.extend_from_slice(parts);
@@ -58,16 +60,25 @@ pub(super) fn mod_source(folder: &Path, library: &Path, game: Option<&Path>, ver
         let file = file.strip_prefix(&root).unwrap_or(file).replace('\\', "/");
         json!({ "file": file, "bundle": bundle, "target": target })
     };
+    let mut files = Vec::with_capacity(walked.files.len());
     let mut masked = walked.files.iter().any(|file| is_mask(&file.name));
     let mut bindings = Vec::with_capacity(read.bindings.len());
     for (file, binding) in read.bindings.iter() {
         masked |= is_mask(&binding.target);
         bindings.push(entry(file, &binding.bundle, &binding.target));
     }
-    for file in walked.files.iter().filter(|file| read.bindings.get(&file.path).is_none()) {
+    for file in &walked.files {
+        let relative = file.relative.replace('\\', "/");
+        if let Some(binding) = read.bindings.get(&file.path) {
+            files.push(LooseFile { relative, target: binding.target.clone(), bundle: binding.bundle.clone() });
+            continue;
+        }
+        let mut own = LooseFile { relative, target: file.name.clone(), bundle: String::new() };
         if let Some(binding) = loose_binding(&file.name) {
             bindings.push(entry(&file.path.to_string_lossy().to_lowercase(), &binding.bundle, &binding.target));
+            (own.target, own.bundle) = (binding.target, binding.bundle);
         }
+        files.push(own);
     }
     let own = walked.files.iter().map(|file| (&file.relative, json!([file.relative, file.size, file.modified, file.changed])));
     let documents = read.manifests.iter().map(|file| (&file.relative, json!([file.relative, file.size, file.modified, file.changed])));
@@ -85,5 +96,5 @@ pub(super) fn mod_source(folder: &Path, library: &Path, game: Option<&Path>, ver
     let key = digest(&[json!(place.to_lowercase()), json!(game.to_lowercase()), json!(version), json!(entries)]);
     let request = json!({ "source": folder, "gamePath": game, "bindings": bindings });
     let Value::Object(request) = request else { unreachable!() };
-    Ok(Resolved { key, request, character_name: String::new(), bundle: None })
+    Ok(Resolved { key, request, character_name: String::new(), bundle: None, files: Arc::new(files) })
 }

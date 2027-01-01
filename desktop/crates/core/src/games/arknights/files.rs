@@ -36,8 +36,43 @@ pub fn is_bundle(extension: &str) -> bool {
     matches!(extension, ".ab" | ".bundle" | ".unity3d")
 }
 
+/// `.wav`, `.ogg`, `.mp3`, `.fsb`: a sound, in the container the game's player opens.
+pub fn is_sound(extension: &str) -> bool {
+    matches!(extension, ".wav" | ".ogg" | ".mp3" | ".fsb")
+}
+
 pub fn is_resource(extension: &str) -> bool {
-    matches!(extension, ".png" | ".skel" | ".atlas" | ".wav" | ".txt" | ".json" | ".ini")
+    matches!(extension, ".png" | ".skel" | ".atlas" | ".txt" | ".json" | ".ini") || is_sound(extension)
+}
+
+/// Pictures the builder does not read itself, and packages of edits. The tools turn them into PNG
+/// and bound resources.
+pub fn is_foreign(extension: &str) -> bool {
+    let picture = matches!(
+        extension,
+        ".jpg" | ".jpeg" | ".jfif" | ".webp" | ".bmp" | ".tga" | ".dds" | ".astc" | ".ktx" | ".ktx2"
+    );
+    picture || extension == ".emip"
+}
+
+/// Files that are no bundle whatever their first bytes are, so that nobody looks.
+fn is_known(extension: &str) -> bool {
+    is_bundle(extension)
+        || is_resource(extension)
+        || is_foreign(extension)
+        || matches!(extension, ".md" | ".url" | ".html" | ".lnk" | ".gif" | ".mp4" | ".zip" | ".rar" | ".7z" | ".psd" | ".pdf")
+}
+
+/// Whether a file is a game bundle by its first bytes. Authors give them all kinds of names.
+pub fn holds_bundle(path: &Path) -> bool {
+    let mut head = [0; 8];
+    let read = fs::File::open(path).and_then(|mut file| io::Read::read_exact(&mut file, &mut head));
+    read.is_ok() && matches!(&head, b"UnityFS\0" | b"UnityWeb" | b"UnityRaw")
+}
+
+/// Values for objects of a bundle, `<bundle>.objects.json`. Those of several Mods add up.
+pub fn is_values(name: &str) -> bool {
+    name.to_lowercase().ends_with(".objects.json")
 }
 
 /// The extension in lower case with its dot, empty without one.
@@ -158,7 +193,7 @@ pub struct FileEntry {
     /// Below the scanned folder, with backslashes.
     pub relative: String,
     pub name: String,
-    /// In lower case, with its dot.
+    /// In lower case, with its dot. `.ab` for a bundle under another name.
     pub extension: String,
     /// `mtimeMs` and `ctimeMs` with the size; zero in a scan without them.
     pub size: u64,
@@ -252,9 +287,13 @@ pub fn walk(root: &Path, options: WalkOptions, checks: Option<&LinkChecks>) -> R
                     if size > MAX_FILE || walk.bytes > walk.options.max_bytes {
                         return Err(too_large());
                     }
+                    let mut kind = extension(&name);
+                    if !is_known(&kind) && holds_bundle(&path) {
+                        kind = ".ab".to_owned();
+                    }
                     walk.found.files.push(FileEntry {
                         relative: relative(&path, walk.root),
-                        extension: extension(&name),
+                        extension: kind,
                         name,
                         path,
                         size,
@@ -317,13 +356,22 @@ fn invalid() -> Error {
     crate::error::anyhow!(t!("arknights.errors.invalidManifest"))
 }
 
-/// What a file replaces: a texture or model of one of the game's bundles.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// The object of a bundle a file replaces. Its id is the same on every platform.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ObjectRef {
+    /// 64 bits, as text.
+    pub path_id: String,
+    /// `Texture2D`, `TextAsset` or `AudioClip`.
+    pub kind: String,
+    pub name: String,
+}
+
+/// What a file replaces: a texture, model or sound of one of the game's bundles.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Binding {
     pub bundle: String,
     pub target: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object: Option<ObjectRef>,
     pub appearance_aliases: Vec<String>,
 }
 
@@ -627,6 +675,7 @@ impl Reader<'_> {
             let binding = Binding {
                 bundle: logical_key(&bundle).unwrap_or_default(),
                 target: target.to_owned(),
+                object: object(item)?,
                 appearance_aliases: aliases(&item["appearanceAliases"])?,
             };
             files.push(lower(&file));
@@ -647,6 +696,15 @@ impl Reader<'_> {
         });
         Ok(())
     }
+}
+
+fn object(item: &Value) -> Result<Option<ObjectRef>> {
+    let Some(id) = item.get("pathId") else { return Ok(None) };
+    let id = id.as_str().filter(|id| id.parse::<i64>().is_ok()).ok_or_else(invalid)?;
+    let text = |name: &str| item[name].as_str().unwrap_or_default().to_owned();
+    // The type tells which of the bundle's objects may have the id. Without it the name decides.
+    let found = ObjectRef { path_id: id.to_owned(), kind: text("type"), name: text("name") };
+    Ok(Some(found).filter(|found| !found.kind.is_empty()))
 }
 
 fn aliases(value: &Value) -> Result<Vec<String>> {
@@ -779,13 +837,14 @@ fn merge_hints(assets: &mut Map<String, Value>, bundle: String, hints: &[Value])
 }
 
 /// What a file is to the loader.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Identity {
     pub key: String,
     /// Empty when nothing says which bundle the file is for.
     pub bundle: String,
     pub path: PathBuf,
     pub target: String,
+    pub object: Option<ObjectRef>,
     pub appearance_aliases: Vec<String>,
 }
 
@@ -838,12 +897,12 @@ fn inspect_with(root: &Path, checks: Option<&LinkChecks>, loadable: bool) -> Res
         if !loadable && matches!(file.extension.as_str(), ".ini" | ".txt" | ".json") && !is_model(&file.name) {
             continue;
         }
-        let Binding { bundle, target, appearance_aliases } = match read.bindings.get(&file.path) {
+        let Binding { bundle, target, object, appearance_aliases } = match read.bindings.get(&file.path) {
             Some(binding) => binding.clone(),
             None => Binding { target: file.name.clone(), ..Binding::default() },
         };
         let mut key = resource_key(&target);
-        if file.extension == ".wav"
+        if is_sound(&file.extension)
             && let Some((_, voice)) = voices.iter().find(|(folder, _)| inside(&file.path, folder))
         {
             key = format!("audio:{voice}/{key}");
@@ -858,7 +917,7 @@ fn inspect_with(root: &Path, checks: Option<&LinkChecks>, loadable: bool) -> Res
                 seen.insert(identity, &file.relative);
             }
         }
-        identities.push(Identity { key, bundle, path: file.path.clone(), target, appearance_aliases });
+        identities.push(Identity { key, bundle, path: file.path.clone(), target, object, appearance_aliases });
     }
     let kind = if !bundles.is_empty() {
         ModKind::Bundle
@@ -898,16 +957,27 @@ fn voice_folders(resources: &[FileEntry]) -> Vec<(PathBuf, String)> {
     folders
 }
 
+/// The codes of what keeps a Mod out of a build.
+pub const UNCONVERTED: &str = "unconverted";
+pub const NO_RESOURCES: &str = "noResources";
+pub const COLLISION: &str = "collision";
+
 /// What a build takes of a Mod. Fails when it holds nothing loadable, an unconverted bundle or
 /// two files for one resource.
 pub fn assert_loadable(root: &Path, checks: Option<&LinkChecks>) -> Result<Inspection> {
     let found = inspect_with(root, checks, true)?;
-    ensure!(found.bundles.is_empty(), t!("arknights.errors.convertFirst"));
-    ensure!(!found.resources.is_empty(), t!("arknights.errors.noResources"));
+    assert_converted(&found)?;
+    if found.resources.is_empty() {
+        return Err(coded(NO_RESOURCES, t!("arknights.errors.noResources")));
+    }
     if let Some(collision) = found.collisions.first() {
-        bail!(t!("arknights.errors.collision", name = collision.key));
+        return Err(coded(COLLISION, t!("arknights.errors.collision", name = collision.key)));
     }
     Ok(found)
+}
+
+pub fn assert_converted(found: &Inspection) -> Result<()> {
+    if found.bundles.is_empty() { Ok(()) } else { Err(coded(UNCONVERTED, t!("arknights.errors.convertFirst"))) }
 }
 
 /// The documents of the database as the worker takes them, with paths below the Mod.
@@ -949,6 +1019,19 @@ pub(super) fn worker_bindings(manifests: &[Manifest]) -> Option<WorkerBindings> 
         }
     }
     (!found.bindings.is_empty()).then_some(found)
+}
+
+/// The assets the documents remember of each bundle, by which a build finds one that an update moved.
+pub(super) fn remembered_assets(manifests: &[Manifest]) -> Map<String, Value> {
+    let mut found = Map::new();
+    for manifest in manifests {
+        for (bundle, hints) in manifest.document.data["bundleAssets"].as_object().into_iter().flatten() {
+            if let (Some(bundle), Some(hints)) = (logical_key(bundle), hints.as_array()) {
+                merge_hints(&mut found, bundle, hints);
+            }
+        }
+    }
+    found
 }
 
 /// The content of a whole Mod, switched-off folders included.
@@ -1146,6 +1229,19 @@ mod tests {
         assert!(store_bindings(&root, &root).is_err(), "a conflicting document is not replaced");
         mod_folder.bind("", "../outside.png", "a.ab");
         assert!(inspect(&root).is_err());
+    }
+
+    #[test]
+    fn a_bundle_is_known_by_its_first_bytes_whatever_it_is_called() {
+        let mod_folder = Fixture::new();
+        mod_folder.write("char_x", "UnityFS\0and more");
+        mod_folder.write("data.bytes", "UnityFS\0and more");
+        mod_folder.write("notes.md", "UnityFS\0and more");
+        mod_folder.write("other.bytes", "something else");
+        let found = inspect(&mod_folder.root()).unwrap();
+        let mut names: Vec<_> = found.bundles.iter().map(|file| file.name.as_str()).collect();
+        names.sort();
+        assert_eq!((found.kind, names), (ModKind::Bundle, vec!["char_x", "data.bytes"]));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::{
-    data::{ModelFile, SkeletonData},
+    atlas::{AtlasFile, PageFile, RegionFile},
+    data::{SkeletonData, Turn},
     skeleton::Skeleton,
     *,
 };
@@ -10,17 +11,33 @@ fn near(actual: f64, expected: f64, what: &str) {
     assert!((actual - expected).abs() < 1e-3, "{what}: {actual} != {expected}");
 }
 
-fn rig(skeleton: &Value) -> Skeleton {
-    rig_on(skeleton, &json!([{
-        "name": "a", "page": 0, "x": 0, "y": 0, "width": 2, "height": 4, "originalWidth": 2, "originalHeight": 4,
-        "offsetX": 0, "offsetY": 0, "rotate": 90
-    }]))
+fn region(name: &str, x: f64, width: f64, height: f64) -> RegionFile {
+    RegionFile { name: name.into(), x, width, height, original_width: width, original_height: height, ..Default::default() }
 }
 
-fn rig_on(skeleton: &Value, regions: &Value) -> Skeleton {
-    let model = json!({ "skeleton": skeleton, "atlas": { "pages": [{ "image": "page.png", "width": 8, "height": 8 }], "regions": regions } });
-    let file: ModelFile = serde_json::from_value(model).unwrap();
-    Skeleton::new(Arc::new(SkeletonData::new(file.skeleton, file.atlas, &[(8, 8)], file.role).unwrap()))
+fn rig(skeleton: &Value) -> Skeleton {
+    rig_on(skeleton, RegionFile { rotate: Turn::Quarter, ..region("a", 0., 2., 4.) })
+}
+
+fn rig_on(skeleton: &Value, region: RegionFile) -> Skeleton {
+    let atlas = AtlasFile { pages: vec![PageFile { width: 8., height: 8. }], regions: vec![region] };
+    let skeleton = serde_json::from_value(skeleton.clone()).unwrap();
+    Skeleton::new(Arc::new(SkeletonData::new(skeleton, atlas, &[(8, 8)], None, None).unwrap()))
+}
+
+/// Writes a model with one page the way the tools hand one over.
+fn model(folder: &Path, skeleton: &Value, atlas: &str, page: &image::RgbaImage) -> ModelFiles {
+    let mut skeleton = skeleton.clone();
+    skeleton["skeleton"] = json!({ "spine": "3.8.99" });
+    std::fs::write(folder.join("skeleton.json"), skeleton.to_string()).unwrap();
+    std::fs::write(folder.join("own.atlas"), atlas).unwrap();
+    page.save(folder.join("page.png")).unwrap();
+    let pages = vec![Page { path: folder.join("page.png"), is_page: true, ..Default::default() }];
+    ModelFiles {
+        skeleton: folder.join("skeleton.json"),
+        atlases: vec![AtlasFiles { file: folder.join("own.atlas"), pages }],
+        ..Default::default()
+    }
 }
 
 /// An arm and a hand at a right angle to the root, with a mesh on it.
@@ -180,8 +197,13 @@ fn regions_turned_by_any_quarter_come_back_as_they_were() {
             _ => (i, j),
         };
         let (w, h) = (W as f64 / 2., H as f64 / 2.);
-        let regions = json!([{ "name": "r", "page": 0, "x": 1, "y": 1, "width": W, "height": H, "originalWidth": W,
-            "originalHeight": H, "offsetX": 0, "offsetY": 0, "rotate": turn }]);
+        let rotate = match turn {
+            90 => Turn::Quarter,
+            180 => Turn::Half,
+            270 => Turn::ThreeQuarters,
+            _ => Turn::None,
+        };
+        let region = RegionFile { y: 1., rotate, ..region("r", 1., W as f64, H as f64) };
         let rig = rig_on(
             &json!({
                 "bones": [{ "name": "root" }],
@@ -192,7 +214,7 @@ fn regions_turned_by_any_quarter_come_back_as_they_were() {
                         "vertices": [-w, -h, -w, h, w, h, w, -h] } }
                 } }]
             }),
-            &regions,
+            region,
         );
         for attachment in &rig.data.attachments {
             // Bottom left, top left, top right, bottom right.
@@ -222,18 +244,16 @@ fn a_clip_wraps_what_is_drawn_until_its_slot() {
     json["skins"][0]["attachments"]["clip"] =
         json!({ "outline": { "type": "clipping", "end": "back", "vertexCount": 4, "vertices": [0, 0, 4, 0, 4, 4, 0, 4] } });
     let folder = tempfile::tempdir().unwrap();
-    image::RgbaImage::new(8, 8).save(folder.path().join("page.png")).unwrap();
-    let regions = json!([{ "name": "a", "page": 0, "x": 0, "y": 0, "width": 2, "height": 4, "originalWidth": 2, "originalHeight": 4, "offsetX": 0, "offsetY": 0 }]);
-    let model = json!({ "skeleton": json, "role": "front", "atlas": { "pages": [{ "image": "page.png" }], "regions": regions } });
-    let file = folder.path().join("model.json");
-    std::fs::write(&file, model.to_string()).unwrap();
-    let mut player = SpinePlayer::new(SpineModel::open(&file, None).unwrap());
+    let atlas = "\npage.png\nformat: RGBA8888\na\n  rotate: false\n  xy: 0, 0\n  size: 2, 4\n  orig: 2, 4\n  offset: 0, 0\n  index: -1\n";
+    let files = model(folder.path(), &json, atlas, &image::RgbaImage::new(8, 8));
+    let files = ModelFiles { role: Some(crate::games::arknights::preview::Role::Front), ..files };
+    let mut player = SpinePlayer::new(SpineModel::open(&files).unwrap());
     let geometry = player.frame();
     let kinds: Vec<_> = geometry.draws.iter().map(|draw| (draw.kind, draw.indices.len())).collect();
     let mesh = |blend| (DrawKind::Triangles { page: 0, blend }, 3);
     assert_eq!(kinds, [(DrawKind::ClipStart, 6), mesh(Blend::Normal), (DrawKind::ClipEnd, 0), mesh(Blend::Additive)]);
-    // The samples of a small figure stay half a texel inside its region.
-    assert_eq!(geometry.vertices[4].bounds, [0.0625, 0.0625, 0.1875, 0.4375]);
+    // What lies beside the region of a small figure stays hidden.
+    assert_eq!(geometry.vertices[4].bounds, [0., 0., 0.25, 0.5]);
     let first = geometry.vertices.clone();
     assert_eq!(player.frame().vertices, first);
     player.set_animation("bend");
@@ -250,7 +270,7 @@ fn small_figures_list_their_pose_first_and_open_moving() {
     use crate::games::arknights::preview::Role;
     let choose = |names: &[(&'static str, f64)], role| {
         let animations: Vec<_> =
-            names.iter().map(|(name, duration)| AnimationInfo { name: (*name).into(), duration: *duration }).collect();
+            names.iter().map(|(name, duration)| AnimationInfo { name: (*name).into(), duration: *duration, events: Vec::new() }).collect();
         let (order, initial) = player::animation_choices(&animations, Some(role));
         (order.into_iter().map(|at| names[at].0).collect::<Vec<_>>(), initial.map(|at| names[at].0))
     };
@@ -271,26 +291,141 @@ fn a_drawn_model_shows_its_texture_the_right_way_up() {
     let page = image::RgbaImage::from_fn(16, 8, |x, y| {
         image::Rgba(if x >= 8 { [0, 0, 255, 128] } else if y < 4 { [255, 0, 0, 255] } else { [0, 255, 0, 255] })
     });
-    page.save(folder.path().join("page.png")).unwrap();
-    let region = |name: &str, x: u32| {
-        json!({ "name": name, "page": 0, "x": x, "y": 0, "width": 8, "height": 8, "originalWidth": 8, "originalHeight": 8, "offsetX": 0, "offsetY": 0 })
-    };
     let quad = |x: f64| json!({ "width": 80, "height": 80, "x": x });
-    let model = json!({
-        "skeleton": {
-            "bones": [{ "name": "root" }],
-            "slots": [{ "name": "below", "bone": "root", "attachment": "left" }, { "name": "above", "bone": "root", "attachment": "right" }],
-            "skins": [{ "name": "default", "attachments": { "below": { "left": quad(0.) }, "above": { "right": quad(40.) } } }]
-        },
-        "atlas": { "pages": [{ "image": "page.png", "straight": true }], "regions": [region("left", 0), region("right", 8)] },
-        "view": [-40, -40, 80, 40]
+    let skeleton = json!({
+        "bones": [{ "name": "root" }],
+        "slots": [{ "name": "below", "bone": "root", "attachment": "left" }, { "name": "above", "bone": "root", "attachment": "right" }],
+        "skins": [{ "name": "default", "attachments": { "below": { "left": quad(0.) }, "above": { "right": quad(40.) } } }]
     });
-    let file = folder.path().join("model.json");
-    std::fs::write(&file, model.to_string()).unwrap();
-    let picture = draw_model(SpineModel::open(&file, None).unwrap(), 60, false).unwrap();
+    let atlas = "page.png\nsize: 16,8\nleft\nbounds: 0,0,8,8\nright\nbounds: 8,0,8,8\n";
+    let files = model(folder.path(), &skeleton, atlas, &page);
+    let settings = ModelSettings { view: Some([-40., -40., 80., 40.]), ..Default::default() };
+    let picture = draw_model(SpineModel::open(&ModelFiles { settings, ..files }).unwrap(), 60, false).unwrap();
     assert_eq!(picture.dimensions(), (60, 40));
     let pixel = |x, y| picture.get_pixel(x, y).0;
     assert_eq!((pixel(5, 5), pixel(5, 35)), ([255, 0, 0, 255], [0, 255, 0, 255]));
     assert_eq!(pixel(30, 5), [127, 0, 128, 255], "half covered by blue");
     assert_eq!(pixel(55, 20), [0, 0, 255, 128], "blue alone keeps its colour");
+}
+
+#[test]
+fn an_animation_goes_over_into_the_next_one() {
+    let mut json = arm();
+    json["slots"][1]["attachment"] = Value::Null;
+    json["skins"][0]["attachments"]["front"] = json!({ "a": { "width": 2, "height": 4 } });
+    json["animations"] = json!({
+        "from": { "bones": {
+            "arm": { "rotate": [{ "angle": 170 }] }, "hand": { "translate": [{ "x": 8 }] }
+        }, "slots": { "front": { "attachment": [{ "name": "a" }] } } },
+        "to": { "bones": { "arm": { "rotate": [{ "angle": -170 }, { "time": 2, "angle": -170 }] }, "target": { "translate": [{ "y": 4 }] } } }
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let files = model(folder.path(), &json, "page.png\na\nbounds: 0,0,2,4\n", &image::RgbaImage::new(8, 8));
+    let settings = ModelSettings { mix: 0.4, mixes: vec![("to".into(), "from".into(), 0.)], ..Default::default() };
+    let mut player = SpinePlayer::new(SpineModel::open(&ModelFiles { settings, ..files }).unwrap());
+    let shown = |player: &mut SpinePlayer| {
+        let drawn = player.frame().vertices.len();
+        let bones: Vec<_> = player.bones().collect();
+        let turned = |bone: [[f32; 2]; 2]| f64::from(bone[1][1] - bone[0][1]).atan2((bone[1][0] - bone[0][0]).into()).to_degrees();
+        (turned(bones[1]).rem_euclid(360.), bones[3][0][1], drawn)
+    };
+    player.set_animation("from");
+    let (angle, target, drawn) = shown(&mut player);
+    near(angle, 260., "the old animation");
+    assert_eq!((target, drawn), (5., 7), "the slot of the old animation is drawn");
+    player.change_animation("to", true);
+    player.pass(0.1, 0.1);
+    let (angle, target, drawn) = shown(&mut player);
+    near(angle, 265., "a quarter of the shorter way around");
+    assert_eq!((target, drawn), (6., 3), "what is shown changes at once");
+    player.pass(0.5, 0.4);
+    let (angle, target, _) = shown(&mut player);
+    near(angle, 280., "the new animation");
+    assert_eq!((target, player.is_mixing()), (9., false));
+    player.change_animation("from", true);
+    assert!(!player.is_mixing(), "this pair is not mixed");
+}
+
+/// A binary skeleton of one bone with a mesh of three points and an animation that turns it.
+fn binary() -> Vec<u8> {
+    let text = |text: &str| [&[text.len() as u8 + 1], text.as_bytes()].concat();
+    let numbers = |values: &[f32]| values.iter().flat_map(|value| value.to_be_bytes()).collect::<Vec<u8>>();
+    [
+        text("hash"), text("3.8.99"), numbers(&[0.; 4]), vec![0],
+        [vec![2], text("mesh"), text("a")].concat(),
+        // Two bones: rotation, x, y, scales, shears, length.
+        [vec![2], text("root"), numbers(&[0., 0., 0., 1., 1., 0., 0., 0.]), vec![0, 0]].concat(),
+        [text("arm"), vec![0], numbers(&[90., 5., 0., 1., 1., 0., 0., 10.]), vec![0, 0]].concat(),
+        [vec![1], text("front"), vec![1], vec![255, 0, 0, 255], vec![255; 4], vec![1, 0]].concat(),
+        vec![0, 0, 0],
+        // The default skin: slot 0 has one mesh that hangs on both bones.
+        vec![1, 0, 1, 1, 0, 2, 2, 255, 255, 255, 255, 3],
+        numbers(&[0., 0., 1., 0., 0., 1.]),
+        vec![3, 0, 0, 0, 1, 0, 2, 1],
+        [vec![1, 0], numbers(&[0., 0., 1.]), vec![1, 1], numbers(&[2., 0., 1.]), vec![1, 1], numbers(&[0., 2., 1.])].concat(),
+        vec![3],
+        vec![0, 0],
+        // One animation with two keys of a turn.
+        [vec![1], text("turn"), vec![0, 1, 1, 1, 0, 2], numbers(&[0., 0.]), vec![0], numbers(&[1., 90.])].concat(),
+        vec![0, 0, 0, 0, 0, 0],
+    ]
+    .concat()
+}
+
+#[test]
+fn a_binary_skeleton_plays_and_a_damaged_one_is_refused() {
+    let read = |data: &[u8]| {
+        let atlas = AtlasFile { pages: vec![PageFile { width: 8., height: 8. }], regions: vec![region("a", 0., 2., 4.)] };
+        SkeletonData::new(file::read(data)?, atlas, &[(8, 8)], None, None)
+    };
+    let whole = binary();
+    let mut rig = Skeleton::new(Arc::new(read(&whole).unwrap()));
+    rig.pose(Some(0), 1.);
+    let mut points = Vec::new();
+    rig.attachment_vertices(0, 0, &mut points);
+    for (point, expected) in points.iter().zip([0., 0., 3., 0., 5., -2.]) {
+        near((*point).into(), expected, "a point on the turned arm");
+    }
+    for size in 0..whole.len() {
+        assert!(read(&whole[..size]).is_err(), "cut at {size}");
+    }
+    // None of these may end the program, whatever they are taken for.
+    for at in 0..whole.len() {
+        for value in [0, 1, 127, 128, 255] {
+            let mut damaged = whole.clone();
+            damaged[at] = value;
+            if let Ok(data) = read(&damaged) {
+                let mut rig = Skeleton::new(Arc::new(data));
+                for animation in 0..rig.data.animations.len() {
+                    rig.pose(Some(animation), 0.5);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_model_that_asks_for_too_much_is_refused() {
+    let refused = |skeleton: Value| {
+        let skeleton = serde_json::from_value(skeleton).unwrap();
+        SkeletonData::new(skeleton, AtlasFile::default(), &[], None, None).is_err()
+    };
+    let with_mesh = |mesh: Value, animations: Value| {
+        json!({
+            "bones": [{ "name": "root" }], "slots": [{ "name": "s", "bone": "root", "attachment": "x" }],
+            "skins": [{ "name": "default", "attachments": { "s": { "x": mesh } } }], "animations": animations
+        })
+    };
+    let mesh = |uvs: usize, triangles: Value, vertices: Value| json!({ "type": "mesh", "uvs": vec![0.5; uvs], "triangles": triangles, "vertices": vertices });
+    let plain = json!([0, 0, 9, 0, 0, 9]);
+    assert!(!refused(with_mesh(mesh(6, json!([0, 1, 2]), plain.clone()), json!({}))));
+    assert!(refused(with_mesh(mesh(6, json!([0, 1, 60000]), plain), json!({}))), "a missing corner");
+    assert!(refused(with_mesh(mesh(6, json!([]), json!([1, 70, 0, 0, 1, 1, 0, 9, 0, 1, 1, 0, 0, 9, 1])), json!({}))), "a missing bone");
+    let keys = json!({ "a": { "deform": { "default": { "s": { "x": vec![json!({ "time": 0 }); 20_000] } } } } });
+    assert!(refused(with_mesh(mesh(8000, json!([]), json!(vec![1.; 8000])), keys)), "deform keys");
+    // A chain of bones is as deep as it likes.
+    let bones: Vec<_> = (0..100_000).map(|at: u32| json!({ "name": at.to_string(), "parent": at.checked_sub(1).map(|at| at.to_string()) })).collect();
+    let chain = json!({ "bones": bones, "ik": [{ "name": "k", "bones": ["1"], "target": "99999" }] });
+    let data = SkeletonData::new(serde_json::from_value(chain).unwrap(), AtlasFile::default(), &[], None, None).unwrap();
+    Skeleton::new(Arc::new(data)).pose(None, 0.);
 }
