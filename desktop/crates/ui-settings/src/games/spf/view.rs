@@ -5,10 +5,12 @@ use qaqr_ui::{label::Key, prelude::*};
 
 use super::{
     keys::keys_button,
-    rows::Rows,
     state::{Spf, text},
 };
-use crate::registry::{Head, SettingsPart, groups};
+use crate::{
+    registry::{Head, SettingsPart, groups},
+    rows::Rows,
+};
 
 /// The three places of the UID. The last two follow the first until they are set.
 const PLACES: [SpfField; 3] = [SpfField::HideUid, SpfField::HideUidProfile, SpfField::HideUidPhoto];
@@ -22,7 +24,7 @@ impl ViewPage {
         Self { spf: Spf::of(window, cx) }
     }
 
-    fn interface(rows: &Rows, settings: &SpfSettings) -> SettingGroup {
+    fn interface(rows: &Rows<Spf>, settings: &SpfSettings) -> SettingGroup {
         let key = settings.key(SpfField::HudKey);
         let hide = SettingRow::new("hide-key", text("picture.hide_key"))
             .description(text("picture.hide_keyHint"))
@@ -35,7 +37,7 @@ impl ViewPage {
     }
 
     /// Each place has a switch of its own, so the ones that follow the first are written with it.
-    fn identity(&self, rows: &Rows, settings: &SpfSettings) -> SettingGroup {
+    fn identity(&self, rows: &Rows<Spf>, settings: &SpfSettings) -> SettingGroup {
         let locked = settings.protected(SpfFile::Main).is_some();
         let states = PLACES.map(|place| settings.is_on(place));
         let uid = PLACES.into_iter().enumerate().map(|(index, place)| {
@@ -58,7 +60,7 @@ impl ViewPage {
             .child(rows.switch(SpfField::HideName))
     }
 
-    fn characters(rows: &Rows, settings: &SpfSettings, spf: &Entity<Spf>) -> SettingGroup {
+    fn characters(rows: &Rows<Spf>, settings: &SpfSettings, spf: &Entity<Spf>) -> SettingGroup {
         let locked = settings.protected(SpfFile::View).is_some();
         let best = settings.word(SpfField::Lod0) == "characters";
         let spf = spf.downgrade();
@@ -74,7 +76,7 @@ impl ViewPage {
             .child(lod)
     }
 
-    fn effects(rows: &Rows) -> SettingGroup {
+    fn effects(rows: &Rows<Spf>) -> SettingGroup {
         let effects =
             [SpfField::MotionBlur, SpfField::Aberration, SpfField::Vignette, SpfField::Grain, SpfField::Bloom];
         SettingGroup::new(text("picture.effects"))

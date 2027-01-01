@@ -1,5 +1,5 @@
-//! The free camera of EFMR, `efmr-camera.ini`, and of SPF, whose [`CameraProfile`] is in `pak::spf::camera`: flight
-//! and the global field of view, depth of field and keyframes.
+//! The free camera of EFMR, `efmr-camera.ini`, of SPF, whose [`CameraProfile`] is in `pak::spf::camera`, and of the
+//! importers' engine, `engine::camera`: flight and the global field of view, depth of field and keyframes.
 //!
 //! Without its file EFMR leaves all of it off. Keys the page does not show, such as other speeds, and comments stay
 //! as written. The rules follow `native/efmr/src/game/camera_settings.cpp`.
@@ -59,7 +59,8 @@ pub(in crate::games) enum Loaded {
 
 pub static EFMR: CameraProfile = CameraProfile {
     has: |field, version| {
-        let is_ours = !OF_SPF.contains(&field) && field != CameraField::Action(CameraAction::Freeze);
+        let is_ours =
+            !OF_SPF.contains(&field) && field != CameraField::Action(CameraAction::Freeze) && !field.is_of_importers();
         is_ours && field.feature().is_none_or(|feature| at_least(version, feature.since()))
     },
     default: CameraField::default_value,
@@ -101,10 +102,12 @@ pub enum CameraFeature {
     Pad,
     /// The dolly zoom between keyframes.
     Dolly,
+    /// A move around a subject, of the importers' engine.
+    Shot,
 }
 
 impl CameraFeature {
-    pub const ALL: [Self; 4] = [Self::Dof, Self::Path, Self::Pad, Self::Dolly];
+    pub const ALL: [Self; 5] = [Self::Dof, Self::Path, Self::Pad, Self::Dolly, Self::Shot];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -112,6 +115,7 @@ impl CameraFeature {
             Self::Path => "path",
             Self::Pad => "pad",
             Self::Dolly => "dolly",
+            Self::Shot => "shot",
         }
     }
 
@@ -121,6 +125,8 @@ impl CameraFeature {
             Self::Path => [1, 1, 0, 255],
             Self::Pad => [1, 1, 0, 261],
             Self::Dolly => [1, 1, 0, 262],
+            // EFMR has none.
+            Self::Shot => [u32::MAX; 4],
         }
     }
 
@@ -129,6 +135,7 @@ impl CameraFeature {
         match self {
             Self::Dof => Some(CameraField::Dof),
             Self::Path => Some(CameraField::Path),
+            Self::Shot => Some(CameraField::Shot),
             _ => None,
         }
     }
@@ -159,10 +166,21 @@ pub enum CameraAction {
     PathClear,
     /// Holds the game still, of SPF's.
     Freeze,
+    /// The rest is of the importers' engine.
+    Slow,
+    TurnLeft,
+    TurnRight,
+    TurnUp,
+    TurnDown,
+    ZoomIn,
+    ZoomOut,
+    PathSave,
+    PathLoad,
+    Shot,
 }
 
 impl CameraAction {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 30] = [
         Self::Forward,
         Self::Back,
         Self::Left,
@@ -183,7 +201,25 @@ impl CameraAction {
         Self::PathPlay,
         Self::PathClear,
         Self::Freeze,
+        Self::Slow,
+        Self::TurnLeft,
+        Self::TurnRight,
+        Self::TurnUp,
+        Self::TurnDown,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::PathSave,
+        Self::PathLoad,
+        Self::Shot,
     ];
+
+    const fn is_of_importers(self) -> bool {
+        use CameraAction::*;
+        matches!(
+            self,
+            Slow | TurnLeft | TurnRight | TurnUp | TurnDown | ZoomIn | ZoomOut | PathSave | PathLoad | Shot
+        )
+    }
 
     /// The name in the file, and of its text below `settings.efmrKeys.camera`.
     pub const fn name(self) -> &'static str {
@@ -208,6 +244,16 @@ impl CameraAction {
             Self::PathPlay => "path_play",
             Self::PathClear => "path_clear",
             Self::Freeze => "freeze",
+            Self::Slow => "slow",
+            Self::TurnLeft => "turn_left",
+            Self::TurnRight => "turn_right",
+            Self::TurnUp => "turn_up",
+            Self::TurnDown => "turn_down",
+            Self::ZoomIn => "zoom_in",
+            Self::ZoomOut => "zoom_out",
+            Self::PathSave => "path_save",
+            Self::PathLoad => "path_load",
+            Self::Shot => "shot_key",
         }
     }
 
@@ -232,7 +278,7 @@ impl CameraAction {
             Self::PathAdd => "insert",
             Self::PathPlay => "end",
             Self::PathClear => "delete",
-            Self::Freeze => "off",
+            _ => "off",
         }
     }
 
@@ -240,7 +286,10 @@ impl CameraAction {
     pub const fn feature(self) -> Option<CameraFeature> {
         match self {
             Self::FocusCloser | Self::FocusFarther | Self::BlurLess | Self::BlurMore => Some(CameraFeature::Dof),
-            Self::PathAdd | Self::PathPlay | Self::PathClear => Some(CameraFeature::Path),
+            Self::PathAdd | Self::PathPlay | Self::PathClear | Self::PathSave | Self::PathLoad => {
+                Some(CameraFeature::Path)
+            }
+            Self::Shot => Some(CameraFeature::Shot),
             _ => None,
         }
     }
@@ -302,6 +351,26 @@ pub enum CameraField {
     DofAperture,
     /// What is in front of the focus blurs, too.
     DofForeground,
+    /// The rest is of the importers' engine. The view turns with the game's camera.
+    TurnWithGame,
+    InvertY,
+    /// 0 to 1.
+    Smoothing,
+    /// Metres from the game's camera, or `off`.
+    MaxDistance,
+    /// Degrees from its direction, or `off`.
+    MaxTurn,
+    /// Degrees added to the field of view, or `off`.
+    FovOffset,
+    /// The camera takes a gamepad at all.
+    PadOn,
+    /// `off`, `orbit`, `crane` or `truck`.
+    Shot,
+    ShotSpeed,
+    /// 0 until it is stopped.
+    ShotSeconds,
+    ShotHeight,
+    SubjectDistance,
 }
 
 /// The entries of a file without the groups, in the order of a new one.
@@ -337,6 +406,21 @@ const OF_SPF: [CameraField; 6] = [
     CameraField::Smooth,
     CameraField::DofAperture,
     CameraField::DofForeground,
+];
+
+const OF_IMPORTERS: [CameraField; 12] = [
+    CameraField::TurnWithGame,
+    CameraField::InvertY,
+    CameraField::Smoothing,
+    CameraField::MaxDistance,
+    CameraField::MaxTurn,
+    CameraField::FovOffset,
+    CameraField::PadOn,
+    CameraField::Shot,
+    CameraField::ShotSpeed,
+    CameraField::ShotSeconds,
+    CameraField::ShotHeight,
+    CameraField::SubjectDistance,
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -390,7 +474,16 @@ impl CameraValue {
         self.within(0., high).filter(|value| matches!(value, Self::Number(number) if *number >= low))
     }
 
-    fn one_of(&self, words: &[&str]) -> Option<Self> {
+    /// Both ends count, and so do numbers below zero.
+    pub(in crate::games) fn between(&self, low: f64, high: f64) -> Option<Self> {
+        let number = match self {
+            Self::Number(number) => *number,
+            Self::Word(word) => word.parse().ok()?,
+        };
+        (low..=high).contains(&number).then_some(Self::Number(number))
+    }
+
+    pub(in crate::games) fn one_of(&self, words: &[&str]) -> Option<Self> {
         matches!(self, Self::Word(word) if words.contains(&word.as_str())).then(|| self.clone())
     }
 }
@@ -401,8 +494,14 @@ impl CameraField {
         BASE.into_iter()
             .chain(OF_GROUPS)
             .chain(OF_SPF)
+            .chain(OF_IMPORTERS)
             .chain(PadField::ALL.map(Self::Pad))
             .chain(CameraAction::ALL.into_iter().filter(move |action| !switches(action)).map(Self::Action))
+    }
+
+    /// Only the engine of the importers has it.
+    pub(in crate::games) fn is_of_importers(self) -> bool {
+        OF_IMPORTERS.contains(&self) || matches!(self, Self::Action(action) if action.is_of_importers())
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -438,6 +537,18 @@ impl CameraField {
             Self::Smooth => "smooth",
             Self::DofAperture => "dof_aperture",
             Self::DofForeground => "dof_foreground",
+            Self::TurnWithGame => "turn_with_game",
+            Self::InvertY => "mouse_invert_y",
+            Self::Smoothing => "smoothing",
+            Self::MaxDistance => "max_distance",
+            Self::MaxTurn => "max_turn",
+            Self::FovOffset => "fov_offset",
+            Self::PadOn => "pad",
+            Self::Shot => "shot",
+            Self::ShotSpeed => "shot_speed",
+            Self::ShotSeconds => "shot_seconds",
+            Self::ShotHeight => "shot_height",
+            Self::SubjectDistance => "subject_distance",
         }
     }
 
@@ -449,6 +560,9 @@ impl CameraField {
             Self::Path | Self::PathSegment | Self::PathLoop | Self::PathEase => Some(CameraFeature::Path),
             Self::Pad(_) => Some(CameraFeature::Pad),
             Self::PathMode | Self::PathSubjectDistance | Self::PathTargetFov => Some(CameraFeature::Dolly),
+            Self::Shot | Self::ShotSpeed | Self::ShotSeconds | Self::ShotHeight | Self::SubjectDistance => {
+                Some(CameraFeature::Shot)
+            }
             _ => None,
         }
     }
@@ -475,6 +589,13 @@ impl CameraField {
             Self::Smooth => 0.15.into(),
             Self::DofAperture => 2.8.into(),
             Self::DofForeground => false.into(),
+            Self::TurnWithGame => true.into(),
+            Self::InvertY | Self::MaxTurn | Self::FovOffset | Self::PadOn | Self::Shot => false.into(),
+            Self::Smoothing | Self::ShotSeconds => 0.0.into(),
+            Self::MaxDistance => 8.0.into(),
+            Self::ShotSpeed => 15.0.into(),
+            Self::ShotHeight => 1.2.into(),
+            Self::SubjectDistance => 4.0.into(),
         }
     }
 
@@ -492,7 +613,16 @@ impl CameraField {
         const SWITCH: [&str; 2] = ["on", "off"];
         match self {
             Self::Enabled | Self::PadToggle | Self::Follow | Self::Dof | Self::Path | Self::PathLoop | Self::PathEase
-            | Self::DofForeground => value.one_of(&SWITCH),
+            | Self::DofForeground | Self::TurnWithGame | Self::InvertY | Self::PadOn => value.one_of(&SWITCH),
+            Self::Smoothing => value.between(0., 1.),
+            Self::MaxDistance => value.one_of(&["off"]).or_else(|| value.between(0.1, 1000.)),
+            Self::MaxTurn => value.one_of(&["off"]).or_else(|| value.between(1., 180.)),
+            Self::FovOffset => value.one_of(&["off"]).or_else(|| value.between(-90., 90.)),
+            Self::Shot => value.one_of(&["off", "orbit", "crane", "truck"]),
+            Self::ShotSpeed => value.between(-360., 360.),
+            Self::ShotSeconds => value.between(0., 600.),
+            Self::ShotHeight => value.between(0., 10.),
+            Self::SubjectDistance => value.between(0.1, 1000.),
             Self::Action(_) => match value {
                 CameraValue::Word(word) if !word.is_empty() && !word.contains(char::is_whitespace) => {
                     Some(key_name(word).into())
@@ -640,8 +770,9 @@ fn save(root: &Path, changes: &[(CameraField, CameraValue)], every: &dyn Fn(Came
     })
 }
 
+/// A shot is on with any word but `off`.
 fn is_on(values: &Values, field: CameraField) -> bool {
-    values.get(&field) == Some(&true.into())
+    values.get(&field).is_some_and(|value| *value != false.into())
 }
 
 /// On a new installation the camera is available from the keyboard and gamepad.
@@ -904,9 +1035,10 @@ impl CameraProfile {
             {
                 return Err(self.failure("cameraKeyTaken"));
             }
-            let feature =
-                [CameraFeature::Dof, CameraFeature::Path].into_iter().find(|feature| feature.switch() == Some(*field));
-            if let Some(feature) = feature.filter(|_| *value == true.into())
+            let feature = [CameraFeature::Dof, CameraFeature::Path, CameraFeature::Shot]
+                .into_iter()
+                .find(|feature| feature.switch() == Some(*field));
+            if let Some(feature) = feature.filter(|_| *value != false.into())
                 && let Some(conflict) = self.feature_conflict(feature, &values, &bound, beside.as_ref())
             {
                 bail!(conflict);

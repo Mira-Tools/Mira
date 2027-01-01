@@ -7,7 +7,6 @@
 pub mod camera;
 pub mod choices;
 pub mod control;
-pub(in crate::games) mod ini;
 pub mod key;
 pub mod keys;
 pub mod manifest;
@@ -28,6 +27,7 @@ use crate::{
     games::{
         controllers::{self, ForSpf},
         definitions::SILVER_PALACE,
+        ini_file::{Dialect, Wins},
         endfield::{
             control_pipe::{Control, ControlError},
             native_camera::{CameraField, CameraSettings, CameraValue},
@@ -57,6 +57,11 @@ const MODE: &str = "spfMode";
 const FOLLOWS_LANGUAGE: &str = "spfFollowsLanguage";
 /// The first SPF that has the camera, the movements and the other settings of its features.
 pub(crate) const FEATURES_SINCE: Version = [1, 0, 6, 3];
+
+/// How SPF reads its files.
+pub(in crate::games) const fn dialect(wins: Wins) -> Dialect {
+    Dialect { wins, trailing_comments: true, max_bytes: 64 * 1024, texts: "desktop.spf.file" }
+}
 
 /// Its settings, saved states and log.
 pub(crate) fn root() -> PathBuf {

@@ -2,14 +2,14 @@
 //! `settings` sets, and without it everything has its default.
 
 use super::{
-    ini::Ini,
     key::{SpfKey, key_label, key_text},
     keys::setting_label,
     settings::{self, SpfField, SpfFile, writing},
 };
 use crate::{
-    games::endfield::native_camera::{
-        CameraAction, CameraField, CameraProfile, CameraSettings, CameraValue, Loaded,
+    games::{
+        endfield::native_camera::{CameraAction, CameraField, CameraProfile, CameraSettings, CameraValue, Loaded},
+        ini_file::Ini,
     },
     prelude::*,
 };
@@ -17,7 +17,10 @@ use crate::{
 const SECTION: &str = "camera";
 
 pub static SPF: CameraProfile = CameraProfile {
-    has: |field, _| !matches!(field, CameraField::DofNear | CameraField::DofFar | CameraField::DofBand),
+    has: |field, _| {
+        let is_efmrs = matches!(field, CameraField::DofNear | CameraField::DofFar | CameraField::DofBand);
+        !is_efmrs && !field.is_of_importers()
+    },
     default: |field| match field {
         CameraField::Action(action) => default_key(action).into(),
         // A fight can press both sticks by accident.
@@ -89,7 +92,8 @@ const fn default_key(action: CameraAction) -> &'static str {
         CameraAction::PathAdd => "Insert",
         CameraAction::PathPlay => "End",
         CameraAction::PathClear => "Delete",
-        CameraAction::BlurLess | CameraAction::BlurMore | CameraAction::Freeze => "off",
+        // The rest it does not have.
+        _ => "off",
     }
 }
 
@@ -122,7 +126,7 @@ fn load(root: &Path) -> Loaded {
 
 fn save(root: &Path, changes: &[(CameraField, CameraValue)], _: &dyn Fn(CameraField) -> CameraValue) -> Result<()> {
     let _writing = writing();
-    let mut ini = SpfFile::View.read(root)?.unwrap_or_else(|| Ini::new(SpfFile::View.wins()));
+    let mut ini = SpfFile::View.read(root)?.unwrap_or_else(|| Ini::new(SpfFile::View.dialect()));
     for (field, value) in changes {
         let text = match (field, value) {
             (CameraField::Action(_), CameraValue::Word(key)) if key == "off" => key_text(None),

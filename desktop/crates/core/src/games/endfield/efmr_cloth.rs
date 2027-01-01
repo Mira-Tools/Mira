@@ -10,7 +10,10 @@ use super::{
     settings_file::{FileFault, lines_of, save},
 };
 use crate::{
-    games::pak::spf::ini::{Ini, Wins},
+    games::{
+        ini_file::{Ini, Wins},
+        pak::spf::dialect,
+    },
     prelude::*,
     support::js,
 };
@@ -177,10 +180,10 @@ fn parse(lines: &[String]) -> std::result::Result<ClothSettings, usize> {
 
 fn read_file(root: &Path) -> std::result::Result<(Ini, ClothSettings), FileFault> {
     match lines_of(root, FILE, MAX_BYTES)? {
-        None => Ok((Ini::new(Wins::Last), ClothSettings { enabled: true, ..Default::default() })),
+        None => Ok((Ini::new(dialect(Wins::Last)), ClothSettings { enabled: true, ..Default::default() })),
         Some(lines) => {
             let settings = parse(&lines).map_err(|line| FileFault { file: FILE, line: Some(line) })?;
-            Ok((Ini::from_text(&lines.join("\n"), Wins::Last), settings))
+            Ok((Ini::from_text(&lines.join("\n"), dialect(Wins::Last)), settings))
         }
     }
 }

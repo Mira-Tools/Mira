@@ -326,7 +326,8 @@
     "cameraFeatureKeyTaken": "Turning on {{feature}} binds {{key}} to {{action}}, but {{other}} in efmr-camera.ini already uses that key. Change {{other}} to another key first, then turn on {{feature}}",
     "cameraFeatures": {
       "dof": "depth of field",
-      "path": "camera keyframes"
+      "path": "camera keyframes",
+      "shot": "automatic shot"
     },
     "control": {
       "notRunning": "The game is not running",
@@ -391,7 +392,8 @@
     "xxmiMissing": "d3dx.ini was not found; set the Mods folder first",
     "effMissing": "EFF is not installed",
     "conflict": "Already used by {{name}}",
-    "effConflict": "Already used by {{name}}. EFF needs a different key for each of these; adding Ctrl, Alt or Shift does not count"
+    "effConflict": "Already used by {{name}}. EFF needs a different key for each of these; adding Ctrl, Alt or Shift does not count",
+    "plainKey": "This key works by itself, without Ctrl, Alt or Shift"
   },
   "eff": {
     "gameTitle": "Game",

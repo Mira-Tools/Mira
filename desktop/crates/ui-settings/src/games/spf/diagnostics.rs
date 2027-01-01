@@ -11,11 +11,11 @@ use qaqr_ui::{
     prelude::*,
 };
 
-use super::{
+use super::state::{Live, Spf, text};
+use crate::{
+    registry::{Head, SettingsPart, groups},
     rows::Rows,
-    state::{Live, Spf, text},
 };
-use crate::registry::{Head, SettingsPart, groups};
 
 /// SPF measures for five seconds after each question.
 const LOOK: Duration = Duration::from_secs(1);
@@ -256,7 +256,7 @@ impl DiagnosticsPage {
         .detach();
     }
 
-    fn reports(&self, rows: &Rows, settings: &SpfSettings, exports: bool, cx: &mut Context<Self>) -> SettingGroup {
+    fn reports(&self, rows: &Rows<Spf>, settings: &SpfSettings, exports: bool, cx: &mut Context<Self>) -> SettingGroup {
         let locked = settings.protected(SpfFile::Main).is_some();
         let spf = self.spf.downgrade();
         let levels = ["error", "warn", "info", "debug", "off"]

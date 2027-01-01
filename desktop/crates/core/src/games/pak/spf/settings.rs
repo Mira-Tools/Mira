@@ -5,11 +5,15 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use super::{
-    ini::{self, Ini, Wins},
+    dialect,
     key::{SpfKey, key_text},
     pipe,
 };
-use crate::{prelude::*, support::js};
+use crate::{
+    games::ini_file::{self as ini, Dialect, Ini, Wins},
+    prelude::*,
+    support::js,
+};
 
 /// A file of SPF's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -36,15 +40,15 @@ impl SpfFile {
     }
 
     /// SPF reads its own file by the first entry of a name and those of its features by the last.
-    pub(super) const fn wins(self) -> Wins {
-        match self {
+    pub(super) const fn dialect(self) -> Dialect {
+        dialect(match self {
             Self::Main => Wins::First,
             _ => Wins::Last,
-        }
+        })
     }
 
     pub(super) fn read(self, root: &Path) -> Result<Option<Ini>> {
-        Ini::read(&root.join(self.name()), self.wins())
+        Ini::read(&root.join(self.name()), self.dialect())
     }
 }
 
@@ -403,7 +407,7 @@ pub(super) fn write(root: &Path, changes: &[(SpfField, Option<SpfValue>)]) -> Re
         let ini = match files.entry(file) {
             std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
             std::collections::btree_map::Entry::Vacant(place) => {
-                place.insert(file.read(root)?.unwrap_or_else(|| Ini::new(file.wins())))
+                place.insert(file.read(root)?.unwrap_or_else(|| Ini::new(file.dialect())))
             }
         };
         match value {

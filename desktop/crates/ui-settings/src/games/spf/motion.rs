@@ -5,17 +5,18 @@ use std::time::Duration;
 use qaqr_core::{
     api::spf::{self, MotionCommand, MotionSet, MotionSets, MotionState, Playing, SpfField, SpfFile, SpfSettings},
     task,
-    view::works::{clock, facts},
+    view::works::facts,
 };
 use qaqr_ui::{label::Key, prelude::*};
 
 use super::{
     keys::keys_button,
-    rows::Rows,
     state::{Spf, text},
 };
 use crate::{
+    player::player,
     registry::{Head, SettingsPart, groups},
+    rows::Rows,
     status::handler,
 };
 
@@ -137,13 +138,6 @@ impl MotionPage {
             };
             return group.child(div().py(px(10.)).text_color(tokens.fg3).child(words));
         }
-        let length = state.length.max(0.1);
-        let place = Slider::new("motion-place", state.time.clamp(0., length))
-            .range(0., length)
-            .step(0.1)
-            .plain()
-            .format(clock)
-            .on_commit(cx.listener(|page, value: &f64, _, cx| page.send(MotionCommand::Seek(*value), cx)));
         let main = match paused {
             true => self.button("resume", Lucide::Play, "resume", MotionCommand::Resume, cx),
             false => self.button("pause", Lucide::Pause, "pause", MotionCommand::Pause, cx),
@@ -154,29 +148,16 @@ impl MotionPage {
             |speeds, speed| speeds.option(speed, format!("{speed}×")),
         );
         let speeds = speeds.on_change(cx.listener(|page, speed: &f64, _, cx| page.send(MotionCommand::Speed(*speed), cx)));
+        let controls = [
+            self.button("previous", Lucide::SkipBack, "previous", MotionCommand::Previous, cx).into_any_element(),
+            main.filled().into_any_element(),
+            self.button("next", Lucide::SkipForward, "next", MotionCommand::Next, cx).into_any_element(),
+            self.button("stop", Lucide::Square, "stop", MotionCommand::Stop, cx).into_any_element(),
+            speeds.into_any_element(),
+        ];
+        let seek = cx.listener(|page, value: &f64, _, cx| page.send(MotionCommand::Seek(*value), cx));
         group.child(
-            div()
-                .py(px(10.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(state.name.clone().unwrap_or_default()))
-                        .child(self.button("previous", Lucide::SkipBack, "previous", MotionCommand::Previous, cx))
-                        .child(main.filled())
-                        .child(self.button("next", Lucide::SkipForward, "next", MotionCommand::Next, cx))
-                        .child(self.button("stop", Lucide::Square, "stop", MotionCommand::Stop, cx))
-                        .child(speeds),
-                )
-                .child(
-                    div().flex().items_center().gap(px(12.)).child(div().flex_1().child(place)).child(
-                        div().text_size(text::SMALL).text_color(tokens.fg3).child(format!("{} / {}", clock(state.time), clock(length))),
-                    ),
-                )
+            player(state.name.clone().unwrap_or_default(), (state.time, state.length), controls, seek, cx)
                 .children(state.problem.clone().map(|problem| Notice::new(Tone::Warning, problem))),
         )
     }
@@ -250,7 +231,7 @@ impl MotionPage {
     }
 
     /// What only some works need.
-    fn more(&self, rows: &Rows, cx: &mut Context<Self>) -> Disclosure {
+    fn more(&self, rows: &Rows<Spf>, cx: &mut Context<Self>) -> Disclosure {
         let expressions = EXPRESSIONS.map(|word| (word, text(&format!("motion.faces.{word}"))));
         let toggle = cx.listener(|page, open: &bool, _, cx| {
             page.more = *open;
@@ -270,7 +251,7 @@ impl MotionPage {
             .child(rows.slider(SpfField::MotionFade, [0., 5., 0.1], text("motion.seconds")))
     }
 
-    fn settings(&self, rows: &Rows, settings: &SpfSettings, cx: &mut Context<Self>) -> SettingGroup {
+    fn settings(&self, rows: &Rows<Spf>, settings: &SpfSettings, cx: &mut Context<Self>) -> SettingGroup {
         let keys = [SpfField::MotionPlayKey, SpfField::MotionStopKey, SpfField::MotionPreviousKey, SpfField::MotionNextKey];
         let shown = keys.into_iter().filter_map(|field| {
             let key = settings.key(field)?;

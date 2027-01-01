@@ -9,13 +9,19 @@ use std::{
 };
 
 use super::{
-    ini::{self, Ini},
+    dialect,
     key::{SpfKey, key_text},
     settings::writing,
 };
-use crate::{prelude::*, support::js};
+use crate::{
+    games::ini_file::{self as ini, Dialect, Ini, Wins},
+    prelude::*,
+    support::js,
+};
 
 const FILE: &str = "state.ini";
+/// The states of many Mods are in one file.
+const DIALECT: Dialect = Dialect { max_bytes: 4 << 20, ..dialect(Wins::First) };
 /// Before the id of a Mod.
 const SECTION: &str = "State.";
 const KEY: &str = "key.";
@@ -114,7 +120,7 @@ pub fn read(root: &Path) -> Arc<SavedState> {
     {
         return state.clone();
     }
-    let state = Arc::new(match Ini::read_state(&file) {
+    let state = Arc::new(match Ini::read(&file, DIALECT) {
         Ok(ini) => ini.as_ref().map(parse).unwrap_or_default(),
         Err(error) => SavedState { error: Some(error.to_string()), ..Default::default() },
     });
@@ -125,7 +131,7 @@ pub fn read(root: &Path) -> Arc<SavedState> {
 fn change(root: &Path, change: impl FnOnce(&mut Ini)) -> Result<()> {
     let _writing = writing();
     let file = root.join(FILE);
-    let mut ini = Ini::read_state(&file)?.unwrap_or_else(|| Ini::from_text("[Meta]\r\nformat=2\r\n", ini::Wins::First));
+    let mut ini = Ini::read(&file, DIALECT)?.unwrap_or_else(|| Ini::from_text("[Meta]\r\nformat=2\r\n", DIALECT));
     change(&mut ini);
     ini.write(&file)
 }
@@ -208,7 +214,7 @@ pub(super) fn set_values(root: &Path, mods: &BTreeMap<String, BTreeMap<String, f
 
 /// Whether the panel is light. SPF keeps that with the panel's place.
 pub fn light_panel(root: &Path) -> bool {
-    let ini = Ini::read_state(&root.join(FILE)).ok().flatten();
+    let ini = Ini::read(&root.join(FILE), DIALECT).ok().flatten();
     ini.as_ref().and_then(|ini| ini::switch(ini.get("Panel", "light_theme")?)).unwrap_or_default()
 }
 

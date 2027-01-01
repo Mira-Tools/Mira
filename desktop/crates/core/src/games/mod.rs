@@ -11,6 +11,7 @@ pub mod genshin;
 pub mod icons;
 pub mod importer_launch;
 pub mod importers;
+mod ini_file;
 pub mod installed_programs;
 pub mod launch;
 pub mod loader_hotkeys;

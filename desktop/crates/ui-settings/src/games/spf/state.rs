@@ -20,6 +20,7 @@ use crate::{
     camera::CameraHost,
     outbox::{Delivery, Outbox, Sends, send},
     registry::{Head, groups},
+    rows::FieldHost,
     status::Status,
 };
 
@@ -350,6 +351,32 @@ impl Sends<CameraField, CameraValue> for Spf {
     }
     fn delivered(&mut self, answer: Result<Self::Answer>, cx: &mut Context<Self>) {
         self.delivered_with(answer, cx, |held, camera| held.camera = camera);
+    }
+}
+
+impl FieldHost for Spf {
+    type Field = SpfField;
+    type Value = SpfValue;
+    type Settings = SpfSettings;
+    const TEXTS: &'static str = "desktop.spf";
+
+    fn key(field: SpfField) -> &'static str {
+        field.key()
+    }
+    fn is_on(settings: &SpfSettings, field: SpfField) -> bool {
+        settings.is_on(field)
+    }
+    fn number(settings: &SpfSettings, field: SpfField) -> Option<f64> {
+        settings.number(field)
+    }
+    fn word(settings: &SpfSettings, field: SpfField) -> String {
+        settings.word(field)
+    }
+    fn is_locked(settings: &SpfSettings, field: SpfField) -> bool {
+        settings.protected(field.file()).is_some()
+    }
+    fn set_field(&mut self, field: SpfField, value: SpfValue, cx: &mut Context<Self>) {
+        self.set(field, value, cx);
     }
 }
 

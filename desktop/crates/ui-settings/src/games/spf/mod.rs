@@ -7,7 +7,6 @@ mod inspect;
 mod keys;
 mod motion;
 mod panel;
-mod rows;
 mod state;
 mod view;
 

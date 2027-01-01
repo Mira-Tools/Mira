@@ -6,7 +6,10 @@ use std::{
     io::Read,
 };
 
-use super::pak::spf::ini::{Ini, Wins};
+use super::{
+    ini_file::{Ini, Wins},
+    pak::spf::dialect,
+};
 use crate::prelude::*;
 
 const SETTINGS: &str = "set.ini";
@@ -49,7 +52,7 @@ pub(super) struct Reader {
     pub texts: &'static str,
 }
 
-enum Movement {
+pub(super) enum Movement {
     Body,
     Camera,
     /// Expressions alone, or nothing.
@@ -57,7 +60,7 @@ enum Movement {
 }
 
 /// By the first bytes: the name of the model, which is a fixed one for cameras, and the number of bone frames.
-fn movement(file: &Path) -> Option<Movement> {
+pub(super) fn movement(file: &Path) -> Option<Movement> {
     const START: &[u8] = b"Vocaloid Motion Data";
     /// 「カメラ・照明」 in Shift-JIS.
     const CAMERA: &[u8] = b"\x83\x4a\x83\x81\x83\x89";
@@ -93,7 +96,7 @@ impl Reader {
         let kind = |file: &Path| file.extension().map(|kind| kind.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let is_converted = |file: &Path| self.converted.is_some_and(|converted| kind(file) == converted);
         let movements: Vec<_> = files.iter().filter(|file| kind(file) == "vmd" || is_converted(file)).collect();
-        let own = Ini::read(&folder.join(SETTINGS), Wins::Last).ok().flatten();
+        let own = Ini::read(&folder.join(SETTINGS), dialect(Wins::Last)).ok().flatten();
         if movements.is_empty() && own.is_none() {
             return None;
         }

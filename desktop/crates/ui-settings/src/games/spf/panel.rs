@@ -8,10 +8,12 @@ use qaqr_ui::{label::Key, prelude::*};
 
 use super::{
     keys::keys_button,
-    rows::Rows,
     state::{Held, Spf, text},
 };
-use crate::registry::{Head, SettingsPart, groups};
+use crate::{
+    registry::{Head, SettingsPart, groups},
+    rows::Rows,
+};
 
 /// The languages SPF brings along, under their own names.
 const LANGUAGES: [(&str, &str); 6] = [
@@ -94,7 +96,7 @@ impl PanelPage {
             .control(choices)
     }
 
-    fn media(rows: &Rows, settings: &SpfSettings, spf: &Entity<Spf>) -> SettingGroup {
+    fn media(rows: &Rows<Spf>, settings: &SpfSettings, spf: &Entity<Spf>) -> SettingGroup {
         let locked = settings.protected(SpfFile::Media).is_some();
         let size = settings.number(SpfField::TextureSize).unwrap_or_default();
         let own = (!SIZES.contains(&size)).then_some(size);
