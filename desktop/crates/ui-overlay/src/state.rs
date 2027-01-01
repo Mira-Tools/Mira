@@ -9,7 +9,7 @@ use qaqr_core::{
         QuickStatus, Reload, ReloadReport,
     },
     api::{graphics, wuwa},
-    games::definitions::{ARKNIGHTS, SILVER_PALACE},
+    games::definitions::{ARKNIGHTS, SILVER_PALACE, WUTHERING_WAVES},
     overlay::{
         activity,
         window::{self as rules, Panel},
@@ -152,6 +152,10 @@ impl OverlayState {
     /// Silver Palace, with SPF for its runs.
     pub fn has_spf(&self) -> bool {
         self.quick.controls && self.quick.game_id == SILVER_PALACE
+    }
+    /// Wuthering Waves, whose engine has a camera and movements. What a build lacks its pages say.
+    pub fn has_engine(&self) -> bool {
+        self.quick.controls && self.quick.game_id == WUTHERING_WAVES
     }
     pub fn side(&self) -> Option<Panel> {
         self.side

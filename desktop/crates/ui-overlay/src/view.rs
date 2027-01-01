@@ -14,6 +14,7 @@ use crate::{
     controls::ControlsPage,
     dlss5::Dlss5Page,
     efmr::{DiagnosticsPage as EfmrDiagnosticsPage, MotionPage as EfmrMotionPage, SessionPage},
+    engine::{CameraPage as EngineCameraPage, Engine, MotionPage as EngineMotionPage},
     mods::ModsPage,
     presets::PresetsPage,
     settings::SettingsPage,
@@ -30,9 +31,9 @@ pub enum Page {
     Presets,
     /// Buttons, sliders and keys that loaded Mods declare.
     Controls,
-    /// The free camera and the picture, through SPF.
+    /// The free camera and the picture, through SPF or the engine of Wuthering Waves.
     Camera,
-    /// Movements, through SPF or EFMR.
+    /// Movements, through SPF, EFMR or the same engine.
     Motion,
     /// What is left out of this run, through EFMR.
     Session,
@@ -62,6 +63,9 @@ struct Pages {
     camera: Option<Entity<CameraPage>>,
     motion: Option<Entity<MotionPage>>,
     efmr_motion: Option<Entity<EfmrMotionPage>>,
+    engine: Option<Entity<Engine>>,
+    engine_camera: Option<Entity<EngineCameraPage>>,
+    engine_motion: Option<Entity<EngineMotionPage>>,
     spf_diagnostics: Option<Entity<SpfDiagnosticsPage>>,
     dlss5: Option<Entity<Dlss5Page>>,
     session: Option<Entity<SessionPage>>,
@@ -85,8 +89,8 @@ impl OverlayView {
             let state = state.read(cx);
             let gone = match this.page {
                 Page::Controls => !state.quick().controls,
-                Page::Camera => !state.has_spf(),
-                Page::Motion => !efmr && !state.has_spf(),
+                Page::Camera => !state.has_spf() && !state.has_engine(),
+                Page::Motion => !efmr && !state.has_spf() && !state.has_engine(),
                 Page::Session => !efmr,
                 Page::Dlss5 => !state.has_dlss(),
                 _ => false,
@@ -99,7 +103,9 @@ impl OverlayView {
         .detach();
         cx.subscribe_in(&cx.session(), window, |this, _, event: &SessionEvent, window, cx| {
             let is_shared = matches!(this.page, Page::Motion | Page::Diagnostics);
-            if is_shared && !has_efmr(cx) && !this.state.read(cx).has_spf() {
+            let state = this.state.read(cx);
+            let is_shared = is_shared && !(this.page == Page::Motion && state.has_engine());
+            if is_shared && !has_efmr(cx) && !state.has_spf() {
                 this.go(Page::Library, cx);
             }
             if *event == SessionEvent::GameSwitched {
@@ -200,6 +206,9 @@ impl OverlayView {
         if let Some(spf) = self.pages.spf.clone().filter(|_| page.is_of_spf()) {
             spf.update(cx, |spf, cx| spf.read(cx));
         }
+        if let Some(engine) = self.pages.engine.clone().filter(|_| matches!(page, Page::Camera | Page::Motion)) {
+            engine.update(cx, |engine, cx| engine.read(cx));
+        }
         self.go(page, cx);
         window.focus(&self.focus, cx);
     }
@@ -208,6 +217,12 @@ impl OverlayView {
     fn spf(&mut self, cx: &mut Context<Self>) -> Entity<Spf> {
         let state = self.state.clone();
         self.pages.spf.get_or_insert_with(|| cx.new(|cx| Spf::new(state, cx))).clone()
+    }
+
+    /// The connection the pages of the engine share.
+    fn engine(&mut self, cx: &mut Context<Self>) -> Entity<Engine> {
+        let state = self.state.clone();
+        self.pages.engine.get_or_insert_with(|| cx.new(|cx| Engine::new(state, cx))).clone()
     }
 
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
@@ -243,10 +258,10 @@ impl OverlayView {
         if state.quick().controls {
             items.push(item(Page::Controls, Lucide::SlidersHorizontal, t!("desktop.overlay.pages.controls")));
         }
-        if state.has_spf() {
+        if state.has_spf() || state.has_engine() {
             items.push(item(Page::Camera, Lucide::Camera, t!("desktop.overlay.pages.camera")));
         }
-        if has_efmr(cx) || state.has_spf() {
+        if has_efmr(cx) || state.has_spf() || state.has_engine() {
             items.push(item(Page::Motion, Lucide::Music, t!("desktop.overlay.pages.motion")));
         }
         if has_efmr(cx) {
@@ -280,6 +295,11 @@ impl OverlayView {
                 let page = self.pages.controls.get_or_insert_with(|| cx.new(|cx| ControlsPage::new(state, cx)));
                 page.clone().into_any_element()
             }
+            Page::Camera if self.state.read(cx).has_engine() => {
+                let engine = self.engine(cx);
+                let page = self.pages.engine_camera.get_or_insert_with(|| cx.new(|cx| EngineCameraPage::new(state, engine, cx)));
+                page.clone().into_any_element()
+            }
             Page::Camera => {
                 let spf = self.spf(cx);
                 let page = self.pages.camera.get_or_insert_with(|| cx.new(|cx| CameraPage::new(state, spf, cx)));
@@ -287,6 +307,11 @@ impl OverlayView {
             }
             Page::Motion if has_efmr(cx) => {
                 let page = self.pages.efmr_motion.get_or_insert_with(|| cx.new(|cx| EfmrMotionPage::new(state, cx)));
+                page.clone().into_any_element()
+            }
+            Page::Motion if self.state.read(cx).has_engine() => {
+                let engine = self.engine(cx);
+                let page = self.pages.engine_motion.get_or_insert_with(|| cx.new(|cx| EngineMotionPage::new(state, engine, cx)));
                 page.clone().into_any_element()
             }
             Page::Motion => {

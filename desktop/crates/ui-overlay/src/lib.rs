@@ -9,6 +9,7 @@ mod chrome;
 mod controls;
 mod dlss5;
 mod efmr;
+mod engine;
 mod mods;
 mod native;
 mod presets;
